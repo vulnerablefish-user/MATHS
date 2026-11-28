@@ -733,8 +733,8 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     }
     for (int i = N; i < MAX_NODES; i++) g->u[i] = 0.f;
     g->px = g->x[0]; g->py = g->y[0];
-    float kp = 1.f - fexp2(-dt / .03f * 1.442695f);
-    g->pxs += (g->px - g->pxs) * kp; g->pys += (g->py - g->pys) * kp;
+    float kpos = 1.f - fexp2(-dt / .03f * 1.442695f);
+    g->pxs += (g->px - g->pxs) * kpos; g->pys += (g->py - g->pys) * kpos;
 }
 
 /* the notes' loudness: the drive, through a 3 ms symmetric smoothing (no zipper) */
