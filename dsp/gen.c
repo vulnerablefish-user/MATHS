@@ -287,7 +287,7 @@ DSP_INL void ncache(int l, int i, float *x, float *y) { *x = g_nx[l][i]; *y = g_
 /* ---------------- the motions ---------------- */
 /* point j's position (generator coordinates) and the motion's third coordinate (0..1), now. tc: the motion's clock in
    cycles; off: the point's offset along the motion (Spread); dtc: cycles this tick (for the flows) */
-DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float off, float dtc, float A, float B, float *x, float *y, float *h) {
+DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float off, float dtc, float A, float B, float swarm_zr, float swarm_zi, float swarm_h, float *x, float *y, float *h) {
     float t = tc + off;
     switch (func) {
     case GEN_ORBIT: {                                         /* x = sin 2pi t, y = sin 2pi (rho t + phase) */
@@ -311,15 +311,13 @@ DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float 
         *h = ((float)i0 + f) / (float)(M > 1 ? M - 1 : 1); if (*h > 1.f) *h = 1.f;
     } break;
     case GEN_SWARM: {                                         /* Kuramoto over the points */
-        int M = g->npts; float zr = 0.f, zi = 0.f;
-        for (int q = 0; q < M; q++) { zr += cs(g->sx[q]); zi += sn(g->sx[q]); }
-        zr /= (float)M; zi /= (float)M;
+        int M = g->npts;
         float Kc = A * 3.f, om = 1.f + B * .5f * (noise_hash((uint32_t)j * 31u) * 2.f - 1.f);
-        float d = dtc * (om + Kc * (zi * cs(g->sx[j]) - zr * sn(g->sx[j])));
+        float d = dtc * (om + Kc * (swarm_zi * cs(g->sx[j]) - swarm_zr * sn(g->sx[j])));
         g->sw[j] = g->sx[j] + d;                              /* (applied after every point has read the others) */
         float r = .2f + .25f * (float)j / (float)(M > 1 ? M - 1 : 1);
         *x = r * cs(g->sx[j]); *y = r * sn(g->sx[j]);
-        *h = sqrtf(zr * zr + zi * zi);
+        *h = swarm_h;
     } break;
     case GEN_MOTIF: {                                         /* a figure at home, again, away, home: A A B A */
         int l = g == &s->layer[1].g; prep(s, l, j);
@@ -596,11 +594,30 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     int key = ((func * 9 + npts) * 25 + shape_idx(A, 24)) * 25 + shape_idx(B, 24);
     float jd = fexp2(-dt / .1f * 1.4427f);
     if (g->key < 0) { g->key = key; for (int j = 0; j < MAX_PTS; j++) g->jx[j] = g->jy[j] = g->jh[j] = 0.f; }
+
+    /* Values shared by every point in this tick. */
+    int anyk = 0;
+    for (int i = 0; i < N; i++) if (g->kin[i] > 1e-3f) anyk = 1;
+    int key_pull = pint(s, P_KEY_PULL);
+    float kp = 1.f - fexp2(-dt / .15f * 1.4427f);
+
+    /* The swarm's collective phase vector is unchanged throughout this point loop. */
+    float swarm_zr = 0.f, swarm_zi = 0.f, swarm_h = 0.f;
+    if (func == GEN_SWARM) {
+        for (int q = 0; q < npts; q++) {
+            swarm_zr += cs(g->sx[q]);
+            swarm_zi += sn(g->sx[q]);
+        }
+        swarm_zr /= (float)npts;
+        swarm_zi /= (float)npts;
+        swarm_h = sqrtf(swarm_zr * swarm_zr + swarm_zi * swarm_zi);
+    }
+
     for (int j = 0; j < npts; j++) {
         float off = spread * (float)j / (float)npts;          /* the points spread along the same motion */
         float x, y, h;
         g->mgn[j] = 1.f;
-        motion(s, g, func, j, g->t, off, dtc, A, B, &x, &y, &h);
+        motion(s, g, func, j, g->t, off, dtc, A, B, swarm_zr, swarm_zi, swarm_h, &x, &y, &h);
         /* a motion's discrete choices (a ratio, a petal count, a number of turns), the motion itself and the number
            of points change the formula, not the time: when one changes, the point keeps its place and glides from it
            onto the new path (the offset decays over about 0.3 s), so the path stays continuous */
@@ -615,9 +632,8 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
         /* the keys pull the point toward their notes (continuously): the pull is the way to each note on the surface,
            from where the point is drawn, taken back into the motion's own coordinates */
         float fx = 0.f, fy = 0.f, fw = 0.f;
-        float q0x, q0y; int anyk = 0;
-        for (int i = 0; i < N; i++) if (g->kin[i] > 1e-3f) anyk = 1;
-        if (func != GEN_SEQUENCE && anyk && pint(s, P_KEY_PULL)) {                   /* (Keys pull off: a key plays its note; the points carry on) */
+        float q0x, q0y;
+        if (func != GEN_SEQUENCE && anyk && key_pull) {                   /* (Keys pull off: a key plays its note; the points carry on) */
             path_view(s, x, y, &q0x, &q0y);
             for (int i = 0; i < N; i++) if (g->kin[i] > 1e-3f) {
                 float dX = s->eng.node[i].x - q0x, dY = s->eng.node[i].y - q0y;
@@ -627,7 +643,6 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
                 fx += g->kin[i] * mx2; fy += g->kin[i] * my2; fw += g->kin[i];
             }
         }
-        float kp = 1.f - fexp2(-dt / .15f * 1.4427f);
         float gx = fx / (1.f + fw), gy = fy / (1.f + fw);       /* one key at full: half way; more: nearer */
         g->ox[j] += (gx - g->ox[j]) * kp; g->oy[j] += (gy - g->oy[j]) * kp;
         g->x[j] = x + g->ox[j]; g->y[j] = y + g->oy[j]; g->ht[j] = h;
