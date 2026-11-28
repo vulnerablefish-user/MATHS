@@ -44,6 +44,19 @@ jobs:
 
           git -C fm1-base apply ../patches/fm1-base.patch
           git -C fm1-base/bsp apply ../../patches/felucca-bsp.patch
+          python - <<'PYBUILD'
+          from pathlib import Path
+
+          p = Path("fm1-base/tools/build.py")
+          s = p.read_text()
+          old = '    (OUT / (NAME + ".dis")).write_text(dis)\n'
+          new = old + '    (OUT / (NAME + ".ram.dis")).write_text(rt)\n'
+
+          if new not in s:
+              if old not in s:
+                  raise SystemExit("RAM disassembly insertion point not found")
+              p.write_text(s.replace(old, new, 1))
+          PYBUILD
 
       - name: Download and verify JieLi toolchain
         run: |
@@ -114,5 +127,6 @@ jobs:
           path: |
             build/manifold-1.0.8-pitch1.fwsc
             build/SHA256SUMS
+            build/manifold.ram.dis
           if-no-files-found: error
           retention-days: 14

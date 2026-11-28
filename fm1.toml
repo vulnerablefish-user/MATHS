@@ -8,9 +8,9 @@ o2_cflags = ["-DMANIFOLD_FW=1"]
 cpu2 = true                    # the pad layer runs on the second core while the first runs the bank
 cpu2_fallback = true           # a second core that fails is given up: one core until power-off, no restart
 words = "words.tsv"
-ble = true                     # Bluetooth MIDI, and the radio Bluetooth audio needs
+ble = false                    # Bluetooth disabled for RAM optimisation test
 ble_stack = "own"              # fm1-base's own stack (bt/): no JieLi library; what bt_audio needs
-bt_audio = true                # Bluetooth audio out to headphones and speakers (A2DP source, SBC)
+bt_audio = false               # Bluetooth audio disabled for RAM optimisation test
 bt_log = true                  # the audio set-up step by step on the radio's log (the installer's "Read the crash report")
 tagline = "a manifold of just-intonation resonators, struck, bowed and breathed by a generative rhythm section"
 repo = "https://github.com/stets43/Manifold"
