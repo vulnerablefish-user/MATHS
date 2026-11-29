@@ -47,6 +47,7 @@ jobs:
           python - <<'PYBUILD'
           from pathlib import Path
 
+          # Preserve the existing RAM disassembly diagnostic.
           p = Path("fm1-base/tools/build.py")
           s = p.read_text()
           old = '    (OUT / (NAME + ".dis")).write_text(dis)\n'
@@ -55,7 +56,36 @@ jobs:
           if new not in s:
               if old not in s:
                   raise SystemExit("RAM disassembly insertion point not found")
-              p.write_text(s.replace(old, new, 1))
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+
+          # Make the MATHS splash background black in the fresh CI clone.
+          p = Path("fm1-base/device/main_fm1.c")
+          s = p.read_text()
+
+          a = s.find("static void splash(void)")
+          if a < 0:
+              raise SystemExit("Splash function not found")
+
+          b = s.find("\n}", a)
+          if b < 0:
+              raise SystemExit("End of splash function not found")
+          b += 2
+
+          splash = s[a:b]
+          old_bg = "RGB(250, 244, 232)"
+          new_bg = "C_BLACK"
+
+          if splash.count(old_bg) == 2:
+              splash = splash.replace(old_bg, new_bg)
+              s = s[:a] + splash + s[b:]
+              p.write_text(s)
+          elif splash.count(new_bg) == 2:
+              print("Splash background already set to black.")
+          else:
+              raise SystemExit("Unexpected splash background; refusing to edit")
+
+          print("Splash background set to black.")
           PYBUILD
 
       - name: Download and verify JieLi toolchain
