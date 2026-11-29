@@ -2947,7 +2947,7 @@ static void draw_home(void)
 static void draw_full_map(void)          /* full-screen map, rendered in three RAM-safe strips */
 {
     int band, i;
-    const int32_t X0 = 8, Y0 = 8, W = 224, H = 224;
+    const int32_t X0 = 8, Y0 = 8, W = 224, H = 208;
 
     for (band = 0; band < 3; band++) {
         int32_t y0 = band * 80;
@@ -3039,6 +3039,21 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                         cv_rect(x - 1, y + 3, 2, 1, c);
                     }
                 }
+        }
+
+        /* Live performance-knob values, in the reclaimed bottom strip. */
+        if (band == 2) {
+            static const char *const tag[4] = {"T:", "G:", "S:", "M:"};
+            int k;
+            for (k = 0; k < 4; k++) {
+                char value[8];
+                int32_t x = 16 + k * 56;
+                int32_t y = Y0 + H + 6 - y0;
+
+                x = cv_text(x, y, &FONT_T, tag[k], C_HI);
+                int_text((int32_t)(S.macro[k] * 100.0f), value);
+                cv_text(x + 2, y, &FONT_T, value, C_WHITE);
+            }
         }
 
         cv_blit(0, (uint32_t)y0);
