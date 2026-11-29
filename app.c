@@ -2984,10 +2984,16 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                     uint16_t c = g->e[j] > 0.3f ? C_WHITE : g->e[j] > 0.05f ? C_HI : C_GRAY;
 
                     if (l == 0) {
-                        cv_rect(x - 3, y, 7, 1, c);
-                        cv_rect(x, y - 3, 1, 7, c);
-                    } else
+                        /* Layer 1: filled 5x5 diamond (13 pixels). */
+                        cv_rect(x,     y - 2, 1, 1, c);
+                        cv_rect(x - 1, y - 1, 3, 1, c);
+                        cv_rect(x - 2, y,     5, 1, c);
+                        cv_rect(x - 1, y + 1, 3, 1, c);
+                        cv_rect(x,     y + 2, 1, 1, c);
+                    } else {
+                        /* Layer 2: filled 3x3 square. */
                         cv_rect(x - 1, y - 1, 3, 3, c);
+                    }
                 }
         }
 
