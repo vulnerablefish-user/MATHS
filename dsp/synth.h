@@ -232,7 +232,9 @@ void scale_series_n(Scale *sc, int n);        /* a series scale's partials, n of
 enum { SURF_PLANE, SURF_TORUS, SURF_SPHERE, NUM_SURFACES };
 /* (1.0.5: Hip-hop took Tongue drum's place, House Drum circle's; Breaks became Breakbeat) */
 enum { STYLE_WILD, STYLE_HIPHOP, STYLE_GROOVE, STYLE_AMBIENT, STYLE_COSMIC, STYLE_HOUSE, STYLE_MACHINE, STYLE_BREAKS,
-       STYLE_FUNK, STYLE_LATIN, STYLE_INDIE, NUM_STYLES };   /* (1.0.8: the three after, so a saved style keeps its number) */
+       STYLE_FUNK, STYLE_LATIN, STYLE_INDIE,
+       STYLE_CHICAGO_HOUSE, STYLE_DEEP_HOUSE, STYLE_MINIMAL,
+       STYLE_TECHNO, STYLE_UK_GARAGE, STYLE_DISCO, NUM_STYLES };   /* (1.0.8: the three after, so a saved style keeps its number) */
 
 typedef struct {
     float x, y;            /* surface coords, [0,1)^2 */

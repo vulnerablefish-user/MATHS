@@ -866,7 +866,7 @@ static void time_text(float s, char *b)  /* seconds: ms below one */
 }
 
 static const char *const SURF_N[] = {"Plane", "Torus", "Sphere"};
-static const char *const STYLE_N[] = {"Wild", "Hip-hop", "Groove", "Ambient", "Cosmic", "House", "Machine", "Breakbeat", "Funk", "Latin", "Indie"};
+static const char *const STYLE_N[] = {"Wild", "Hip-hop", "Groove", "Ambient", "Cosmic", "House", "Machine", "Breakbeat", "Funk", "Latin", "Indie", "Chicago House", "Deep House", "Minimal", "Techno", "UK Garage", "Disco"};
 static const char *const KEYS_N[] = {"Layer 1", "Layer 2", "Both layers", "Drums"};
 static const char *const REG_N[] = {"Octave down", "As tuned", "Octave up"};
 

@@ -379,10 +379,10 @@ static int pat_near(Synth *s, int d, int li, int genre) {
     }
     return li;
 }
-static void roll_patterns(Synth *s, int genre, int meter, int drums) {
+static void roll_patterns(Synth *s, int genre, int meter, int drums, int fam_pref) {
     uint32_t *r = &s->rng; float *t = s->target;
     int dnb = genre == PG_BREAKS && frand(r) < .3f;       /* breakbeat: a third of the rolls at drum'n'bass tempo */
-    int ch[NUM_DRUMS] = {0, 0, 0, 0}, root = pat_pick(s, genre, dnb, 0, ch, 0), hat_e = root, fam = PAT_ENT[root].fam;
+    int ch[NUM_DRUMS] = {0, 0, 0, 0}, root = pat_pick(s, genre, dnb, 0, ch, fam_pref), hat_e = root, fam = PAT_ENT[root].fam;
     for (int d = 0; d < NUM_DRUMS; d++) {
         int e = d == 0 && frand(r) < .5f ? root : pat_pick(s, genre, dnb, d, ch, fam);
         int li = PAT_ENT[e].line[d];
@@ -584,12 +584,29 @@ static void genre_sound(Synth *s, int gi) {
     }
 }
 
+static int style_is_house(int style) {
+    return style == STYLE_HOUSE ||
+           (style >= STYLE_CHICAGO_HOUSE && style <= STYLE_DISCO);
+}
+
+static int style_house_family(int style) {
+    switch (style) {
+        case STYLE_CHICAGO_HOUSE: return 16;
+        case STYLE_DEEP_HOUSE:    return 20;
+        case STYLE_MINIMAL:       return 47;
+        case STYLE_TECHNO:        return 48;
+        case STYLE_UK_GARAGE:     return 6;
+        case STYLE_DISCO:         return 21;
+        default:                  return 0;
+    }
+}
+
 static void apply_style(Synth *s) {
     uint32_t *r = &s->rng; int st0 = s->style;
     if (st0 == STYLE_WILD || st0 >= NUM_STYLES) return;
     /* Machine and the genres (House, Hip-hop, Breakbeat, Funk, Latin, Indie) start from Groove's roll, then each takes
        its own sound (genre_sound, 1.0.8); the genres take their drums from the trained patterns (roll_patterns) */
-    int HO = st0 == STYLE_HOUSE, HH = st0 == STYLE_HIPHOP, MA = st0 == STYLE_MACHINE, BR = st0 == STYLE_BREAKS;
+    int HO = style_is_house(st0), HH = st0 == STYLE_HIPHOP, MA = st0 == STYLE_MACHINE, BR = st0 == STYLE_BREAKS;
     int FU = st0 == STYLE_FUNK, LA = st0 == STYLE_LATIN, IN = st0 == STYLE_INDIE;
     int GEN = HO || HH || BR || FU || LA || IN, CI = 0;
     int st = (MA || GEN) ? STYLE_GROOVE : st0;
@@ -865,7 +882,7 @@ static void apply_style(Synth *s) {
     }
     if (GEN && (!s->locked[SEC_METER] || !s->locked[SEC_DRUMS]))   /* the genres' patterns, tempo and swing: the tree */
         roll_patterns(s, HO ? PG_HOUSE : HH ? PG_HIPHOP : BR ? PG_BREAKS : FU ? PG_FUNK : LA ? PG_LATIN : PG_INDIE,
-                      !s->locked[SEC_METER], !s->locked[SEC_DRUMS]);
+                      !s->locked[SEC_METER], !s->locked[SEC_DRUMS], style_house_family(st0));
     if (!s->locked[SEC_LFO]) {
         for (int k = 0; k < 6; k++) {
             TR(s, P_LFO1_RATE + 3 * k, A ? .005f : C ? .01f : .02f, A ? .12f : C ? 1.2f : MA ? 3.f : .6f);   /* (1.0.5: wider) */
@@ -927,7 +944,7 @@ static void style_mod(Synth *s) {
     if (s->style == STYLE_WILD || s->locked[SEC_LFO]) return;
     uint32_t *r = &s->rng; int st = s->style;
     int A = st == STYLE_AMBIENT, C = st == STYLE_COSMIC, MA = st == STYLE_MACHINE;
-    int GEN = st == STYLE_HOUSE || st == STYLE_HIPHOP || st == STYLE_BREAKS || st == STYLE_FUNK || st == STYLE_LATIN || st == STYLE_INDIE;
+    int GEN = style_is_house(st) || st == STYLE_HIPHOP || st == STYLE_BREAKS || st == STYLE_FUNK || st == STYLE_LATIN || st == STYLE_INDIE;
     int lo = A ? 3 : C ? 5 : 4, hi = A ? 6 : C ? 10 : 8;
     float sc = A ? .5f : C ? 1.f : MA ? .85f : .8f;
     int n = lo + (int)(frand(r) * (float)(hi - lo + 1)), k = 0;
@@ -1044,7 +1061,10 @@ static void roll_finish(Synth *s) {
             [STYLE_WILD] = {.15f, .35f}, [STYLE_HIPHOP] = {.3f, .45f}, [STYLE_GROOVE] = {.15f, .45f},
             [STYLE_AMBIENT] = {.05f, .25f}, [STYLE_COSMIC] = {.05f, .3f}, [STYLE_HOUSE] = {.3f, .45f},
             [STYLE_MACHINE] = {.3f, .45f}, [STYLE_BREAKS] = {.25f, .45f},
-            [STYLE_FUNK] = {.3f, .45f}, [STYLE_LATIN] = {.35f, .45f}, [STYLE_INDIE] = {.3f, .45f}};
+            [STYLE_FUNK] = {.3f, .45f}, [STYLE_LATIN] = {.35f, .45f}, [STYLE_INDIE] = {.3f, .45f},
+            [STYLE_CHICAGO_HOUSE] = {.3f, .45f}, [STYLE_DEEP_HOUSE] = {.3f, .45f},
+            [STYLE_MINIMAL] = {.3f, .45f}, [STYLE_TECHNO] = {.3f, .45f},
+            [STYLE_UK_GARAGE] = {.3f, .45f}, [STYLE_DISCO] = {.3f, .45f}};
         int st = s->style % NUM_STYLES; float u = frand(r);
         s->target[P_DR_NOTES] = u < FB[st][0] ? 1.f : u < FB[st][0] + FB[st][1] ? .3f + .5f * frand(r) : 0.f;
     }
@@ -1083,7 +1103,7 @@ void params_roll_part(Synth *s, int part, uint32_t seed) {
         /* Wild: a quarter of the rolls take patterns too, from any genre's tree */
         if (s->style == STYLE_WILD && !s->locked[SEC_DRUMS] && frand(r) < .25f) {
             static const uint8_t GG[6] = {PG_HOUSE, PG_BREAKS, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE};
-            roll_patterns(s, GG[(int)(frand(r) * 6.f) % 6], 0, 1);
+            roll_patterns(s, GG[(int)(frand(r) * 6.f) % 6], 0, 1, 0);
         }
         roll_finish(s);
         return;
@@ -1252,7 +1272,7 @@ void synth_set_macro(Synth *s, int m, float v) {
 }
 
 static const char *SURF_NAMES[] = {"plane","torus","sphere"};
-static const char *STYLE_NAMES[] = {"wild","hip-hop","groove","ambient","cosmic","house","machine","breakbeat","funk","latin","indie"};
+static const char *STYLE_NAMES[] = {"wild","hip-hop","groove","ambient","cosmic","house","machine","breakbeat","funk","latin","indie","chicago house","deep house","minimal","techno","uk garage","disco"};
 
 static int slen(const char *b) { int n = 0; while (b[n]) n++; return n; }
 void synth_describe(Synth *s, char *buf, int len) {
