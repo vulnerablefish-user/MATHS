@@ -2991,8 +2991,13 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                         cv_rect(x - 1, y + 1, 3, 1, c);
                         cv_rect(x,     y + 2, 1, 1, c);
                     } else {
-                        /* Layer 2: filled 3x3 square. */
-                        cv_rect(x - 1, y - 1, 3, 3, c);
+                        /* Layer 2: filled 6x6 cross, with a 2-pixel stem. */
+                        cv_rect(x - 1, y - 2, 2, 1, c);
+                        cv_rect(x - 1, y - 1, 2, 1, c);
+                        cv_rect(x - 3, y,     6, 1, c);
+                        cv_rect(x - 3, y + 1, 6, 1, c);
+                        cv_rect(x - 1, y + 2, 2, 1, c);
+                        cv_rect(x - 1, y + 3, 2, 1, c);
                     }
                 }
         }
