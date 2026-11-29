@@ -1327,6 +1327,7 @@ static struct {
     uint32_t btn, keys;
     uint32_t rec_t, home_t, save_t, play_t, rec_tap;   /* rec_tap: a REC tap waiting to see if a second follows */
     uint8_t rec_used, home_used, save_used, play_used;
+    uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t oct_pending, oct_combo;     /* defer OCT +/- until release; both together form a gesture */
     char msg[2][40];
     uint32_t msg_until;
@@ -2287,6 +2288,8 @@ static const char *const BANK_N[N_BANK] = {"Bank A", "Bank B", "Bank C", "Bank D
 
 static void go_page(int pg)
 {
+    if (pg != PG_HOME)
+        ui.map_view = 0;
     ui.page = pg;
     ui.redraw = 1;
     if (pg == PG_SETUP)
@@ -2403,9 +2406,23 @@ static void buttons_in(uint32_t btn)
         }
         ui.rec_t = 0;
     }
-    if (up >> B_HOME & 1u) {                         /* HOME: Perform; from Perform, Setup */
-        if (!ui.home_used)
-            go_page(ui.page == PG_HOME ? PG_SETUP : PG_HOME);
+    if (up >> B_HOME & 1u) {                         /* HOME: Map -> Perform -> Setup -> Map */
+        if (!ui.home_used) {
+            if (ui.page == PG_HOME) {
+                if (ui.map_view) {
+                    ui.map_view = 0;
+                    ui.redraw = 1;
+                    app_say("Perform", "");
+                } else
+                    go_page(PG_SETUP);
+            } else if (ui.page == PG_SETUP) {
+                go_page(PG_HOME);
+                ui.map_view = 1;
+                ui.redraw = 1;
+                app_say("Full Map", "");
+            } else
+                go_page(PG_HOME);
+        }
         ui.home_t = 0;
     }
     if (up >> B_SAVE & 1u) {                         /* a SAVE tap: the Patches page, and back */
@@ -2927,6 +2944,57 @@ static void draw_home(void)
     cv_blit(0, 36);
 }
 
+static void draw_full_map(void)          /* full-screen map, rendered in three RAM-safe strips */
+{
+    int band, i;
+    const int32_t X0 = 8, Y0 = 8, W = 224, H = 224;
+
+    for (band = 0; band < 3; band++) {
+        int32_t y0 = band * 80;
+
+        /* cv_begin clears only this 240 x 80 strip; cv_rect clips to it. */
+        cv_begin(240, 80, C_BLACK);
+
+        /* The surface boundary. */
+        cv_rect(X0 - 1, Y0 - 1 - y0, W + 2, 1, C_LINE);
+        cv_rect(X0 - 1, Y0 + H - y0, W + 2, 1, C_LINE);
+        cv_rect(X0 - 1, Y0 - y0, 1, H, C_LINE);
+        cv_rect(X0 + W, Y0 - y0, 1, H, C_LINE);
+
+        /* Nodes retain their existing level- and held-note brightness. */
+        for (i = 0; i < S.eng.n_nodes && i < MAX_NODES; i++) {
+            const Node *nd = &S.eng.node[i];
+            int32_t x = X0 + (int32_t)(nd->x * (float)(W - 5)) + 1;
+            int32_t y = Y0 + (int32_t)(nd->y * (float)(H - 5)) + 1 - y0;
+            float lv = nd->active ? fm_sqrtf(nd->level) * 40.0f : 0.0f;
+            uint16_t c = S.held[i] ? C_WHITE : lv > 0.5f ? C_HI :
+                         lv > 0.12f ? C_AMB : lv > 0.02f ? C_GRAY : C_DIM;
+            int32_t sz = lv > 0.5f || S.held[i] ? 5 : 3;
+            cv_rect(x - (sz - 3) / 2, y - (sz - 3) / 2, sz, sz, c);
+        }
+
+        /* Generator points retain their existing envelope-driven brightness. */
+        {
+            int l, j;
+            for (l = 0; l < NUM_LAYERS; l++)
+                for (j = 0; j < S.layer[l].g.npts && j < MAX_PTS; j++) {
+                    const GenSt *g = &S.layer[l].g;
+                    int32_t x = X0 + (int32_t)(fm_clampf(g->qx[j], 0.0f, 1.0f) * (float)(W - 1));
+                    int32_t y = Y0 + (int32_t)(fm_clampf(g->qy[j], 0.0f, 1.0f) * (float)(H - 1)) - y0;
+                    uint16_t c = g->e[j] > 0.3f ? C_WHITE : g->e[j] > 0.05f ? C_HI : C_GRAY;
+
+                    if (l == 0) {
+                        cv_rect(x - 3, y, 7, 1, c);
+                        cv_rect(x, y - 3, 1, 7, c);
+                    } else
+                        cv_rect(x - 1, y - 1, 3, 3, c);
+                }
+        }
+
+        cv_blit(0, (uint32_t)y0);
+    }
+}
+
 static void draw_perf_map(void)          /* PLAY held: what each white key does, in key order */
 {
     int i;
@@ -3117,9 +3185,13 @@ static void draw_main(void)
 
 static void draw(void)
 {
-    draw_header();
-    draw_main();
-    draw_footer();
+    if (ui.page == PG_HOME && ui.map_view)
+        draw_full_map();
+    else {
+        draw_header();
+        draw_main();
+        draw_footer();
+    }
 }
 
 static void lights(void)
@@ -3165,6 +3237,7 @@ void app_ui_init(void)
     lcd_fill(0, 0, 240, 240, C_BLACK);
     ui.pend_id = -1;
     ui.page = PG_HOME;
+    ui.map_view = 1;
     ui.redraw = 1;
     rng_ui ^= plat_ticks24();
     if (set.bt_on) {                     /* Bluetooth audio: on as it was left, the last device called again */
@@ -3246,21 +3319,25 @@ void app_frame(void)
         if (ui.redraw) {
             ui.redraw = 0;
             last_draw = now;
-            if (slow)
+            if (slow && !ui.map_view)
                 parts = 7;
             else {
                 parts = 0;
                 draw();
             }
-        } else if (parts) {
+        } else if (parts && !ui.map_view) {
             if (parts & 1u) draw_header();
             else if (parts & 2u) draw_main();
             else draw_footer();
             parts &= (uint8_t)(parts - 1u);
-        } else if ((ui.page == PG_HOME && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
+        } else if ((ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
+                   (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
             last_draw = now;
-            draw_main();
+            if (ui.page == PG_HOME && ui.map_view)
+                draw_full_map();
+            else
+                draw_main();
         }
     }
     lights();
