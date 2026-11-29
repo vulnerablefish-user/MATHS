@@ -2961,6 +2961,42 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
         cv_rect(X0 - 1, Y0 - y0, 1, H, C_LINE);
         cv_rect(X0 + W, Y0 - y0, 1, H, C_LINE);
 
+        /* Octave paths: consecutive notes in pitch order, behind the nodes. */
+        if (!S.scale.series &&
+            (S.eng.surface == SURF_PLANE || S.eng.surface == SURF_TORUS)) {
+            int torus = S.eng.surface == SURF_TORUS;
+            int p;
+
+            for (p = 0; p + 1 < S.eng.n_nodes && p + 1 < MAX_NODES; p++) {
+                const Node *a = &S.eng.node[p];
+                const Node *b = &S.eng.node[p + 1];
+                float ax = a->x, ay = a->y;
+                float dx = b->x - ax, dy = b->y - ay;
+                float bx, by;
+                int wx0 = torus ? -1 : 0, wx1 = torus ? 1 : 0;
+                int wy0 = torus ? -1 : 0, wy1 = torus ? 1 : 0;
+                int wx, wy;
+
+                if (torus) {
+                    dx -= floorf(dx + 0.5f);
+                    dy -= floorf(dy + 0.5f);
+                }
+                bx = ax + dx;
+                by = ay + dy;
+
+                for (wy = wy0; wy <= wy1; wy++)
+                    for (wx = wx0; wx <= wx1; wx++) {
+                        int32_t sx = wx * (W - 5);
+                        int32_t sy = wy * (H - 5);
+                        cv_line(X0 + (int32_t)(ax * (float)(W - 5)) + 1 + sx,
+                                Y0 + (int32_t)(ay * (float)(H - 5)) + 1 + sy - y0,
+                                X0 + (int32_t)(bx * (float)(W - 5)) + 1 + sx,
+                                Y0 + (int32_t)(by * (float)(H - 5)) + 1 + sy - y0,
+                                C_LINE);
+                    }
+            }
+        }
+
         /* Nodes retain their existing level- and held-note brightness. */
         for (i = 0; i < S.eng.n_nodes && i < MAX_NODES; i++) {
             const Node *nd = &S.eng.node[i];
