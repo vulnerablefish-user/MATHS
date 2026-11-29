@@ -2978,8 +2978,11 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 int wx, wy;
 
                 if (torus) {
-                    dx -= floorf(dx + 0.5f);
-                    dy -= floorf(dy + 0.5f);
+                    if (dx > 0.5f)       dx -= 1.0f;
+                    else if (dx < -0.5f) dx += 1.0f;
+
+                    if (dy > 0.5f)       dy -= 1.0f;
+                    else if (dy < -0.5f) dy += 1.0f;
                 }
                 bx = ax + dx;
                 by = ay + dy;
