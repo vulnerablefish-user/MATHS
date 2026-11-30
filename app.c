@@ -83,7 +83,7 @@ static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
 
 /* a patch: every parameter, the matrix, the macros, the locks and four scenes */
-#define PATCH_MAGIC 0x4D4E5048u          /* "MNPH" (1.0.8): MNPG's layout, the patterns in 1.0.8's library */
+#define PATCH_MAGIC 0x4D4E5049u          /* "MNPI": patch format with saved layer vocabularies */
 #define PATCH_MAGIC_G 0x4D4E5047u        /* "MNPG" (1.0.6, 1.0.7): MNP9 with the patterns' 20, the colour's 12, the undertones' 4, Balance's 2
                                             and Dry after: read, its patterns moved to the new library */
 #define PATCH_MAGIC_F 0x4D4E5046u        /* "MNPF" (1.0.5): read, wet */
@@ -109,6 +109,9 @@ typedef struct {
     uint8_t locked[NUM_SECTIONS];
     uint16_t scene[NSCENE][NUM_PARAMS];  /* normalized, 0..65535 */
     int8_t scene_macro[NSCENE][NUM_MACRO];
+    uint32_t vocab_mask[NUM_LAYERS];
+    uint8_t vocab_count[NUM_LAYERS];
+    uint8_t vocab_notes[NUM_LAYERS][16];
 } patch_t;
 typedef char patch_fits[sizeof(patch_t) <= PLAT_STORE_MAX ? 1 : -1];
 /* the older layouts, read and then laid out as patch_t (patch_up9, patch_upA): MNP9 and MNP8's (175 parameters),
@@ -236,7 +239,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
             break;
         case C_LOAD: {
             int i, structural = 0;
-            if (S.base[P_SCALE] != pbuf.p[P_SCALE] || S.base[P_ROTATE] != pbuf.p[P_ROTATE] || S.base[P_OCTAVES] != pbuf.p[P_OCTAVES])
+            if (!c->a && (S.base[P_SCALE] != pbuf.p[P_SCALE] || S.base[P_ROTATE] != pbuf.p[P_ROTATE] || S.base[P_OCTAVES] != pbuf.p[P_OCTAVES]))
                 synth_vocab_clear(&S);
             for (i = 0; i < NUM_PARAMS; i++) {
                 if (g_param_meta[i].structural && S.base[i] != pbuf.p[i])
@@ -249,6 +252,17 @@ static void drain(void)                  /* audio interrupt, start of a block */
             memcpy(S.kpath, pbuf.kpath, sizeof S.kpath);
             memcpy(S.macro, pbuf.macro, sizeof S.macro);
             memcpy(S.locked, pbuf.locked, sizeof S.locked);
+            if (c->a) {
+                int l;
+                for (l = 0; l < NUM_LAYERS; l++) {
+                    S.layer[l].vocab_mask = pbuf.vocab_mask[l];
+                    S.layer[l].vocab_count = pbuf.vocab_count[l];
+                    memcpy(S.layer[l].vocab_notes, pbuf.vocab_notes[l], sizeof S.layer[l].vocab_notes);
+                    S.layer[l].vocab_on = S.layer[l].vocab_count != 0;
+                    S.layer[l].vocab_revision++;
+                }
+                S.vocab_generation++;
+            }
             S.style = pbuf.style;
             S.seed = pbuf.seed;
             S.morph_rate = 1.0f / (0.6f * SR / (float)SUB);   /* the continuous ones glide over 0.6 s */
@@ -621,58 +635,27 @@ static int patch_read_b(int slot, patch_t *p)   /* an MNPB patch, its drum-hit p
 }
 static int patch_read(int slot, patch_t *p)
 {
-    int n;
-    if (slot < 0 || slot >= N_PATCH)
+    int n, l, i;
+    if (slot < 0 || slot >= N_PATCH || plat_store_size(patch_obj(slot)) != (int)sizeof *p)
         return 0;
-    if (plat_store_size(patch_obj(slot)) == (int)sizeof(patchB_t)) {   /* (the withdrawn MNPB's size: by its magic, as
-                                                    MNPG has the same 215 parameters and the same size) */
-        uint32_t mg = 0;
-        if (plat_store_head(patch_obj(slot), &mg, 4) == 4 && mg == PATCH_MAGIC_B)
-            return patch_read_b(slot, p);
-    }
     n = plat_store_load(patch_obj(slot), p, sizeof *p);
-    if (n == (int)sizeof(patch9_t) && (p->magic == PATCH_MAGIC_9 || p->magic == PATCH_MAGIC_8) && p->nparams == NUM_PARAMS_9
-        && p->nslots == MOD_SLOTS) {
-        patch_up9(p);                    /* (an older patch: the patterns' and the voices' new parameters at their defaults) */
-        if (p->magic == PATCH_MAGIC_9)
-            p->magic = PATCH_MAGIC_G;
-    } else if (n == (int)sizeof(patchA_t) && p->magic == PATCH_MAGIC_A && p->nparams == NUM_PARAMS_A && p->nslots == MOD_SLOTS) {
-        patch_upA(p);                    /* (an earlier 1.0.5 test build's: the voices' colour at its defaults) */
-        p->magic = PATCH_MAGIC_G;
-    } else if (n == (int)sizeof(patchC_t) && p->magic == PATCH_MAGIC_C && p->nparams == NUM_PARAMS_C && p->nslots == MOD_SLOTS) {
-        patch_upC(p);                    /* (a later one's: the hits' colour at its defaults) */
-        p->magic = PATCH_MAGIC_G;
-    } else if (n == (int)sizeof(patchD_t) && p->magic == PATCH_MAGIC_D && p->nparams == NUM_PARAMS_D && p->nslots == MOD_SLOTS) {
-        patch_upD(p);                    /* (a later one's still: the undertones at their defaults) */
-        p->magic = PATCH_MAGIC_G;
-    } else if (n == (int)sizeof(patchF_t) && p->magic == PATCH_MAGIC_F && p->nparams == NUM_PARAMS_F && p->nslots == MOD_SLOTS) {
-        patch_upF(p);                    /* (1.0.5's: wet) */
-        p->magic = PATCH_MAGIC_G;
-    } else if (n == (int)sizeof(patchE_t) && p->magic == PATCH_MAGIC_E && p->nparams == NUM_PARAMS_E && p->nslots == MOD_SLOTS) {
-        patch_upE(p);                    /* (the one before Balance: Balanced) */
-        p->magic = PATCH_MAGIC_G;
-    } else if (n != (int)sizeof *p)
+    if (n != (int)sizeof *p || p->magic != PATCH_MAGIC || p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
         return 0;
-    if (p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
-        return 0;
-    if (p->magic == PATCH_MAGIC_8) {     /* the same BPM in the wider range (the patch and its scenes) */
-        const ParamMeta *tm = &g_param_meta[P_TEMPO];
-        int k;
-        p->p[P_TEMPO] = fm_clampf((60.0f + 120.0f * p->p[P_TEMPO] - tm->lo) / (tm->hi - tm->lo), 0.0f, 1.0f);
-        for (k = 0; k < NSCENE; k++) {
-            float u = (float)p->scene[k][P_TEMPO] * (1.0f / 65535.0f);
-            u = fm_clampf((60.0f + 120.0f * u - tm->lo) / (tm->hi - tm->lo), 0.0f, 1.0f);
-            p->scene[k][P_TEMPO] = (uint16_t)(u * 65535.0f + 0.5f);
+    for (l = 0; l < NUM_LAYERS; l++) {
+        uint32_t mask = 0;
+        if (p->vocab_count[l] > 16u)
+            return 0;
+        for (i = 0; i < p->vocab_count[l]; i++) {
+            uint8_t note = p->vocab_notes[l][i];
+            if (note >= MAX_NODES)
+                return 0;
+            mask |= 1u << note;
         }
-        p->magic = PATCH_MAGIC_G;
+        if (mask != p->vocab_mask[l])
+            return 0;
     }
-    if (p->magic == PATCH_MAGIC_G) {     /* (1.0.8) a patch of 1.0.5..1.0.7: its patterns to the same lines in the new library */
-        patch_pat_v107(p);
-        p->magic = PATCH_MAGIC;
-    }
-    return p->magic == PATCH_MAGIC;
+    return 1;
 }
-
 /* the power-on scale: the 1-3-5-9 hexany, unrotated, its ding on A1 (MIDI 33) */
 static void start_set(int id, float v)
 {
@@ -753,7 +736,7 @@ void app_init(void)
     S.transport = 0;                     /* silent at power-on: PLAY starts the generators (the keys play at once) */
     for (i = 0; i < N_PATCH; i++) {
         uint32_t magic;
-        if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && (magic == PATCH_MAGIC || magic == PATCH_MAGIC_G || magic == PATCH_MAGIC_A || magic == PATCH_MAGIC_B || magic == PATCH_MAGIC_C || magic == PATCH_MAGIC_D || magic == PATCH_MAGIC_E || magic == PATCH_MAGIC_F || magic == PATCH_MAGIC_9 || magic == PATCH_MAGIC_8))
+        if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_MAGIC)
             patch_here |= 1ull << i;
     }
     if (set.last_patch >= 0)
@@ -1944,6 +1927,7 @@ static void edit_item(int it, int32_t det)
 /* ------------------------------------------------------------------ patches, scenes, undo --- */
 static void fill_patch(patch_t *p)
 {
+    int l;
     memset(p, 0, sizeof *p);
     p->magic = PATCH_MAGIC;
     p->nparams = NUM_PARAMS;
@@ -1960,6 +1944,11 @@ static void fill_patch(patch_t *p)
     memcpy(p->scene, scene, sizeof p->scene);
     memcpy(p->scene_macro, scene_macro, sizeof p->scene_macro);
     p->scene_set = scene_set;
+    for (l = 0; l < NUM_LAYERS; l++) {
+        p->vocab_mask[l] = S.layer[l].vocab_mask;
+        p->vocab_count[l] = S.layer[l].vocab_count;
+        memcpy(p->vocab_notes[l], S.layer[l].vocab_notes, sizeof p->vocab_notes[l]);
+    }
 }
 
 static int load_from(const patch_t *src, int whole)
