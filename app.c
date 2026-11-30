@@ -2962,12 +2962,6 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
         /* cv_begin clears only this 240 x 80 strip; cv_rect clips to it. */
         cv_begin(240, 80, C_BLACK);
 
-        /* The surface boundary. */
-        cv_rect(X0 - 1, Y0 - 1 - y0, W + 2, 1, C_LINE);
-        cv_rect(X0 - 1, Y0 + H - y0, W + 2, 1, C_LINE);
-        cv_rect(X0 - 1, Y0 - y0, 1, H, C_LINE);
-        cv_rect(X0 + W, Y0 - y0, 1, H, C_LINE);
-
         /* Octave paths: consecutive notes in pitch order, behind the nodes. */
         if (!S.scale.series &&
             (S.eng.surface == SURF_PLANE || S.eng.surface == SURF_TORUS)) {
