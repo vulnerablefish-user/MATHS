@@ -1,8 +1,11 @@
-# MANIFOLD
+# Experimental fork of MANIFOLD
 
-**Generative just-intonation firmware for the M-VAVE FM-1.** Nothing is sequenced.
+**!!! NOT A FINISHED FIRMWARE !!!**
+THIS IS AN EXPERIMENTAL FORK, TO TRY OUT IDEAS AND FEATURES, IT IS NOT INTENDED TO BECOME A USABLE FIRMWARE. 
+**PLEASE DO NOT INSTALL ON A FM-1 OR YOU RISK BRICKING YOUR DEVICE!!!**
 
-![The Perform page](docs/img/manual/perform.png)
+**Please look at the original Manifold firmware, it is a brilliantly designed firmware!**
+
 
 MANIFOLD turns the FM-1 into a self-playing instrument. Two layers of moving points wander over a map of a
 just-intonation scale (a Tonnetz: neighbours are fifths, thirds and sevenths), and every note they pass near sounds,
