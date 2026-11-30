@@ -630,7 +630,7 @@ index 89d4069..bf64ad5 100644
              batt_t = fm1_ms;
              if (b > 0)
 diff --git a/device/plat_fm1.c b/device/plat_fm1.c
-index 50aa17c..e93870e 100644
+index 50aa17c..4306125 100644
 --- a/device/plat_fm1.c
 +++ b/device/plat_fm1.c
 @@ -45,6 +45,8 @@ uint32_t plat_master(void) { return master_pos; }
@@ -642,6 +642,16 @@ index 50aa17c..e93870e 100644
  static int8_t batt_bars = -1;
  int plat_battery(void)                           /* (a level moves once the reading is 4 past its threshold) */
  {
+@@ -123,6 +125,9 @@ void plat_lights_mid(uint32_t buttons, uint32_t keys)   /* felucca-bsp's steady
+         if (q != 0xFF && (i < NB ? (buttons >> i) & 1u : (keys >> (i - NB)) & 1u))
+             ml[q >> 3] |= (uint8_t)(1u << (q & 7u));
+     }
++    /* PLAY's second, green LED: the keyless matrix position column 8, row PA5 */
++    if (buttons & LED_PLAY_GREEN)
++        ml[8] |= 1u << 1;
+     for (c = 0; c < FM1_NCOL; c++)
+         fm1_led_mid[c] = (uint8_t)(ml[c] & ~fm1_led[c]);
+ }
 diff --git a/device/storage.c b/device/storage.c
 index 7e6e52a..2141d2c 100644
 --- a/device/storage.c

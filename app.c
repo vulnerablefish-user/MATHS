@@ -3255,13 +3255,20 @@ static void draw(void)
 
 static void lights(void)
 {
-    uint32_t b = 0, k, keys = ui.keys, dimk = 0;
+    uint32_t b = 0, k, keys = ui.keys;
+    uint32_t dimb = ((1u << NB) - 1u) & ~(1u << B_PLAY);
+    uint32_t dimk = (1u << NKEYS) - 1u;
+    uint32_t midb = 0;
+    uint32_t midk = (1u << 0) | (1u << 7) | (1u << 14) | (1u << 21);
+
     if (ui.page >= PG_SCALE && ui.page <= PG_PAD)
         b |= 1u << PAGES[ui.page].btn;
     if (ui.page == PG_HOME || ui.page == PG_SETUP)
         b |= 1u << B_HOME;
     if (S.transport)
         b |= 1u << B_PLAY;
+    else
+        midb |= (1u << B_PLAY) | LED_PLAY_GREEN;
     if (ui.rec_t)
         b |= 1u << B_REC;
     if (set_dirty)
@@ -3286,7 +3293,8 @@ static void lights(void)
         }
         keys |= latched;
     }
-    plat_lights(b, keys, 0, dimk, 1);
+    plat_lights(b, keys, dimb, dimk, 1);
+    plat_lights_mid(midb, midk);
 }
 
 void app_ui_init(void)
