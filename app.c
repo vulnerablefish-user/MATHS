@@ -3082,7 +3082,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             for (k = 0; k < 4; k++) {
                 char value[8];
                 int_text((int32_t)(S.macro[k] * 100.0f), value);
-                cv_text(x, y, &FONT_S, value, C_WHITE);
+                cv_text(x, y, &FONT_S, value, (k == 1 || k == 3) ? C_HI : C_WHITE);
                 x += text_w(&FONT_S, value) + 2;
             }
         }
