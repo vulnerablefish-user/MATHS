@@ -3038,7 +3038,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 "Gb", "G", "Ab", "A", "Bb", "B"
             };
             uint16_t scale_mask = 0, vocab_mask = 0, active_mask = 0;
-            int32_t x = 55;
+            int32_t x = 106;
             int l;
 
             cv_rect(0, 56, 240, 24, C_BLACK);
@@ -3073,18 +3073,17 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             }
         }
 
-        /* Live performance-knob values, in the reclaimed bottom strip. */
+        /* Live performance-knob values, packed on the left of the notes. */
         if (band == 2) {
-            static const char *const tag[4] = {"T:", "G:", "S:", "M:"};
             int k;
+            int32_t x = 2;
+            int32_t y = Y0 + H + 4 - y0;
+
             for (k = 0; k < 4; k++) {
                 char value[8];
-                int32_t x = 16 + k * 56;
-                int32_t y = Y0 + H + 6 - y0;
-
-                x = cv_text(x, y, &FONT_T, tag[k], C_HI);
                 int_text((int32_t)(S.macro[k] * 100.0f), value);
-                cv_text(x + 2, y, &FONT_T, value, C_WHITE);
+                cv_text(x, y, &FONT_S, value, C_WHITE);
+                x += text_w(&FONT_S, value) + 2;
             }
         }
 
