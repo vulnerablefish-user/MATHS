@@ -3031,11 +3031,46 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 }
         }
 
-        /* Temporary chromatic note-row test. */
+        /* Chromatic reference: scale, selected vocabulary, sounding notes. */
         if (band == 2) {
+            static const char * const note_name[12] = {
+                "C", "Db", "D", "Eb", "E", "F",
+                "Gb", "G", "Ab", "A", "Bb", "B"
+            };
+            uint16_t scale_mask = 0, vocab_mask = 0, active_mask = 0;
+            int32_t x = 55;
+            int l;
+
             cv_rect(0, 56, 240, 24, C_BLACK);
-            cv_text(55, Y0 + H + 4 - y0, &FONT_S,
-                    "CDbDEbEFGbGAbABbB", C_WHITE);
+
+            /* Convert engine-node indices into octave-independent pitch classes. */
+            for (i = 0; i < S.eng.n_nodes && i < MAX_NODES; i++) {
+                const Node *nd = &S.eng.node[i];
+                int semitone = (int)(nd->lre * 12.0f + 0.5f);
+                int pc = ((semitone % 12) + 12) % 12;
+                uint32_t bit = 1u << i;
+                uint16_t pc_bit = (uint16_t)(1u << pc);
+
+                scale_mask |= pc_bit;
+                if (nd->active) active_mask |= pc_bit;
+
+                /* Show only the vocabulary for the current key destination. */
+                for (l = 0; l < NUM_LAYERS; l++) {
+                    if ((S.keys_to == 2 || S.keys_to == l) &&
+                        S.layer[l].vocab_on && (S.layer[l].vocab_mask & bit))
+                        vocab_mask |= pc_bit;
+                }
+            }
+
+            /* Draw all twelve notes; sounding notes have highest priority. */
+            for (i = 0; i < 12; i++) {
+                uint16_t bit = (uint16_t)(1u << i);
+                uint16_t c = (active_mask & bit) ? C_WHITE :
+                             (vocab_mask & bit) ? C_HI :
+                             (scale_mask & bit) ? C_AMB : C_GRAY;
+                cv_text(x, Y0 + H + 4 - y0, &FONT_S, note_name[i], c);
+                x += text_w(&FONT_S, note_name[i]);
+            }
         }
 
         cv_blit(0, (uint32_t)y0);
