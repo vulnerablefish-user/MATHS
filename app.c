@@ -3031,23 +3031,11 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 }
         }
 
-        /* Live performance-knob values, in the reclaimed bottom strip. */
+        /* Temporary chromatic note-row test. */
         if (band == 2) {
-            static const char *const tag[4] = {"T:", "G:", "S:", "M:"};
-            int k;
-
-            /* Opaque backing: keep map geometry from showing through. */
             cv_rect(0, 56, 240, 24, C_BLACK);
-
-            for (k = 0; k < 4; k++) {
-                char value[8];
-                int32_t x = 16 + k * 56;
-                int32_t y = Y0 + H + 4 - y0;
-
-                x = cv_text(x, y, &FONT_B, tag[k], C_HI);
-                int_text((int32_t)(S.macro[k] * 100.0f), value);
-                cv_text(x + 2, y, &FONT_B, value, C_WHITE);
-            }
+            cv_text(55, Y0 + H + 4 - y0, &FONT_S,
+                    "CDbDEbEFGbGAbABbB", C_WHITE);
         }
 
         cv_blit(0, (uint32_t)y0);
