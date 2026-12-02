@@ -29,9 +29,11 @@ DSP_CTL void surf_pt(int surf, float x, float y, SurfPt *p) {
     }
 }
 
-DSP_CTL void path_view(const Synth *s, float px, float py, float *x, float *y) {
+/* (1.0.9: both in the flash, a far call from the RAM's ticks: room there) */
+__attribute__((noinline)) void path_view(const Synth *s, float px, float py, float *x, float *y) {
+    float (*S1)(float) = DSP_FAR(dsp_sin);
     float sc = pval(s, P_PATH_SCALE), rot = pnorm(s, P_PATH_ROT);
-    float c = fsin(rot + .25f), sn = fsin(rot);
+    float c = S1(rot + .25f), sn = S1(rot);
     float rx = px * c - py * sn, ry = px * sn + py * c;
     /* the motion's +-0.45 fills the notes' frame at Scale 1; Path X and Y move it by up to a frame either way */
     const Engine *e = &s->eng; float k = e->fext / .45f * sc;
@@ -51,9 +53,10 @@ DSP_CTL void path_view(const Synth *s, float px, float py, float *x, float *y) {
 }
 
 /* a small step on the surface (dX, dY), taken back into the motion's coordinates (the inverse of the view's linear map) */
-DSP_CTL void path_unview(const Synth *s, float dX, float dY, float *px, float *py) {
+__attribute__((noinline)) void path_unview(const Synth *s, float dX, float dY, float *px, float *py) {
+    float (*S1)(float) = DSP_FAR(dsp_sin);
     float sc = pval(s, P_PATH_SCALE), rot = pnorm(s, P_PATH_ROT);
-    float c = fsin(rot + .25f), sn = fsin(rot), k = s->eng.fext / .45f * sc;
+    float c = S1(rot + .25f), sn = S1(rot), k = s->eng.fext / .45f * sc;
     float rx = dX / k, ry = dY / k;
     *px = rx * c + ry * sn; *py = -rx * sn + ry * c;
 }
@@ -231,7 +234,7 @@ DSP_CTL void engine_update(Synth *s) {
     Engine *e = &s->eng;
     { float t = pval(s, P_TEMPER) - e->temper; if (t > .002f || t < -.002f) DSP_FAR(tune)(s); }   /* Temper moved: retune (no rebuild) */
     /* the path point on the surface (layer 1's projection), and each node's level for the screen */
-    path_view(s, s->layer[0].g.pxs, s->layer[0].g.pys, &s->px, &s->py);
+    DSP_FAR(path_view)(s, s->layer[0].g.pxs, s->layer[0].g.pys, &s->px, &s->py);
     int act = 0;
     for (int i = 0; i < e->n_nodes; i++) {
         float a = s->layer[0].g.a[i] > s->layer[1].g.a[i] ? s->layer[0].g.a[i] : s->layer[1].g.a[i];

@@ -262,7 +262,7 @@ DSP_CTL static void node_gc(const Synth *s, int i, float *x, float *y) {
     float dX = e->node[i].x - e->fcx - ox, dY = e->node[i].y - e->fcy - oy;
     if (e->surface != SURF_PLANE) dX -= floorf(dX + .5f);
     if (e->surface == SURF_TORUS) dY -= floorf(dY + .5f);
-    path_unview(s, dX, dY, x, y);
+    DSP_FAR(path_unview)(s, dX, dY, x, y);
     *x = fclamp(*x, -.45f, .45f); *y = fclamp(*y, -.45f, .45f);
 }
 /* the notes that hold the key, strongest first, one a pitch class (the ding, its fifth, its third ...): up to W */
@@ -425,7 +425,7 @@ DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float 
             float dX = e->node[bi].x - e->fcx - ox, dY = e->node[bi].y - e->fcy - oy;
             if (e->surface != SURF_PLANE) dX -= floorf(dX + .5f);
             if (e->surface == SURF_TORUS) dY -= floorf(dY + .5f);
-            path_unview(s, dX, dY, &wx[nw], &wy[nw]);
+            DSP_FAR(path_unview)(s, dX, dY, &wx[nw], &wy[nw]);
             wx[nw] = fclamp(wx[nw], -.4f, .4f); wy[nw] = fclamp(wy[nw], -.4f, .4f); nw++;
         }
         if (nw < 1) { wx[0] = wy[0] = 0.f; nw = 1; }
@@ -666,22 +666,22 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
         float fx = 0.f, fy = 0.f, fw = 0.f;
         float q0x, q0y;
         if (func != GEN_SEQUENCE && anyk && key_pull) {                   /* (Keys pull off: a key plays its note; the points carry on) */
-            path_view(s, x, y, &q0x, &q0y);
+            DSP_FAR(path_view)(s, x, y, &q0x, &q0y);
             for (int i = 0; i < N; i++) if (g->kin[i] > 1e-3f) {
                 float dX = s->eng.node[i].x - q0x, dY = s->eng.node[i].y - q0y;
                 if (s->eng.surface != SURF_PLANE) dX -= floorf(dX + .5f);
                 if (s->eng.surface == SURF_TORUS) dY -= floorf(dY + .5f);
-                float mx2, my2; path_unview(s, dX, dY, &mx2, &my2);
+                float mx2, my2; DSP_FAR(path_unview)(s, dX, dY, &mx2, &my2);
                 fx += g->kin[i] * mx2; fy += g->kin[i] * my2; fw += g->kin[i];
             }
         }
         float gx = fx / (1.f + fw), gy = fy / (1.f + fw);       /* one key at full: half way; more: nearer */
         g->ox[j] += (gx - g->ox[j]) * kp; g->oy[j] += (gy - g->oy[j]) * kp;
         g->x[j] = x + g->ox[j]; g->y[j] = y + g->oy[j]; g->ht[j] = h;
-        float qx, qy; path_view(s, g->x[j], g->y[j], &qx, &qy);
+        float qx, qy; DSP_FAR(path_view)(s, g->x[j], g->y[j], &qx, &qy);
         /* speed: the distance the motion moved, per bar, smoothed. A formula change (or a wrap round the surface)
            is not motion: that tick keeps the speed it had */
-        float mqx, mqy; path_view(s, mx, my, &mqx, &mqy);
+        float mqx, mqy; DSP_FAR(path_view)(s, mx, my, &mqx, &mqy);
         float dx = mqx - g->lx[j], dy = mqy - g->ly[j];
         float sp = sqrtf(dx * dx + dy * dy) / (dt / bar + 1e-9f);
         if (key != g->key || dx * dx + dy * dy > .01f) sp = g->spd[j];
