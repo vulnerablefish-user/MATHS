@@ -149,7 +149,7 @@ ParamMeta g_param_meta[NUM_PARAMS] = {
  M(P_KEY_PULL,"keys pull",SEC_GEN1,CURVE_DISC,0,0, 0,2, .75f,0,1,0),
  /* the voices' colour: at their defaults (the sound before them) and not rolled, until the rolls take them */
  M(P_V1_ODDEVEN,"odd/even",SEC_VOICE1,CURVE_LIN,1,0, 0,1, .5f,0,1,0), M(P_V2_ODDEVEN,"odd/even",SEC_VOICE2,CURVE_LIN,1,0, 0,1, .5f,0,1,0),
- M(P_V1_PLUCK,"pluck",SEC_VOICE1,CURVE_LIN,1,0, 0,1, 0,0,.8f,0), M(P_V2_PLUCK,"pluck",SEC_VOICE2,CURVE_LIN,1,0, 0,1, 0,0,.8f,0),
+ M(P_V1_PLUCK,"pluck",SEC_VOICE1,CURVE_LIN,1,0, -1,1, .5f,.2f,.9f,0), M(P_V2_PLUCK,"pluck",SEC_VOICE2,CURVE_LIN,1,0, -1,1, .5f,.2f,.9f,0),
  M(P_D1_OE,"odd/even",SEC_DRUMS,CURVE_LIN,1,0, 0,1, .5f,.2f,.8f,0), M(P_D2_OE,"odd/even",SEC_DRUMS,CURVE_LIN,1,0, 0,1, .5f,.2f,.8f,0),
  M(P_D3_OE,"odd/even",SEC_DRUMS,CURVE_LIN,1,0, 0,1, .5f,.2f,.8f,0), M(P_D4_OE,"odd/even",SEC_DRUMS,CURVE_LIN,1,0, 0,1, .5f,.2f,.8f,0),
  M(P_D1_HPLUCK,"pluck",SEC_DRUMS,CURVE_LIN,1,0, 0,1, 0,0,.7f,0), M(P_D2_HPLUCK,"pluck",SEC_DRUMS,CURVE_LIN,1,0, 0,1, 0,0,.7f,0),
@@ -287,6 +287,7 @@ void params_roll_knobs_part(Synth *s, int i0, int i1) {    /* (the knobs' paths 
             if (i == P_FLT_CUT) far = side ? -(.3f + .3f * frand(r)) : .1f;   /* (the filter closes one way only, never fully) */
             float near = far * (-.3f + 1.5f * frand(r));
             if (i == P_DL_FB) { if (far > .15f) far = .15f; if (near > .15f) near = .15f; }   /* (never into runaway) */
+            if (i == P_V1_PLUCK || i == P_V2_PLUCK) { far *= .5f; near *= .5f; }
             w[side ? 3 : 0] = (int8_t)(fclamp(far, -1.f, 1.f) * 127.f);
             w[side ? 2 : 1] = (int8_t)(fclamp(near, -1.f, 1.f) * 127.f);
         }

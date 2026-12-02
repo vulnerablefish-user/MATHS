@@ -453,6 +453,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
        exp(-(k - 1) t / T) after the note's level last rose, T from 1.5 s down to 25 ms: the top goes first, as a
        plucked or struck string's does (and a drum hit on it strikes it again) */
     float plk = pval(s, P_V1_PLUCK + l);
+    if ((s->base[P_V1_PLUCK + l] >= .5f) != (plk >= 0.f)) plk = 0.f;
+    float bw = plk < 0.f ? -plk : 0.f; if (plk < 0.f) plk = 0.f;
+    float kb = bw > 0.f ? 1.f - fexp2(-(float)n * (1.f / SR) / (1.5f * fexp2(-6.f * (1.f - bw))) * 1.4427f) : 0.f;
     /* the drums' hits on this layer (drums.c: a slot each, and one fading out): which voices they ride */
     const DrumHit *hs[2 * NUM_DRUMS]; int nh = 0;
     for (int d = 0; d < NUM_DRUMS; d++) {
@@ -525,15 +528,15 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         }
         if (((g0 <= 0.f && g1 <= 0.f) || (a0 < 1e-6f && a1 < 1e-6f)) && H0 < 1e-6f && H1 < 1e-6f) { v->on = 0; continue; }
         if (f > .45f * SR) { v->on = 0; continue; }
-        if (!v->on) { v->ph = 0; v->ph2 = (uint32_t)i * 0x9E3779B9u; v->on = 1; v->age = 0.f; v->pk = 0.f; v->hp = 0.f; v->hq = 0.f; v->pq = 1.f; v->oe = 0.f; v->hd = -1; for (int z = 0; z < 21; z++) PL[l][i][z] = -1.f; }   /* a note starting: its oscillators from the phase law */
-        float plv = plk;
+        if (!v->on) { v->ph = 0; v->ph2 = (uint32_t)i * 0x9E3779B9u; v->on = 1; v->age = 0.f; v->pk = 0.f; v->hp = 0.f; v->hq = 0.f; v->pq = 1.f - .999f * bw; v->oe = 0.f; v->hd = -1; for (int z = 0; z < 21; z++) PL[l][i][z] = -1.f; }   /* a note starting: its oscillators from the phase law */
+        float plv = plk, bt = 1.f;
         {   /* Pluck's clock: back to 0 while the note's level (and its hits) rises past where it was. A drum's Pluck
                holds on the note after its hit: until the note rises by itself, or, 2 s without a plucking hit, let go
                over a second (the partials come back slowly, never in a step) */
             float lv = a1 * g1 + H1, dt = (float)n * (1.f / SR);
             int rise = lv > v->pk * 1.05f + 1e-4f;
             if (rise) v->age = 0.f; else v->age += dt;
-            v->pk = lv > v->pk ? lv : v->pk * (1.f - dt * 2.f);   /* (let down over ~0.5 s) */
+            v->pk = lv > v->pk ? lv : v->pk * (1.f - dt * (bw > 0.f ? .25f : 2.f));   /* (let down over ~0.5 s) */
             if (hpl > 0.f) { if (rise || hpl > v->hp) v->hp = hpl; v->hq = 0.f; }
             else {
                 v->hq += dt;
@@ -541,6 +544,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                 else if (v->hq > 2.f && v->hp > 0.f) { v->hp -= dt; if (v->hp < 0.f) v->hp = 0.f; }
             }
             if (v->hp > plv) plv = v->hp;
+            if (bw > 0.f) { float r = v->pk > 1e-6f ? lv / v->pk : 1.f; if (r > 1.f) r = 1.f; bt = 1.f - bw * (1.f - r * r); }
         }
         /* a hit's Odd/even: this note's own colour, pushed (else the layer's, worked out once) */
         /* (both glide toward where they are going, about 4 ms: a partial's level is set once a block, and a step of
@@ -569,9 +573,10 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         float lb = a0 > a1 ? a0 : a1; if (H1 > lb) lb = H1;
         float br = fclamp(lb * 1.6f, 0.f, 1.f), dm = fexp2(-.36f * bloom * (1.f - br)), bm = 1.f;
         float pl_r = pluck_rate(plv);
-        float pq = pl_r > 0.f ? fexp2(-pl_r * v->age * 1.4427f) : 1.f, pm = 1.f;   /* Pluck: each partial step this much lower */
+        float pq = pl_r > 0.f ? fexp2(-pl_r * v->age * 1.4427f) : bt, pm = 1.f;   /* Pluck: each partial step this much lower */
         if (pq < 1e-3f) pq = 1e-3f;
-        if (pq > v->pq) pq = v->pq + .35f * (pq - v->pq);         /* (opening: a glide; closing is slow already) */
+        if (pl_r <= 0.f && bw > 0.f) pq = v->pq + kb * (pq - v->pq);
+        else if (pq > v->pq) pq = v->pq + .35f * (pq - v->pq);         /* (opening: a glide; closing is slow already) */
         v->pq = pq;
         float wq = wave, wnorm = wn0;
         if (snap > 0.f) { wq = fclamp(wave + snap, 0.f, 2.5f); wnorm = frsqrt(1.f + .359f * wq * wq); }   /* and its Snap: a push on Wave, past its top */
