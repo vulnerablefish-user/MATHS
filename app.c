@@ -1311,12 +1311,23 @@ enum { PK_S1, PK_S2, PK_S3, PK_S4, PK_TAP, PK_FILL, PK_FREEZE, PK_LATCH, PK_MBAN
 static const char *const PK_N[] = {"Scene 1", "Scene 2", "Scene 3", "Scene 4", "Tap", "Fill", "Freeze",
                                    "Latch", "Layer 1", "Layer 2", "Generators", "Drums", "Undo", "Panic", "Drum keys"};
 static const uint8_t WK[16] = PLAT_WHITE_KEYS;
+static const uint8_t BK[11] = PLAT_BLACK_KEYS;
+
+static int black_key_step(uint32_t k)
+{
+    int i;
+    for (i = 0; i < 11; i++)
+        if (BK[i] == k)
+            return i < 5 ? i - 5 : i - 4;
+    return 0;
+}
 
 static struct {
     int page, sub[NPG], prev_page;      /* prev_page: where a SAVE tap on the Patches page goes back to */
     uint32_t btn, keys;
     uint32_t rec_t, home_t, save_t, play_t, rec_tap;   /* rec_tap: a REC tap waiting to see if a second follows */
     uint8_t rec_used, home_used, save_used, play_used;
+    uint8_t sel_pending, sel_used;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t oct_pending, oct_combo;     /* defer OCT +/- until release; both together form a gesture */
     char msg[2][40];
@@ -1460,6 +1471,40 @@ static void vocab_toggle(void)
 static float norm_of(int id)
 {
     return ui.pend_id == id ? ui.pend_v : S.target[id];
+}
+
+static void transpose_root(int steps)
+{
+    const ParamMeta *m = &g_param_meta[P_ROOT];
+    int n = S.scale.n, degree, octave, root, delta, next;
+    float nv;
+
+    if (S.scale.series || n <= 0)
+        return;
+
+    root = (int)(real_of(P_ROOT, norm_of(P_ROOT)) + 0.5f);
+    octave = steps / n;
+    degree = steps % n;
+    if (degree < 0) {
+        degree += n;
+        octave--;
+    }
+
+    delta = 12 * octave +
+            (int)(12.0f * fm_log2f(S.scale.et[degree]) + 0.5f);
+    next = clamp(root + delta, (int)m->lo, (int)m->hi);
+    if (next == root)
+        return;
+
+    nv = ((float)next - m->lo) / (m->hi - m->lo);
+
+    if (ui.pend_id >= 0 && ui.pend_id != P_ROOT)
+        cmd(C_PARAM, 0, (uint32_t)ui.pend_id, ui.pend_v, 0);
+
+    ui.pend_id = P_ROOT;
+    ui.pend_v = nv;
+    ui.pend_t = plat_ms();
+    ui.redraw = 1;
 }
 
 /* ------------------------------------------------------------------ settings items --- */
@@ -2226,6 +2271,7 @@ static void keys_in(uint32_t keys)
 {
     uint32_t k, btn = ui.btn;
     int mod_save = (btn >> B_SAVE) & 1u, mod_home = (btn >> B_HOME) & 1u, mod_play = (btn >> B_PLAY) & 1u;
+    int mod_sel = (btn >> B_SEL) & 1u;
     for (k = 0; k < NKEYS; k++) {
         uint32_t bit = 1u << k;
         if ((keys & bit) && !(ui.keys & bit)) {
@@ -2243,6 +2289,16 @@ static void keys_in(uint32_t keys)
                 ui.home_used = 1;
                 patch_load(bank * 16 + (int)k);
                 continue;
+            }
+            if (mod_sel && (ui.sel_pending || ui.sel_used) && !mod_save && !mod_home) {
+                int step = black_key_step(k);
+                if (step) {
+                    ui.sel_used = 1;
+                    ui.sel_pending = 0;
+                    if (!S.scale.series)
+                        transpose_root(step);
+                    continue;
+                }
             }
             if (ui.latch && (latched & bit) && key_node[k] >= 0) {   /* latched: a second press lets it go */
                 cmd(C_NOTE, 0, (uint32_t)key_node[k], 0.0f, 0);
@@ -2362,6 +2418,11 @@ static void buttons_in(uint32_t btn)
             pg = page_of_button(b);
             if (pg < 0)
                 break;
+            if (b == B_SEL && !ui.rec_t && !ui.save_t) {
+                ui.sel_pending = 1;
+                ui.sel_used = 0;
+                break;
+            }
             if (ui.rec_t) {                          /* REC + page: roll that page's sections; FX or LFO: motion and effects */
                 ui.rec_used = 1;
                 if (PAGES[pg].secs & ROLL_MOTION) roll(ROLL_MOTION, "Roll motion & effects");
@@ -2431,6 +2492,12 @@ static void buttons_in(uint32_t btn)
             }
         }
         ui.save_t = 0;
+    }
+    if (up >> B_SEL & 1u) {
+        if (ui.sel_pending && !ui.sel_used)
+            go_page(PG_SCALE);
+        ui.sel_pending = 0;
+        ui.sel_used = 0;
     }
     if (up >> B_PLAY & 1u) {                         /* PLAY: a tap runs / stops; held, the performance keys */
         if (!ui.play_used && now - ui.play_t < 400u) {   /* (held longer to look at the map: nothing) */
@@ -3039,6 +3106,8 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             };
             uint16_t scale_mask = 0, vocab_mask = 0, active_mask = 0;
             int32_t x = 106;
+            int root = (int)(real_of(P_ROOT, norm_of(P_ROOT)) + 0.5f);
+            int root_pc = ((root % 12) + 12) % 12;
             int l;
 
             cv_rect(0, 56, 240, 24, C_BLACK);
@@ -3062,14 +3131,15 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 }
             }
 
-            /* Draw all twelve notes; sounding notes have highest priority. */
+            /* Draw all twelve notes from the active root; sounding notes have highest priority. */
             for (i = 0; i < 12; i++) {
-                uint16_t bit = (uint16_t)(1u << i);
+                int pc = (root_pc + i) % 12;
+                uint16_t bit = (uint16_t)(1u << pc);
                 uint16_t c = (active_mask & bit) ? C_WHITE :
                              (vocab_mask & bit) ? C_HI :
                              (scale_mask & bit) ? C_AMB : C_GRAY;
-                cv_text(x, Y0 + H + 4 - y0, &FONT_S, note_name[i], c);
-                x += text_w(&FONT_S, note_name[i]);
+                cv_text(x, Y0 + H + 4 - y0, &FONT_S, note_name[pc], c);
+                x += text_w(&FONT_S, note_name[pc]);
             }
         }
 
