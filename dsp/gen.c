@@ -226,6 +226,25 @@ DSP_CTL static void sequence_clock(GenSt *g, const Layer *L, const Rhythm *m, fl
 }
 
 /* a point in a box of half-width .45: a wall turns it back (position folded, heading mirrored) */
+/* Key input kernel: run once per layer tick, from flash. */
+static __attribute__((noinline)) void keys_in(GenSt *g, int env, float C, float dt, float run, int N) {
+    float (*X2)(float) = DSP_FAR(dsp_exp2);
+    float sf = 1.f - C, atk = .002f + 1.2f * sf * sf * sf, dec = .12f + 3.f * sf * sf, sus = .25f + .65f * sf, rel = .03f + 2.5f * sf * sf;
+    float breathe = env == ENV_HOLD || run < .5f ? 1.f : .5f + .5f * fclamp(g->em[0], 0.f, 1.f);
+    float ka = 1.f - X2(-dt / (atk * .4f) * 1.442695f), kr = 1.f - X2(-dt / rel * 1.442695f), life = atk + 5.f * dec;
+    for (int i = 0; i < N; i++) {
+        float x = 0.f;
+        for (int q = 0; q < 4; q++) if (g->kvel[i][q] > 0.f) {
+            g->kage[i][q] += dt; float ag = g->kage[i][q];
+            float k = ag < atk ? smooth01(ag / atk) : X2(-(ag - atk) / dec * 1.4427f);
+            x += g->kvel[i][q] * k * (1.f - sus * .6f); if (ag > life) g->kvel[i][q] = 0.f;
+        }
+        float ht = g->held[i] ? g->held_v[i] * sus * breathe : 0.f;
+        g->hlev[i] += (ht - g->hlev[i]) * (ht > g->hlev[i] ? ka : kr);
+        g->kin[i] = x + g->hlev[i];
+    }
+}
+
 #include "ctl_on.h"
 DSP_CTL static void walls(float *x, float *y, float *th) {
     if (*x > .45f) { *x = .9f - *x; *th = .5f - *th; } else if (*x < -.45f) { *x = -.9f - *x; *th = .5f - *th; }
@@ -547,26 +566,7 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     for (int i = 0; i < N; i++) { g->upv[i] = g->u[i]; g->u[i] = 0.f; }
     DSP_FAR(balance_check)(s, l, func, N);   /* Balance's gains (from the flash: a few compares a tick, the work rare) */
 
-    /* the keys: a push is a kernel in time, a held key a level: one continuous input signal per node. Both take
-       the patch's own envelope: a sharp Contour is a struck note (a 2 ms rise, a short fall, little held, a quick
-       release); a soft one a bowed note (a rise of up to a second, a long fall, nearly all of it held, a release of
-       seconds). While the transport runs, a held key also breathes with the layer's own envelope (half of it). */
-    {
-        float sf = 1.f - C, atk = .002f + 1.2f * sf * sf * sf, dec = .12f + 3.f * sf * sf, sus = .25f + .65f * sf, rel = .03f + 2.5f * sf * sf;
-        float breathe = env == ENV_HOLD || run < .5f ? 1.f : .5f + .5f * fclamp(g->em[0], 0.f, 1.f);
-        float ka = 1.f - fexp2(-dt / (atk * .4f) * 1.442695f), kr = 1.f - fexp2(-dt / rel * 1.442695f), life = atk + 5.f * dec;
-        for (int i = 0; i < N; i++) {
-            float x = 0.f;
-            for (int q = 0; q < 4; q++) if (g->kvel[i][q] > 0.f) {
-                g->kage[i][q] += dt; float ag = g->kage[i][q];
-                float k = ag < atk ? smooth01(ag / atk) : fexp2(-(ag - atk) / dec * 1.4427f);
-                x += g->kvel[i][q] * k * (1.f - sus * .6f); if (ag > life) g->kvel[i][q] = 0.f;
-            }
-            float ht = g->held[i] ? g->held_v[i] * sus * breathe : 0.f;
-            g->hlev[i] += (ht - g->hlev[i]) * (ht > g->hlev[i] ? ka : kr);
-            g->kin[i] = x + g->hlev[i];
-        }
-    }
+    DSP_FAR(keys_in)(g, env, C, dt, run, N);
 
     /* the motion's clock: continuous, Rate cycles a bar */
     float dtc = rate * dt / bar * run;
