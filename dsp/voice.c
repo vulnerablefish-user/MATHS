@@ -75,17 +75,37 @@ static uint32_t PK[NUM_LAYERS][MAX_NODES][19] DSP_POOL;  /* (1.0.7) the step eac
                                                           at the same pitch takes e (and e/2) as they are */
 /* (1.0.7) a note's Tone weights, kept until its pitch or Tone moves: 1 / (1 + r^4) each partial (and the two tails'),
    Wave's share at its 2nd and 3rd, and the register's level. Worked out again only when they change */
-typedef struct { float f, ifc2, reg, tn[MAX_HARM], wr[MAX_HARM], tt[2]; uint8_t pk[MAX_HARM]; } ToneC;
+typedef struct { float f, ifc2, reg, tn[MAX_HARM], wr[MAX_HARM], tt[2]; uint8_t pk[MAX_HARM], fz[MAX_HARM]; } ToneC;
 /* (1.0.8) how much of the stereo each partial takes, by its own frequency (0..255): the bass stays in the middle. Under
    PAN_LO Hz none (the note's place and Width's spread both left out), over PAN_HI all of it as before, a smooth step
    between (on a log scale). With the note's pitch only, kept until it moves; in the flash (a new pitch only) */
 #define PAN_LO 110.f
 #define PAN_HI 330.f
-static __attribute__((noinline)) void pan_keys(float f, uint8_t *pk) {
+static __attribute__((noinline)) void pan_keys(float f, uint8_t *pk, uint8_t *fz) {
     for (int j = 0; j < MAX_HARM; j++) {
-        float u = flog2(f * PR[j] * (1.f / PAN_LO)) * (1.f / 1.5849625f);   /* (log2(PAN_HI / PAN_LO)) */
+        float fk = f * PR[j];
+        float u = flog2(fk * (1.f / PAN_LO)) * (1.f / 1.5849625f);
         u = u < 0.f ? 0.f : u > 1.f ? 1.f : u;
         pk[j] = (uint8_t)(u * u * (3.f - 2.f * u) * 255.f + .5f);
+
+        float w = 1.f;
+        if (j >= 1 && j < NH) {
+            float erb = 24.7f * (4.37f * fk * .001f + 1.f), r = f / erb;
+            float x = (r - .6f) * 1.25f;
+            x = x < 0.f ? 0.f : x > 1.f ? 1.f : x;
+            float res = x * x * (3.f - 2.f * x);
+
+            float a = flog2(fk * (1.f / 800.f)) * (1.f / 1.3f);
+            a = a < 0.f ? 0.f : a > 1.f ? 1.f : a;
+            float keen = a * a * (3.f - 2.f * a);
+
+            float b = flog2(fk * (1.f / 8000.f));
+            b = b < 0.f ? 0.f : b > 1.f ? 1.f : b;
+            keen *= 1.f - b * b * (3.f - 2.f * b);
+
+            w = 1.f - .645f * res * keen * (j == 1 ? .5f : 1.f);
+        }
+        fz[j] = (uint8_t)(w * 255.f + .5f);
     }
 }
 static ToneC TC[NUM_LAYERS][MAX_NODES] DSP_POOL;
@@ -547,11 +567,11 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         ToneC *tc = &TC[l][i];
         if (tc->f != f || tc->ifc2 != ifc2) {         /* (a new pitch or Tone: its weights again) */
             if (tc->f != f) { tc->reg = f > 350.f ? fexp2(-.25f * flog2(f * (1.f / 350.f))) : 1.f;   /* (the register's: by pitch only) */
-                              DSP_FAR(pan_keys)(f, tc->pk); }
+                              DSP_FAR(pan_keys)(f, tc->pk, tc->fz); }
             tc->f = f; tc->ifc2 = ifc2;
             NOUNROLL for (int j = 0; j < MAX_HARM; j++) {
                 float fk = f * PR[j], r2 = fk * fk * ifc2, r4 = r2 * r2;
-                tc->tn[j] = 1.f / (1.f + r4); tc->wr[j] = (1.f + r4) / (1.f + 39.06f * r2 * r2);
+                tc->tn[j] = (float)tc->fz[j] * (1.f / 255.f) / (1.f + r4); tc->wr[j] = (1.f + r4) / (1.f + 39.06f * r2 * r2);
             }
             for (int z = 0; z < 2; z++) { float mid = f * (z ? 46.f : 23.f), r2 = mid * mid * ifc2; tc->tt[z] = 1.f / (1.f + r2 * r2); }
         }
