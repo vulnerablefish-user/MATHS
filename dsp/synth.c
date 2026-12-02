@@ -21,6 +21,7 @@ void synth_restart(Synth *s, uint32_t seed) {
         GenSt *g = &s->layer[l].g; uint8_t h[MAX_NODES]; float hv[MAX_NODES];
         memcpy(h, g->held, sizeof h); memcpy(hv, g->held_v, sizeof hv);
         gen_reset(g, seed + 77u * (uint32_t)l);
+        g->tnev = s->meter.nev;
         memcpy(g->held, h, sizeof h); memcpy(g->held_v, hv, sizeof hv);
     }
 }

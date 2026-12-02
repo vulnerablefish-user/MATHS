@@ -48,7 +48,8 @@
 
 static const char *const GEN_N[NUM_GENS] = {"Orbit", "Ladder", "Swarm", "Lorenz", "Motif", "Drift", "Billiard", "Gravity", "Stride", "Loops", "Erode", "Chords", "Sequence"};
 const char *gen_name(int g) { return g >= 0 && g < NUM_GENS ? GEN_N[g] : "?"; }
-static const char *const ENV_N[NUM_ENVS] = {"Pulse", "Swell", "Speed", "Pass", "Height", "Hold", "Stream", "Drums"};
+static const char *const ENV_N[NUM_ENVS] = {"Pulse", "Swell", "Speed", "Pass", "Height", "Hold", "Stream", "Drums",
+                                            "Strike", "Pluck", "Piano", "Organ", "Brass", "Bowed", "Pad", "Reverse", "Stream strike"};
 const char *env_name(int e) { return e >= 0 && e < NUM_ENVS ? ENV_N[e] : "?"; }
 static const char *const ROUTE_N[NUM_ROUTES] = {"Plays", "Moves the other", "Adds to the other", "Multiplies the other"};
 const char *route_name(int r) { return r >= 0 && r < NUM_ROUTES ? ROUTE_N[r] : "?"; }
@@ -174,6 +175,7 @@ static void balance_check(Synth *s, int l, int func, int N) {
 static void setup(GenSt *g, int func, int n) {
     GenSt k = *g;
     memset(g, 0, sizeof *g);
+    g->tnev = k.tnev;
     memcpy(g->a, k.a, sizeof g->a); memcpy(g->kage, k.kage, sizeof g->kage); memcpy(g->kvel, k.kvel, sizeof g->kvel);
     memcpy(g->held, k.held, sizeof g->held); memcpy(g->held_v, k.held_v, sizeof g->held_v); memcpy(g->hlev, k.hlev, sizeof g->hlev);
     memcpy(g->eph, k.eph, sizeof g->eph); memcpy(g->e, k.e, sizeof g->e);
@@ -532,6 +534,35 @@ DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float 
 }
 
 /* ---------------- one tick ---------------- */
+/* (1.0.9) the other shapes over Pulse's clock: a point's envelope at its phase psi (0..1 a cycle, Envelope rate),
+   Contour sharpening it (soft: long times, sharp: short), each 0 at the cycle's ends (no step where it wraps). A
+   function of the point, as Pulse and Swell are: the notes sound where and when they did, and each shape is on for no
+   more of its cycle than the old one of its kind (the struck ones no more than Pulse, the swells than Swell, the held
+   ones no more than Hold): no more sounding at once. In the flash (an exp or two a point a tick) */
+static __attribute__((noinline)) float env_shape(int env, float psi, float C) {
+    float (*X2)(float) = DSP_FAR(dsp_exp2);
+    float sf = 1.f - C, s2 = sf * sf, e;
+    switch (env) {
+    case ENV_STRIKE: case ENV_PLUCK: case ENV_PIANO: {   /* a quick rise, then a fall (Piano: two) */
+        float a = .004f + .01f * sf, x = psi - a;
+        if (psi < a) { e = smooth01(psi / a); break; }
+        if (env == ENV_PIANO) e = .6f * X2(-x / (.03f + .08f * s2) * 1.4427f) + .4f * X2(-x / (.3f + .5f * s2) * 1.4427f);
+        else e = X2(-x / (env == ENV_STRIKE ? .04f + .25f * s2 : .1f + .4f * s2) * 1.4427f);
+        e *= smooth01((1.f - psi) * 20.f);
+    } break;
+    case ENV_ORGAN: { float u = .5f + .35f * sf; e = smooth01(psi * 100.f) * smooth01((u - psi) * 50.f); } break;   /* a gate */
+    case ENV_BRASS: { float a = .03f + .05f * sf, u = .55f + .3f * sf;              /* a push past the note, held, let go */
+        e = psi < a ? 1.2f * smooth01(psi / a) : .85f + .35f * X2(-(psi - a) / .06f * 1.4427f);
+        e *= smooth01((u - psi) * 20.f); } break;
+    case ENV_BOWED: { float a = .15f + .3f * sf, u = .525f + .5f * a;           /* a slow rise, held, a short fall */
+        e = smooth01(psi / a) * smooth01((u - psi) * (1.f / .15f)); } break;
+    case ENV_PAD: e = smooth01(psi * (1.f / .35f)) * smooth01((.8f - psi) * (1.f / .35f)); break;   /* slow both ways */
+    case ENV_REVERSE: { float r = .5f + .4f * sf; e = psi < r ? (psi / r) * (psi / r) : smooth01((r + .03f - psi) * (1.f / .03f)); } break;
+    default: e = 1.f; break;
+    }
+    return e;
+}
+
 DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     Layer *L = &s->layer[l]; GenSt *g = &L->g; const Rhythm *m = &s->meter;
     int N = s->eng.n_nodes;
@@ -579,6 +610,7 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     /* the envelope's shape, from Contour: Pulse e = sin(pi psi')^p with psi' = psi / (psi + k (1 - psi)): high Contour
        a sharp front (but a finite slope: a rise of milliseconds, never a step), a narrow peak (percussion as a property of the function); low Contour a broad, even swell */
     float pexp = 1.f + 7.f * C * C, qk = 1.f - .88f * C;
+    int ev = m->nev != g->tnev; g->tnev = m->nev; /* (1.0.9) a stream event this tick (Stream strike) */
     /* proximity is a smooth bump of radius Rc, w = (1 - (d/Rc)^2)^2 (continuous, with a continuous slope, and exactly
        0 beyond Rc), measured in the layout's own spacing between pitch classes: Reach 0, a point midway between two
        notes sounds each at a tenth and reaches no further; Reach 0.2 at about 0.4; Reach 1 lights the neighbours
@@ -660,7 +692,8 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
         /* the envelope, a function of the point's own continuous state */
         float e, em;
         switch (env) {
-        case ENV_PULSE: case ENV_SWELL: {
+        case ENV_PULSE: case ENV_SWELL: case ENV_STRIKE: case ENV_PLUCK: case ENV_PIANO: case ENV_ORGAN: case ENV_BRASS:
+        case ENV_BOWED: case ENV_PAD: case ENV_REVERSE: {
             /* its phase runs at Env rate (an exact ratio to the bar) and is held to the bar's own clock: after a
                change of rate or tempo it eases back into step (about half a second), so it stays with the stream */
             float nu = erate;
@@ -669,7 +702,8 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
             g->eph[j] -= floorf(g->eph[j]);
             float psi = g->eph[j] + off; psi -= floorf(psi);
             if (env == ENV_PULSE) { float pq = psi / (psi + qk * (1.f - psi) + 1e-9f); e = powf_(sn(.5f * pq), pexp); }
-            else e = powf_(.5f - .5f * cs(psi), 1.f + 2.f * C);
+            else if (env == ENV_SWELL) e = powf_(.5f - .5f * cs(psi), 1.f + 2.f * C);
+            else e = DSP_FAR(env_shape)(env, psi, C);   /* (1.0.9) */
         } break;
         /* Speed and Height are read against their own running mean and spread (both smooth): loud above the mean,
            quiet below it; Contour sets how steep that is */
@@ -691,6 +725,12 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
         case ENV_STREAM: {                                    /* the rhythm's stream itself; Spread delays it point by point */
             float r = rhythm_R(s, m->tau - off / erate), lo = .04f + .5f * C;
             e = smooth01((r - lo) / .16f);
+        } break;
+        case ENV_SSTRIKE: {                                   /* (1.0.9) Stream, each of its events a strike that falls away
+                                                                 inside it (Contour: how fast): never more than Stream */
+            if (ev) g->eph[j] = 0.f; else g->eph[j] += dt;
+            float sf = 1.f - C, a = g->eph[j], r = rhythm_R(s, m->tau - off / erate), lo = .04f + .5f * C;
+            e = smooth01((r - lo) / .16f) * (a < .003f ? smooth01(a * (1.f / .003f)) : fexp2(-(a - .003f) / (.03f + .25f * sf * sf) * 1.4427f));
         } break;
         case ENV_DRUMS: {                                     /* a drum's envelope (Envelope rate picks it; 5..9: all) */
             int di = pint(s, LP(l, P_G1_ERATE));

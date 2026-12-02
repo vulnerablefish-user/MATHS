@@ -37,7 +37,7 @@ ParamMeta g_param_meta[NUM_PARAMS] = {
  M(G##_RATE,"rate",SG,CURVE_LOG,1,0, .015f,4, rt,.12f,.8f,1), \
  M(G##_POINTS,"points",SG,CURVE_DISC,0,0, 0,MAX_PTS, .3f,0,.75f,0), \
  M(G##_SPREAD,"spread",SG,CURVE_LIN,1,0, 0,1, .5f,.1f,1,0), \
- M(G##_ENV,"envelope",SG,CURVE_DISC,0,0, 0,NUM_ENVS, ev,0,1,0), \
+ M(G##_ENV,"envelope",SG,CURVE_DISC,0,0, 0,NUM_ENVS, ((float)(int)((ev) * NUM_ENVS_I) + .5f) / NUM_ENVS,0,1,0), \
  M(G##_ERATE,"envelope rate",SG,CURVE_DISC,0,0, 0,NUM_ERATES, er,0,.9f,0), \
  M(G##_CONTOUR,"contour",SG,CURVE_LIN,1,0, 0,1, ct,0,1,1), \
  M(G##_REACH,"reach",SG,CURVE_LIN,1,0, 0,1, .2f,0,.5f,0), \
@@ -643,6 +643,32 @@ static int style_pattern_family(int style) {
     }
 }
 
+/* (1.0.9) the envelopes by character: each style's rolls keep how often a layer is struck, held, swells, follows the
+   stream or the motion, and within each character every envelope of it is as likely (the new ones among them). A layer
+   that plays Loops or Erode (they shape their own notes) keeps the one it has; so do Speed, Pass, Height and Drums */
+static const uint8_t ENV_FAM[NUM_ENVS] = {
+    [ENV_PULSE] = 1, [ENV_STRIKE] = 1, [ENV_PLUCK] = 1, [ENV_PIANO] = 1,           /* struck */
+    [ENV_STREAM] = 2, [ENV_SSTRIKE] = 2,                                           /* the stream */
+    [ENV_HOLD] = 3, [ENV_ORGAN] = 3, [ENV_BRASS] = 3,                              /* held */
+    [ENV_SWELL] = 4, [ENV_BOWED] = 4, [ENV_PAD] = 4, [ENV_REVERSE] = 4};           /* swelling */
+/* the new shapes' Contour (their times: soft long, sharp short) */
+static const float ENV_CT[NUM_ENVS - ENV_STRIKE][2] = {
+    {.3f, .65f}, {.3f, .6f}, {.3f, .6f}, {.4f, .6f}, {.35f, .65f}, {.3f, .65f}, {.1f, .45f}, {.3f, .6f}, {.4f, .75f}};
+static void env_spread(Synth *s) {
+    uint32_t r2 = s->rng * 2654435761u + 0x9E3779B9u, *r = &r2; float *t = s->target;   /* (its own draws: the rest of the
+                                                                     roll as it was) */
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        if (s->locked[l ? SEC_GEN2 : SEC_GEN1]) continue;
+        int fn = (int)(t[LP(l, P_G1_FUNC)] * NUM_GENS), e = (int)(t[LP(l, P_G1_ENV)] * NUM_ENVS);
+        if (fn == GEN_LOOPS || fn == GEN_ERODE) continue;
+        if (e < 0 || e >= NUM_ENVS || !ENV_FAM[e]) continue;
+        float w[NUM_ENVS];
+        for (int k = 0; k < NUM_ENVS; k++) w[k] = ENV_FAM[k] == ENV_FAM[e] ? 1.f : 0.f;
+        int ne = pickw(r, w, NUM_ENVS);
+        TD(s, LP(l, P_G1_ENV), ne);
+        if (ne >= ENV_STRIKE) t[LP(l, P_G1_CONTOUR)] = ENV_CT[ne - ENV_STRIKE][0] + (ENV_CT[ne - ENV_STRIKE][1] - ENV_CT[ne - ENV_STRIKE][0]) * frand(r);
+    }
+}
 static void apply_style(Synth *s) {
     uint32_t *r = &s->rng; int st0 = s->style;
     if (st0 == STYLE_WILD || st0 >= NUM_STYLES) return;
@@ -1154,6 +1180,7 @@ void params_roll_part(Synth *s, int part, uint32_t seed) {
     uint32_t *r = &s->rng;
     if (part == 3) {
         apply_style(s);
+        env_spread(s);                   /* (1.0.9) envelopes by character */
         style_mod(s);
         /* Wild: a quarter of the rolls take patterns too, from any genre's tree */
         if (s->style == STYLE_WILD && !s->locked[SEC_DRUMS] && frand(r) < .25f) {
@@ -1279,6 +1306,7 @@ static void roll_commit(Synth *s, uint32_t seed, float morph_seconds) {
         GenSt *g = &s->layer[l].g; uint8_t h[MAX_NODES]; float hv[MAX_NODES];
         memcpy(h, g->held, sizeof h); memcpy(hv, g->held_v, sizeof hv);
         gen_reset(g, seed + 77u * (uint32_t)l);
+        g->tnev = s->meter.nev;
         memcpy(g->held, h, sizeof h); memcpy(g->held_v, hv, sizeof hv);
     }
 }
