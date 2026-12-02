@@ -75,7 +75,7 @@ static uint32_t PK[NUM_LAYERS][MAX_NODES][19] DSP_POOL;  /* (1.0.7) the step eac
                                                           at the same pitch takes e (and e/2) as they are */
 /* (1.0.7) a note's Tone weights, kept until its pitch or Tone moves: 1 / (1 + r^4) each partial (and the two tails'),
    Wave's share at its 2nd and 3rd, and the register's level. Worked out again only when they change */
-typedef struct { float f, ifc2, reg, tn[MAX_HARM], wr[MAX_HARM], tt[2]; uint8_t pk[MAX_HARM], fz[MAX_HARM]; } ToneC;
+typedef struct { float f, ifc2, reg, ra, rb, tn[MAX_HARM], wr[MAX_HARM], tt[2]; uint8_t pk[MAX_HARM], fz[MAX_HARM]; } ToneC;
 /* (1.0.8) how much of the stereo each partial takes, by its own frequency (0..255): the bass stays in the middle. Under
    PAN_LO Hz none (the note's place and Width's spread both left out), over PAN_HI all of it as before, a smooth step
    between (on a log scale). With the note's pitch only, kept until it moves; in the flash (a new pitch only) */
@@ -211,11 +211,21 @@ DSP_RAM static __attribute__((noinline)) void o_tail(const OSeg *g, uint32_t ph,
     }
 }
 static float g_thr[NUM_LAYERS] = {OSC_FLOOR, OSC_FLOOR};
+static float g_wkey[NUM_LAYERS] = {-1.f, -1.f};
+
+static __attribute__((noinline)) void reg_ab(float f, float *ra, float *rb) {
+    float o = flog2(f * (1.f / 350.f)), b = flog2(120.f / f) * (1.f / 1.2f);
+    *ra = o > 0.f ? -.25f * o : 0.f;
+    *rb = (o > 0.f ? -1.25f * o : 0.f)
+        + 1.5f * (b < 0.f ? 0.f : b > 1.f ? 1.f : b);
+}
 
 void voices_init(void) {
     for (int k = 1; k <= MAX_HARM; k++) LOG2K[k] = flog2((float)k);
     for (int j = 0; j < MAX_HARM; j++) LOG2R[j] = flog2(PR[j]);
-    for (int l = 0; l < NUM_LAYERS; l++) { g_lv_key[l][0] = -1.f; g_ph_key[l] = -1.f; }
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        g_lv_key[l][0] = -1.f; g_ph_key[l] = -1.f; g_wkey[l] = -1.f;
+    }
     for (int i = 0; i < OSC_N; i++) {
         float x = (float)i / (float)OSC_N;
         T_SIN[i] = fsin(x);
@@ -401,6 +411,12 @@ void voices_tick(Synth *s, int l) {
                       N > 0 ? e->node[0].freq + 7.f * e->node[N - 1].freq : 0.f};
         if (k[0] != L->mkey[0] || k[1] != L->mkey[1] || k[2] != L->mkey[2] || k[3] != L->mkey[3]) DSP_FAR(clarity_mask)(s, l, k);
     }
+    float w = pval(s, P_V1_WEIGHT + l);
+    if (w != g_wkey[l]) {
+        for (int i = 0; i < MAX_NODES; i++)
+            if (TC[l][i].f > 0.f) TC[l][i].reg = fexp2(TC[l][i].ra + w * TC[l][i].rb);
+        g_wkey[l] = w;
+    }
     float *tgt = g_ph_t[l];
     if (pval(s, LP(l, P_V1_PHASE)) != g_ph_key[l]) { bank_phases(s, l, tgt); g_ph_key[l] = pval(s, LP(l, P_V1_PHASE)); }
     for (int k = 0; k < MAX_HARM; k++) {
@@ -482,7 +498,6 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     int nv = 0, nosc = 0, nf = 0;
     const int capo = OSC_CAP, hard = capo + capo / 8;   /* (every oscillator counts against it: copies and tails too) */
     float thr = g_thr[l];
-    float kw = thr > 2.f * OSC_FLOOR ? 1.f : (thr - OSC_FLOOR) * (1.f / OSC_FLOOR);   /* (the knee deepens as the floor rises) */
     float fc = 250.f * fexp2(6.f * tone), ifc2 = 1.f / (fc * fc);   /* (Tone's corner: the layer's, worked out once) */
     for (int i = 0; i < N; i++) {
         VoiceSt *v = &L->vs[i]; Node *nd = &e->node[i];
@@ -566,8 +581,11 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
            (1.5 dB an octave above 350 Hz): the ear is keener there. */
         ToneC *tc = &TC[l][i];
         if (tc->f != f || tc->ifc2 != ifc2) {         /* (a new pitch or Tone: its weights again) */
-            if (tc->f != f) { tc->reg = f > 350.f ? fexp2(-.25f * flog2(f * (1.f / 350.f))) : 1.f;   /* (the register's: by pitch only) */
-                              DSP_FAR(pan_keys)(f, tc->pk, tc->fz); }
+            if (tc->f != f) {
+                DSP_FAR(reg_ab)(f, &tc->ra, &tc->rb);
+                tc->reg = fexp2(tc->ra + pval(s, P_V1_WEIGHT + l) * tc->rb);
+                DSP_FAR(pan_keys)(f, tc->pk, tc->fz);
+            }
             tc->f = f; tc->ifc2 = ifc2;
             NOUNROLL for (int j = 0; j < MAX_HARM; j++) {
                 float fk = f * PR[j], r2 = fk * fk * ifc2, r4 = r2 * r2;
@@ -576,6 +594,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             for (int z = 0; z < 2; z++) { float mid = f * (z ? 46.f : 23.f), r2 = mid * mid * ifc2; tc->tt[z] = 1.f / (1.f + r2 * r2); }
         }
         float reg = tc->reg;
+        float thn = reg > 1.f ? thr * reg : thr;
+        float kwn = thn > 2.f * OSC_FLOOR ? 1.f : (thn - OSC_FLOOR) * (1.f / OSC_FLOOR);
+        float tfl = reg > 1.f ? 4e-3f * reg : 4e-3f;
         /* Nothing low is cut: a note's partials reach down to its undertones (Depth), and only Clarity's mask and the
            20 Hz floor (in the mask) keep them out */
         /* a hit's Bright (a tilt per octave, settling: drums.c): a weight for each partial, then all of them together at
@@ -642,7 +663,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             int on = (int)((pmk >> j) & 1u), fade = 0;
             float fk = f * PR[j], ak = on ? ap[j] * sb * reg * tc->tn[j] : 0.f;
             if (wo) ak *= wk[j];
-            if (!on || ak < thr || (nosc >= hard && j > 0)) {
+            if (!on || ak < thn || (nosc >= hard && j > 0)) {
                 if (pl[j] > FADE_MIN && !jump && nf < FADE_MAX) {
                     fade = 1;
                     nf++;
@@ -654,7 +675,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                 }
             } else nosc++;
             float ai = ak;
-            if (!fade && kw > 0.f && ak < 2.f * thr) ai *= 1.f - kw * (1.f - (ak - thr) / thr);   /* the cap's knee */
+            if (!fade && kwn > 0.f && ak < 2.f * thn) ai *= 1.f - kwn * (1.f - (ak - thn) / thn);   /* the cap's knee */
             int k = j + 1;
             float sd = !hm || k == 1 ? 0.f : k == 2 ? -w23 : k == 3 ? w23 : (k & 1) ? swo : -swo;   /* (undertones: the centre) */
             float kp = (float)tc->pk[j] * (1.f / 255.f);  /* (its share of the stereo, by its frequency) */
@@ -711,7 +732,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         for (int tl = 0, stop = 0; tl < 2; tl++) {
             float top = f * (tl ? 64.f : 32.f);
             float ak = av[NH - 1] * pm * reg * tc->tt[tl];
-            if (stop || top > .45f * SR || ak < 4e-3f ||
+            if (stop || top > .45f * SR || ak < tfl ||
                 !(pmk & (1u << (NH - 1))) || nosc >= hard) {
                 stop = 1;
                 if (top <= .45f * SR && pl[19 + tl] > FADE_MIN &&
