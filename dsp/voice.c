@@ -449,7 +449,13 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     /* The oscillators are floating point throughout: 32-bit table reads and FPU multiplies. (They were 16-bit table
        reads beside integer multiplies, the pattern fm1-base's bsp/docs/CPU.md reports as leaving a register a bit off
        on this chip; in an accumulator that is a click.) */
-    uint32_t phm = 0; NOUNROLL for (int j = 0; j < MAX_HARM; j++) if (L->pho[j] != g_phop[l][j]) { phm |= 1u << j; g_phop[l][j] = L->pho[j]; }
+    uint32_t phm = 0; int32_t dph[MAX_HARM];
+    NOUNROLL for (int j = 0; j < MAX_HARM; j++) if (L->pho[j] != g_phop[l][j]) {
+        phm |= 1u << j;
+        dph[j] = (int32_t)((uint32_t)(L->pho[j] * 4294967296.f) -
+                           (uint32_t)(g_phop[l][j] * 4294967296.f));
+        g_phop[l][j] = L->pho[j];
+    }
     uint32_t blk = g_blk[l]++;
     int nv = 0, nosc = 0;
     const int capo = OSC_CAP, hard = capo + capo / 8;   /* (every oscillator counts against it: copies and tails too) */
@@ -624,6 +630,10 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             float glp = gc + dgl * kp, grp = gc + dgr * kp; sd *= kp;
             float glk = glp * (1.f + sd), grk = grp * (1.f - sd);
             uint32_t ph = ph8 * PM[j] + (uint32_t)(L->pho[j] * 4294967296.f), ik = inc8 * PM[j];
+            if ((phm >> j) & 1u) {
+                ph -= (uint32_t)dph[j];
+                ik += (uint32_t)(int32_t)((float)dph[j] * inv_n);
+            }
             const float *D = !hm ? 0 : 3.f * fk < .45f * SR ? T_D1 : 2.f * fk < .45f * SR ? T_D2 : 0;
             /* Wave's 2nd and 3rd of this partial sit at 2 and 3 times its frequency: under Tone there, not here (taken
                at 2.5 times: their middle). Before, they kept this partial's level and climbed over Tone's slope by an
