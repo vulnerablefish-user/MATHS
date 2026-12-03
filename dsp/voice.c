@@ -220,6 +220,25 @@ static __attribute__((noinline)) void reg_ab(float f, float *ra, float *rb) {
         + 1.5f * (b < 0.f ? 0.f : b > 1.f ? 1.f : b);
 }
 
+
+static __attribute__((noinline)) void tone_refresh(ToneC *tc, float f, float ifc2, float w) {
+    if (tc->f != f) {
+        reg_ab(f, &tc->ra, &tc->rb);
+        tc->reg = fexp2(tc->ra + w * tc->rb);
+        pan_keys(f, tc->pk, tc->fz);
+    }
+    tc->f = f; tc->ifc2 = ifc2;
+    for (int j = 0; j < MAX_HARM; j++) {
+        float fk = f * PR[j], r2 = fk * fk * ifc2, r4 = r2 * r2;
+        tc->tn[j] = (float)tc->fz[j] * (1.f / 255.f) / (1.f + r4);
+        tc->wr[j] = (1.f + r4) / (1.f + 39.06f * r2 * r2);
+    }
+    for (int z = 0; z < 2; z++) {
+        float mid = f * (z ? 46.f : 23.f), r2 = mid * mid * ifc2;
+        tc->tt[z] = 1.f / (1.f + r2 * r2);
+    }
+}
+
 void voices_init(void) {
     for (int k = 1; k <= MAX_HARM; k++) LOG2K[k] = flog2((float)k);
     for (int j = 0; j < MAX_HARM; j++) LOG2R[j] = flog2(PR[j]);
@@ -585,19 +604,8 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
            note under a low Tone is just its fundamental, then nothing. Higher notes are a little quieter too
            (1.5 dB an octave above 350 Hz): the ear is keener there. */
         ToneC *tc = &TC[l][i];
-        if (tc->f != f || tc->ifc2 != ifc2) {         /* (a new pitch or Tone: its weights again) */
-            if (tc->f != f) {
-                DSP_FAR(reg_ab)(f, &tc->ra, &tc->rb);
-                tc->reg = fexp2(tc->ra + pval(s, P_V1_WEIGHT + l) * tc->rb);
-                DSP_FAR(pan_keys)(f, tc->pk, tc->fz);
-            }
-            tc->f = f; tc->ifc2 = ifc2;
-            NOUNROLL for (int j = 0; j < MAX_HARM; j++) {
-                float fk = f * PR[j], r2 = fk * fk * ifc2, r4 = r2 * r2;
-                tc->tn[j] = (float)tc->fz[j] * (1.f / 255.f) / (1.f + r4); tc->wr[j] = (1.f + r4) / (1.f + 39.06f * r2 * r2);
-            }
-            for (int z = 0; z < 2; z++) { float mid = f * (z ? 46.f : 23.f), r2 = mid * mid * ifc2; tc->tt[z] = 1.f / (1.f + r2 * r2); }
-        }
+        if (tc->f != f || tc->ifc2 != ifc2)
+            DSP_FAR(tone_refresh)(tc, f, ifc2, pval(s, P_V1_WEIGHT + l));
         float reg = tc->reg;
         float thn = reg > 1.f ? thr * reg : thr;
         float kwn = thn > 2.f * OSC_FLOOR ? 1.f : (thn - OSC_FLOOR) * (1.f / OSC_FLOOR);
