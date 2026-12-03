@@ -403,19 +403,21 @@ void app_overload(void)
     gov_last_ms = plat_ms();
 }
 
-void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
+/* (1.0.11) the block's engine run and output loop from RAM, out of the cache the screen shares (app_out); the commands
+   and MIDI first, from the flash (rare work, calls into the flash; and the platform's interrupt calls app_render
+   directly, which RAM is out of reach of) */
+#define APP_FAR(fn) ((__typeof__(&fn))app_far((void *)&fn))
+#ifdef PLAT_HOST
+#define APP_RAM
+#else
+#define APP_RAM __attribute__((section(".c1_text")))
+#endif
+APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, float gain)
 {
     uint32_t i, done = 0;
-    const float gain = (float)master_q12 * (8388000.0f / 4096.0f);
-    if (!S.build_req) {                  /* (a rebuild in the main loop: commands and MIDI wait their turn) */
-        drain();
-        midi_in();
-    }
-    mo_blk_ms = plat_ms();               /* (MIDI out: this block plays a block from now; its hits go out then) */
-    mo_blk_s = S.nsamp;
     while (done < n) {
         uint32_t m = n - done > APP_BLOCK ? APP_BLOCK : n - done;
-        ((__typeof__(&synth_process))app_far((void *)&synth_process))(&S, mix_l, mix_r, (int)m);
+        APP_FAR(synth_process)(&S, mix_l, mix_r, (int)m);
         for (i = 0; i < m; i++) {
             float l, r;
             gain_now += (gain - gain_now) * 0.004f;
@@ -428,6 +430,17 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         }
         done += m;
     }
+}
+void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
+{
+    const float gain = (float)master_q12 * (8388000.0f / 4096.0f);
+    if (!S.build_req) {                  /* (a rebuild in the main loop: commands and MIDI wait their turn) */
+        drain();
+        midi_in();
+    }
+    mo_blk_ms = plat_ms();               /* (MIDI out: this block plays a block from now; its hits go out then) */
+    mo_blk_s = S.nsamp;
+    APP_FAR(app_out)(lr, n, gain);
 }
 
 void app_panic(void)
