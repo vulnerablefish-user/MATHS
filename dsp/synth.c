@@ -113,13 +113,22 @@ static __attribute__((noinline)) int finite_block(const float *a, int n) {   /* 
     return 1;
 }
 
-/* layer 2's sub-block, as a job for the second core (or called in line) */
+/* layer 2's sub-block, as a job for the second core (or called in line); then the effects' read side */
+static uint8_t g_pre_c2;
+static uint32_t g_t_l1, g_t_l2, g_t_pre2;
 DSP_CTL static void l2_job(uint32_t m) {
     Synth *s = g_job_synth;
     uint32_t c0 = s->clock ? s->clock() : 0u;
     memset(s->l2_l, 0, sizeof(float) * m); memset(s->l2_r, 0, sizeof(float) * m);
     DSP_FAR(layer_render)(s, 1, s->l2_l, s->l2_r, (int)m);
-    if (s->clock) s->prof[PROF_PADWORK] += s->clock() - c0;
+    uint32_t c1 = s->clock ? s->clock() : 0u;
+    if (g_pre_c2) DSP_FAR(fx_pre)(s, (int)m);
+    if (s->clock) {
+        uint32_t c2 = s->clock();
+        g_t_l2 = c1 - c0;
+        g_t_pre2 = c2 - c1;
+        s->prof[PROF_PADWORK] += c1 - c0;
+    }
 }
 
 void synth_silence(Synth *s) {
@@ -155,17 +164,29 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
         if (s->build_req) continue;
         uint32_t c2 = CLK();
 
-        /* layer 2: on the second core while this one renders layer 1, or in line */
-        int par = s->par_on && s->par_run && s->par_run(l2_job, (uint32_t)m);
-        if (!par) l2_job((uint32_t)m);
+        /* layer 2: on the second core while this one renders layer 1, or in line.
+           The effects' read side goes to the core whose layer took less time last block. */
+        int pre = DSP_FAR(fx_pre_ok)(s, m);
+        int wpar = s->par_on && s->par_run;
+        g_pre_c2 = (uint8_t)(pre && wpar && g_t_l2 < g_t_l1);
+        int par = wpar && s->par_run(l2_job, (uint32_t)m);
+        if (!par) { g_pre_c2 = 0; l2_job((uint32_t)m); }
         uint32_t c3 = CLK();
 
         float *L = s->sub_l, *R = s->sub_r;
         memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
         DSP_FAR(layer_render)(s, 0, L, R, m);
+        uint32_t c4a = CLK();
+        if (pre && !g_pre_c2) DSP_FAR(fx_pre)(s, m);
         uint32_t c4 = CLK();
+        g_t_l1 = c4a - c3;
         if (par) {
-            if (s->par_wait() != 0) l2_job((uint32_t)m);   /* the second core gave up: do it here */
+            if (s->par_wait() != 0) {
+                int p2 = g_pre_c2;
+                g_pre_c2 = 0;
+                l2_job((uint32_t)m);
+                if (p2) DSP_FAR(fx_pre)(s, m);
+            }
             if (s->par_sync) s->par_sync();
         }
         uint32_t c5 = CLK();
@@ -194,8 +215,6 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
             DSP_FAR(synth_silence)(s);
             memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
         }
-        /* Stage 2a: exercise the pre-read path serially before adding core scheduling. */
-        if (DSP_FAR(fx_pre_ok)(s, m)) DSP_FAR(fx_pre)(s, m);
         DSP_FAR(fx_process)(s, L, R, m, s->trig_env);
         uint32_t c6 = CLK();
         memcpy(outL, L, sizeof(float) * (size_t)m); memcpy(outR, R, sizeof(float) * (size_t)m);
@@ -204,8 +223,8 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
         if (s->clock) {                                 /* the profiler's sums */
             s->prof[PROF_CTRL] += c2 - c0;
             s->prof[PROF_PAD] += par ? (c5 - c4) : (c3 - c2);
-            s->prof[PROF_BANK] += c4 - c3;
-            s->prof[PROF_FX] += c6 - c5;
+            s->prof[PROF_BANK] += c4a - c3;
+            s->prof[PROF_FX] += (c4 - c4a) + (c6 - c5) + (g_pre_c2 ? g_t_pre2 : 0u);
             s->prof[PROF_TOTAL] += c6 - c0;
         }
     }
