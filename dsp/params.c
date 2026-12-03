@@ -669,6 +669,27 @@ static void env_spread(Synth *s) {
         TD(s, LP(l, P_G1_ENV), ne);
         if (ne >= ENV_STRIKE) t[LP(l, P_G1_CONTOUR)] = ENV_CT[ne - ENV_STRIKE][0] + (ENV_CT[ne - ENV_STRIKE][1] - ENV_CT[ne - ENV_STRIKE][0]) * frand(r);
     }
+
+    /* (1.0.9) Bow (Pluck under 0): a held or swelling layer without a Pluck takes one about 40 % of the time */
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        if (s->locked[l ? SEC_VOICE2 : SEC_VOICE1]) continue;
+        int e = (int)(t[LP(l, P_G1_ENV)] * NUM_ENVS), pk = P_V1_PLUCK + l;
+        int held = e == ENV_HOLD || e == ENV_SWELL || e == ENV_ORGAN || e == ENV_BRASS || e == ENV_BOWED || e == ENV_PAD;
+        float u = frand(r), a = .15f + .55f * frand(r);
+        if (held && t[pk] > .495f && t[pk] < .505f && u < .4f) t[pk] = .5f - .5f * a;
+    }
+
+    /* (1.0.9) Crisp roll: sharper Contour and positive Pluck on both playable layers */
+    {
+        int st = s->style, soft = st == STYLE_AMBIENT || st == STYLE_COSMIC;
+        float u = frand(r);
+        for (int l = 0; l < NUM_LAYERS; l++) {
+            float c = frand(r), a = frand(r);
+            if (u >= (soft ? .15f : .3f) || (int)(t[LP(l, P_G1_ROUTE)] * NUM_ROUTES) != ROUTE_PLAY) continue;
+            if (!s->locked[l ? SEC_GEN2 : SEC_GEN1]) t[LP(l, P_G1_CONTOUR)] = 1.f - .3f * c * c;
+            if (!s->locked[l ? SEC_VOICE2 : SEC_VOICE1]) t[P_V1_PLUCK + l] = .5f + .5f * (.25f + .35f * a);
+        }
+    }
 }
 static void apply_style(Synth *s) {
     uint32_t *r = &s->rng; int st0 = s->style;
