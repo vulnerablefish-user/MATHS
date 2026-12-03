@@ -277,6 +277,10 @@ DSP_INL void colour(const float *a, float o, float *am) {
         am[k - 1] += x * (t - am[k - 1]);
     }
 }
+/* Shared RAM copy: the voice tick and, in a later drum pass, hit colouring can use it. */
+#include "ctl_on.h"
+DSP_CTL static __attribute__((noinline)) void colour_c(const float *a, float o, float *am) { colour(a, o, am); }
+#include "ctl_off.h"
 /* (in the flash: they run rarely, at a hit or when the notes change; the RAM window is short) */
 void hit_colour(const Synth *s, int l, float o, float *out) { colour(s->layer[l].amp, o, out); }
 /* (1.0.6) Fixed drums: each drum's own spectrum on its note while its hit settles, after the 808's (its kick and toms
@@ -337,8 +341,11 @@ void bank_fn(float c, float w, float te, float st, int kmax, float *a) {
    Partials 7, 11 and 13 (no note of any scale but the series') are held back. Under it, Depth: its undertones, an
    octave, two and three below (in tune: octaves of the note), at 1.2 D, 1.2 D^2, 1.2 D^3 of the fundamental (before
    the whole is set to unit energy: the deeper, the more of the note's energy is down there). Unit energy. */
-static void bank_levels(const Synth *s, int l, float *a) {
-    float c = 2.f + 10.f * pw(pval(s, LP(l, P_V1_CENTER)), 1.6f), iw = 1.f / (.5f + 7.f * pval(s, LP(l, P_V1_BAND)));
+#include "ctl_on.h"
+DSP_CTL static void bank_levels(const Synth *s, int l, float *a) {
+    float center = pval(s, LP(l, P_V1_CENTER));
+    float c = 2.f + 10.f * (center <= 0.f ? 0.f : fexp2(1.6f * flog2(center)));
+    float iw = 1.f / (.5f + 7.f * pval(s, LP(l, P_V1_BAND)));
     float p = 1.6f - 1.2f * pval(s, LP(l, P_V1_TILT)), ist = 1.f / (1.f + 3.f * pval(s, LP(l, P_V1_STRIDE)));
     int kmax = s->cap_harm < 4 ? 4 : s->cap_harm > MAX_HARM ? MAX_HARM : s->cap_harm;
     float bg = 2.f * fclamp((c - 2.f) * (1.f / 3.f), 0.f, 1.f);   /* (a lift low down would only be a duller sound: it grows as it climbs) */
@@ -356,13 +363,14 @@ static void bank_levels(const Synth *s, int l, float *a) {
     e = frsqrt(e > 1e-8f ? e : 1e-8f);
     for (int k = 0; k < MAX_HARM; k++) a[k] *= e;
 }
-static void bank_phases(const Synth *s, int l, float *p) {
+DSP_CTL static void bank_phases(const Synth *s, int l, float *p) {
     float D = pval(s, LP(l, P_V1_PHASE)) * .125f;            /* Schroeder phase at Phase = 1/2 */
     for (int k = 0; k < MAX_HARM; k++) {
         float K = (float)(k + 1), x = k < NH ? .5f * D * K * K : 0.f;   /* (the undertones: in phase with the note) */
         p[k] = x - floorf(x);
     }
 }
+#include "ctl_off.h"
 
 void voices_build(Synth *s) {
     for (int l = 0; l < NUM_LAYERS; l++) {
@@ -375,7 +383,7 @@ void voices_build(Synth *s) {
             Engine *e = &s->eng; int N = e->n_nodes < MAX_NODES ? e->n_nodes : MAX_NODES;
             float k[4] = {pval(s, P_V1_CLARITY + l), DSP_FAR(dsp_exp2)((float)(pint(s, LP(l, P_V1_REG)) - 1)), (float)N,
                           N > 0 ? e->node[0].freq + 7.f * e->node[N - 1].freq : 0.f};
-            clarity_mask(s, l, k);
+            DSP_FAR(clarity_mask)(s, l, k);
         }
         DSP_FAR(bank_phases)(s, l, L->pho);
     }
@@ -387,7 +395,8 @@ void voices_build(Synth *s) {
    room is left. A note's place in it does not depend on whether it sounds (so nothing comes and goes as notes do):
    the low notes have the low octaves, the chord above does not crowd under them. Nothing under 20 Hz is ever played.
    Worked out when the notes, the register or Clarity change; the render reads a bit a partial */
-static void clarity_mask(Synth *s, int l, const float *key) {
+#include "ctl_on.h"
+DSP_CTL static void clarity_mask(Synth *s, int l, const float *key) {
     static const uint8_t ORD[MAX_HARM - 1] = {13, 1, 14, 2, 3, 15, 4, 5, 6, 7, 8, 9, 10, 11, 12};   /* (slots by nearness) */
     static const float BASE[11] = {1.f, 2.f, 3.f, 5.f, 8.f, 13.f, 21.f, 34.f, 55.f, 89.f, 144.f};
     Layer *L = &s->layer[l]; Engine *e = &s->eng;
@@ -415,8 +424,10 @@ static void clarity_mask(Synth *s, int l, const float *key) {
     }
     for (int i = N; i < MAX_NODES; i++) L->pmask[i] = 0;
 }
-/* (1.0.7: in the flash, with the bank's functions: once a tick a layer, and the oscillators needed the RAM) */
-void voices_tick(Synth *s, int l) {
+#include "ctl_off.h"
+/* The bank is updated once per layer tick; keep the oscillator work in the RAM path too. */
+#include "ctl_on.h"
+DSP_CTL void voices_tick(Synth *s, int l) {
     Layer *L = &s->layer[l];
     float key[6] = {pval(s, LP(l, P_V1_CENTER)), pval(s, LP(l, P_V1_BAND)), pval(s, LP(l, P_V1_TILT)), pval(s, LP(l, P_V1_STRIDE)), (float)s->cap_harm, pval(s, P_V1_DEPTH + l)};
     float *lk = g_lv_key[l];
@@ -444,8 +455,9 @@ void voices_tick(Synth *s, int l) {
         d = fclamp(d, -.012f, .012f);
         L->pho[k] += d; L->pho[k] -= floorf(L->pho[k]);
     }
-    colour(L->amp, pval(s, P_V1_ODDEVEN + l), L->amc);      /* the layer's Odd/even, once a tick (the notes take it) */
+    colour_c(L->amp, pval(s, P_V1_ODDEVEN + l), L->amc);  /* the layer's Odd/even, once a tick (the notes take it) */
 }
+#include "ctl_off.h"
 
 /* (the RAM code has little room: the render's short set-up loops stay loops, the oscillators are what is unrolled) */
 #if defined(__clang__)
