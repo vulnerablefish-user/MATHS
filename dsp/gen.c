@@ -228,11 +228,14 @@ DSP_CTL static void sequence_clock(GenSt *g, const Layer *L, const Rhythm *m, fl
 }
 
 /* a point in a box of half-width .45: a wall turns it back (position folded, heading mirrored) */
-/* Key input kernel: run once per layer tick, from flash. */
-static __attribute__((noinline)) void keys_in(GenSt *g, int env, float C, float dt, float run, int N) {
-    float (*X2)(float) = DSP_FAR(dsp_exp2);
+/* Key input kernel: skip the layer entirely when no key activity remains. */
+static uint8_t g_kbusy[NUM_LAYERS];
+DSP_CTL static void keys_in(GenSt *g, int l, int env, float C, float dt, float run, int N) {
+    if (!g_kbusy[l]) return;
+    #define X2 dsp_exp2
+    int busy = 0;
     float sf = 1.f - C, atk = .002f + 1.2f * sf * sf * sf, dec = .12f + 3.f * sf * sf, sus = .25f + .65f * sf, rel = .03f + 2.5f * sf * sf;
-    float breathe = env == ENV_HOLD || run < .5f ? 1.f : .5f + .5f * fclamp(g->em[0], 0.f, 1.f);
+    float breathe = env == ENV_HOLD || env == ENV_ORGAN || run < .5f ? 1.f : .5f + .5f * fclamp(g->em[0], 0.f, 1.f);
     float ka = 1.f - X2(-dt / (atk * .4f) * 1.442695f), kr = 1.f - X2(-dt / rel * 1.442695f), life = atk + 5.f * dec;
     for (int i = 0; i < N; i++) {
         float x = 0.f;
@@ -243,8 +246,13 @@ static __attribute__((noinline)) void keys_in(GenSt *g, int env, float C, float 
         }
         float ht = g->held[i] ? g->held_v[i] * sus * breathe : 0.f;
         g->hlev[i] += (ht - g->hlev[i]) * (ht > g->hlev[i] ? ka : kr);
+        if (ht == 0.f && g->hlev[i] < 1e-6f) g->hlev[i] = 0.f;
         g->kin[i] = x + g->hlev[i];
+        if (g->held[i] || g->hlev[i] > 0.f || x > 0.f) busy = 1;
+        else for (int q = 0; q < 4; q++) if (g->kvel[i][q] > 0.f) busy = 1;
     }
+    #undef X2
+    if (!busy) { for (int i = 0; i < N; i++) g->kin[i] = 0.f; g_kbusy[l] = 0; }
 }
 
 #include "ctl_on.h"
@@ -598,7 +606,7 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     for (int i = 0; i < N; i++) { g->upv[i] = g->u[i]; g->u[i] = 0.f; }
     balance_check(s, l, func, N);   /* Balance's gains (from the flash: a few compares a tick, the work rare) */
 
-    DSP_FAR(keys_in)(g, env, C, dt, run, N);
+    keys_in(g, l, env, C, dt, run, N);
 
     /* the motion's clock: continuous, Rate cycles a bar */
     float dtc = rate * dt / bar * run;
@@ -800,6 +808,7 @@ void gen_key(Synth *s, int l, int node, float vel, int on) {
     GenSt *g = &s->layer[l].g;
     if (node < 0 || node >= MAX_NODES) return;
     if (!on) { g->held[node] = 0; return; }
+    g_kbusy[l] = 1;
     g->held[node] = 1; g->held_v[node] = vel;
     int q = 0; float oldest = -1.f;
     for (int k = 0; k < 4; k++) { if (g->kvel[node][k] <= 0.f) { q = k; break; } if (g->kage[node][k] > oldest) { oldest = g->kage[node][k]; q = k; } }
