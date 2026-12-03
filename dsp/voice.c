@@ -280,9 +280,7 @@ DSP_INL void colour(const float *a, float o, float *am) {
 /* Shared RAM copy: the voice tick and, in a later drum pass, hit colouring can use it. */
 #include "ctl_on.h"
 DSP_CTL static __attribute__((noinline)) void colour_c(const float *a, float o, float *am) { colour(a, o, am); }
-#include "ctl_off.h"
-/* (in the flash: they run rarely, at a hit or when the notes change; the RAM window is short) */
-void hit_colour(const Synth *s, int l, float o, float *out) { colour(s->layer[l].amp, o, out); }
+DSP_CTL void hit_colour(const Synth *s, int l, float o, float *out) { colour_c(s->layer[l].amp, o, out); }
 /* (1.0.6) Fixed drums: each drum's own spectrum on its note while its hit settles, after the 808's (its kick and toms
    round sine-like bodies, its snare two tones and a crack, its hats six square waves high-passed: all sizzle).
      Kick  Body:   the fundamental, its 2nd and 3rd falling away fast, and an undertone (the weight under it)
@@ -293,7 +291,7 @@ void hit_colour(const Synth *s, int l, float o, float *out) { colour(s->layer[l]
    Set as heard: Tone's slope (24 dB an octave over its corner) is undone here partial by partial, to 24 dB at most,
    and the whole is set to the energy the note's own bank has under Tone, so a hit is no louder for its profile.
    Odd/even still colours it. Worked out once a hit, in the flash */
-void hit_profile(const Synth *s, int d, int l, int node, float o, float *out) {
+DSP_CTL void hit_profile(const Synth *s, int d, int l, int node, float o, float *out) {
     float p[MAX_HARM], f = s->eng.node[node].freq * fexp2((float)(pint(s, LP(l, P_V1_REG)) - 1));
     float fc = 250.f * fexp2(6.f * pval(s, LP(l, P_V1_TONE))), ifc2 = 1.f / (fc * fc), e = 0.f, ea = 0.f;
     const float *am = s->layer[l].amp;
@@ -307,7 +305,7 @@ void hit_profile(const Synth *s, int d, int l, int node, float o, float *out) {
                                                                                  the 10th to the 13th, a low note's) */
         p[j] = v;
     }
-    colour(p, o, out);
+    colour_c(p, o, out);
     for (int j = 0; j < MAX_HARM; j++) {                      /* (as heard: under Tone) */
         float fk = f * PR[j], r2 = fk * fk * ifc2, tn = 1.f / (1.f + r2 * r2);
         e += out[j] * out[j]; ea += am[j] * am[j] * tn * tn;
@@ -318,6 +316,7 @@ void hit_profile(const Synth *s, int d, int l, int node, float o, float *out) {
         out[j] *= sc * (un > 251.2f ? 251.2f : un);           /* (Tone undone, to 24 dB at most) */
     }
 }
+#include "ctl_off.h"
 static void clarity_mask(Synth *s, int l, const float *key);
 static float pw(float x, float e) { return x <= 0.f ? 0.f : fexp2(e * flog2(x)); }
 

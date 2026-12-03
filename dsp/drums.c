@@ -49,10 +49,11 @@ const char *drum_name(int d) { return d >= 0 && d < NUM_DRUMS ? DRUM_N[d] : "?";
 const char *drum_src_name(int v) { return v >= 0 && v < NUM_DSRC ? DSRC_N[v] : "?"; }
 const char *drum_layer_name(int v) { return v >= 0 && v < NUM_DLAYERS ? DLAYER_N[v] : "?"; }
 
+#include "ctl_on.h"
 /* the hit's Odd/even push at full, as its layer's bank coloured: worked out once a hit (in the flash: rare), the
    render blends each note toward it by its share. Toward Fixed (x > 0): that colour, then x of the way to its drum's
    profile (Body, Crack, Sizzle), the push at full */
-static void hit_spec(Synth *s, int d, int l, int node, float x) {
+DSP_CTL static void hit_spec(Synth *s, int d, int l, int node, float x) {
     float of = (pval(s, P_D1_OE + d) - .5f) * 2.f;
     s->dr.pf[d] = (uint8_t)(x > .01f);
     if (x > .01f) {
@@ -74,7 +75,7 @@ static void hit_spec(Synth *s, int d, int l, int node, float x) {
    sounding or not (always in tune). Toward Follow the band widens, by (1 - x) / x octaves each way: at 1/2 an octave,
    near 0 the whole layout; at 0 the drum follows as it always did (pick_node). The drum layer's notes (Split: both
    layers'). -1: no note. In the flash: a hit's, rare */
-int drum_fixed(const Synth *s, int d, float x, int *layer) {
+DSP_CTL int drum_fixed(const Synth *s, int d, float x, int *layer) {
     int N = s->eng.n_nodes, dl = pint(s, P_DR_LAYER), best = -1, sb = -1, sl = 0;
     float v = pval(s, DP(d, P_D1_VOICE)), bd = 1e9f, sd = 1e9f, tgt, lo, hi, fmax = 0.f;
     for (int l = 0; l < NUM_LAYERS; l++) {
@@ -105,7 +106,7 @@ int drum_fixed(const Synth *s, int d, float x, int *layer) {
 
 /* (1.0.6) a hit's energy, in seconds at full level: attack, hold and the decay as its curve shapes it (capped where
    the next hit would cut it) - from the patch's own values (b) or where the knobs have them */
-static float dr_len(const Synth *s, int d, int b) {
+DSP_CTL static float dr_len(const Synth *s, int d, int b) {
     const float *x = b ? s->base : s->mod; float r[4]; static const uint8_t I[4] = {P_D1_ATTACK, P_D1_HOLD, P_D1_DECAY, P_D1_CURVE};
     for (int k = 0; k < 4; k++) {
         const ParamMeta *m = &g_param_meta[DP(d, I[k])]; float v = fclamp(x[DP(d, I[k])], 0.f, 1.f);
@@ -115,17 +116,15 @@ static float dr_len(const Synth *s, int d, int b) {
     return e > DR_ECAP ? DR_ECAP : e < 1e-3f ? 1e-3f : e;
 }
 /* the level a Dry patch's hit gets back for it (flash: once a tick, Dry only) */
-void dr_lcomp(Synth *s) {
+DSP_CTL void dr_lcomp(Synth *s) {
     if (!g_knob_dry && s->dr.v[0].lc == 1.f) return;
     for (int d = 0; d < NUM_DRUMS; d++)
         s->dr.v[d].lc = g_knob_dry ? fexp2(fclamp(-.5f * DR_DCOMP * flog2(dr_len(s, d, 0) / dr_len(s, d, 1)), -2.f, 2.f)) : 1.f;
 }
 
-#include "ctl_on.h"
 /* a layer's sounding notes (their generator's level over 0.02): how many, the lowest and highest pitch */
-#include "ctl_off.h"   /* (the flash code below: its own math, not the RAM's) */
 /* (1.0.7: sounding, pick_node and pick_layer in the flash with hit, their only caller: once a hit) */
-static int sounding(const Synth *s, int l, float *lo, float *hi) {
+DSP_CTL static int sounding(const Synth *s, int l, float *lo, float *hi) {
     const GenSt *g = &s->layer[l].g; int n = 0; *lo = 1e9f; *hi = 0.f;
     float oct = fexp2((float)(pint(s, LP(l, P_V1_REG)) - 1));
     for (int i = 0; i < s->eng.n_nodes; i++) if (g->a[i] > .02f) {
@@ -137,7 +136,7 @@ static int sounding(const Synth *s, int l, float *lo, float *hi) {
 
 /* the note a hit rides on layer l: the sounding one Voice points at (0 the lowest .. 1 the highest), or, with nothing
    sounding, the note under the motion's loudest point */
-static int pick_node(const Synth *s, int l, float voice) {
+DSP_CTL static int pick_node(const Synth *s, int l, float voice) {
     const GenSt *g = &s->layer[l].g; int N = s->eng.n_nodes;
     float lo, hi; int n = sounding(s, l, &lo, &hi);
     if (n > 0) {
@@ -157,7 +156,7 @@ static int pick_node(const Synth *s, int l, float voice) {
 }
 
 /* the layer drum d plays on: Drum layer's, or (Split) kick and tom on the layer sounding lower, snare and hat higher */
-static int pick_layer(const Synth *s, int d) {
+DSP_CTL static int pick_layer(const Synth *s, int d) {
     int dl = pint(s, P_DR_LAYER);
     if (dl != DLAYER_SPLIT) return dl == DLAYER_L2 ? 1 : 0;
     float lo0, hi0, lo1, hi1; int n0 = sounding(s, 0, &lo0, &hi0), n1 = sounding(s, 1, &lo1, &hi1);
@@ -173,22 +172,23 @@ static int pick_layer(const Synth *s, int d) {
 
 /* the hit itself, landing delay samples into the coming block */
 /* (1.0.7: in the flash: it runs once a hit, and the effects needed the RAM) */
-static void hit(Synth *s, int d, float vel, int delay) {
+DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
     DrumV *v = &s->dr.v[d];
     if (s->eng.n_nodes < 1) return;
     float fx = pval(s, P_DR_NOTES); int l = 0, node = -1;
-    if (fx > .01f) node = DSP_FAR(drum_fixed)(s, d, fx, &l);   /* (1.0.6) toward Fixed: its band, its pitch */
-    if (node < 0) { fx = 0.f; l = DSP_FAR(pick_layer)(s, d); node = DSP_FAR(pick_node)(s, l, pval(s, DP(d, P_D1_VOICE))); }
-    if (v->on && (node != v->node || l != v->layer)) { v->old = v->cur; v->ls = 0.f; v->cur.h1 = 0.f; }   /* another voice: the last one fades */
+    if (fx > .01f) node = drum_fixed(s, d, fx, &l);   /* (1.0.6) toward Fixed: its band, its pitch */
+    if (node < 0) { fx = 0.f; l = pick_layer(s, d); node = pick_node(s, l, pval(s, DP(d, P_D1_VOICE))); }
+    if (v->on && (node != v->node || l != v->layer)) { DSP_FAR(memcpy)(&v->old, &v->cur, sizeof v->old); v->ls = 0.f; v->cur.h1 = 0.f; }   /* another voice: the last one fades */
     else v->ls = v->on ? v->env : 0.f;                      /* the same voice: rise from where it is */
     v->node = node; v->layer = l;
     v->g = fclamp(vel, 0.f, 1.f);
     v->delay = delay < 0 ? 0 : delay > SUB - 1 ? SUB - 1 : delay;
     v->pend = 1;
     s->dr.hits++; s->dr.hs[d] = s->nsamp + (uint32_t)v->delay; s->dr.hn[d]++; s->dr.flash[d] = 1.f;
-    DSP_FAR(hit_spec)(s, d, l, node, fx);
+    hit_spec(s, d, l, node, fx);
 }
 
+#include "ctl_off.h"
 void drums_hit(Synth *s, int d, int node, float vel) { (void)node; if (d >= 0 && d < NUM_DRUMS) DSP_FAR(hit)(s, d, vel, 0); }
 
 #include "ctl_on.h"
@@ -212,7 +212,7 @@ DSP_CTL static float env_at(float t, float ls, float A, float H, float D, float 
 
 DSP_CTL void drums_tick(Synth *s, float dt) {
     Drums *D = &s->dr;
-    DSP_FAR(dr_lcomp)(s);
+    dr_lcomp(s);
     for (int d = 0; d < NUM_DRUMS; d++) D->flash[d] *= .96f;
     {   /* Shape by: the layer's loudest point's envelope (continuous), the gain's target for this block */
         int sh = pint(s, P_DR_SHAPE); float g = 1.f, e = .5f;
@@ -245,7 +245,7 @@ DSP_CTL void drums_tick(Synth *s, float dt) {
         if (!on) { v->nq = 0; continue; }
         for (int q = 0; q < v->nq; q++) if (v->qt[q] < SUB && (best < 0 || v->qt[q] < v->qt[best])) best = q;
         if (best >= 0) {
-            DSP_FAR(hit)(s, d, v->qv[best], v->qt[best]);
+            hit(s, d, v->qv[best], v->qt[best]);
             v->qt[best] = v->qt[--v->nq]; v->qv[best] = v->qv[v->nq]; v->qn[best] = v->qn[v->nq];
         }
         for (int q = 0; q < v->nq; q++) { v->qt[q] -= SUB; if (v->qt[q] < 0) v->qt[q] = 0; }
