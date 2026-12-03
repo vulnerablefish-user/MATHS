@@ -6,6 +6,7 @@ on:
     branches:
       - pitch-vocabulary-108
       - ramtext-event-insert
+      - fx-preread-port
   workflow_dispatch:
 
 permissions:
