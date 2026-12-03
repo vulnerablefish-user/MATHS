@@ -393,7 +393,15 @@ static volatile uint32_t overloads;
    once: one off the cap for every such block, down to 3 a layer; app_frame gives them back, one every 4 s without an
    overrun, up to the setting. A dropout becomes a thinner chord. */
 static volatile uint32_t gov_last_ms;
-void app_overload(void) { overloads++; if (S.cap_nodes > 3) S.cap_nodes--; gov_last_ms = plat_ms(); }
+void app_overload(void)
+{
+    overloads++;
+    int two = S.layer[1].n_osc > S.layer[0].n_osc;
+    if (two && S.cap_pad_voices > 3) S.cap_pad_voices--;
+    else if (S.cap_nodes > 3) S.cap_nodes--;
+    else if (S.cap_pad_voices > 3) S.cap_pad_voices--;
+    gov_last_ms = plat_ms();
+}
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
@@ -3457,10 +3465,14 @@ void app_ui_init(void)
 
 void app_frame(void)
 {
-    {   /* the load governor's way back up */
+    {
+        /* the load governor's way back up */
         static uint32_t gov_step;
         uint32_t t = plat_ms();
-        if (S.cap_nodes < (int)set.cap_nodes && t - gov_last_ms > 4000u && t - gov_step > 4000u) { S.cap_nodes++; gov_step = t; }
+        if (t - gov_last_ms > 4000u && t - gov_step > 4000u && plat_cpu_pct() < 75u) {
+            if (S.cap_nodes < (int)set.cap_nodes) { S.cap_nodes++; gov_step = t; }
+            else if (S.cap_pad_voices < (int)set.cap_pad) { S.cap_pad_voices++; gov_step = t; }
+        }
     }
     static uint32_t last_draw, last_bt;
     uint32_t now = plat_ms();
