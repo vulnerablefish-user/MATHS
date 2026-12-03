@@ -135,7 +135,7 @@ void gen_reset(GenSt *g, uint32_t seed) {
    then leans the share toward the bass (Dark, -1: +4 dB an octave down) or the middle of the notes' span (Bright, 1:
    up to +3 dB there, the ends down). The layer's whole energy is kept; no note goes past -9 / +9 dB. A table, worked
    out when the motion, the notes or Balance move, in the flash; the drive reads a gain a note */
-static void balance_gains(Synth *s, int l, const float *key) {
+static __attribute__((noinline)) void balance_gains(Synth *s, int l, const float *key) {
     GenSt *g = &s->layer[l].g; const Engine *e = &s->eng;
     int N = e->n_nodes, func = (int)key[0]; float b = key[1];
     for (int k = 0; k < 4; k++) g->gwkey[k] = key[k];
@@ -165,12 +165,12 @@ static void balance_gains(Synth *s, int l, const float *key) {
 }
 /* again only when the motion, Balance or the notes moved: the notes or the motion now; Balance alone every fourth
    tick at most (a fast LFO on it costs a quarter as much) */
-static void balance_check(Synth *s, int l, int func, int N) {
+DSP_CTL static void balance_check(Synth *s, int l, int func, int N) {
     GenSt *g = &s->layer[l].g;
     float bk = pval(s, P_G1_BAL + l);
     float key[4] = {(float)func, (float)(int)(bk * 50.f) * .02f, (float)(N + 1000), N > 0 ? s->eng.node[0].lr + 7.f * s->eng.node[N - 1].lr + 3.f * s->eng.fext : 0.f};
     if (key[0] != g->gwkey[0] || key[2] != g->gwkey[2] || key[3] != g->gwkey[3]
-        || (key[1] != g->gwkey[1] && !(++g->gwtick & 3))) balance_gains(s, l, key);
+        || (key[1] != g->gwkey[1] && !(++g->gwtick & 3))) DSP_FAR(balance_gains)(s, l, key);
 }
 static void setup(GenSt *g, int func, int n) {
     GenSt k = *g;
@@ -595,7 +595,7 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     float depth = mi >= 0 ? pval(s, LP(mi, P_G1_ENERGY)) : 0.f;
 
     for (int i = 0; i < N; i++) { g->upv[i] = g->u[i]; g->u[i] = 0.f; }
-    DSP_FAR(balance_check)(s, l, func, N);   /* Balance's gains (from the flash: a few compares a tick, the work rare) */
+    balance_check(s, l, func, N);   /* Balance's gains (from the flash: a few compares a tick, the work rare) */
 
     DSP_FAR(keys_in)(g, env, C, dt, run, N);
 
