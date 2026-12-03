@@ -181,6 +181,7 @@ void engine_build(Synth *s) {
     scale_get_rot(pint(s, P_SCALE), pint(s, P_ROTATE) % (s->scale.n > 0 ? s->scale.n : 1), &s->scale);
     e->surface = pint(s, P_SURFACE);
     int octs = pint(s, P_OCTAVES) + 1, deg, N;
+    uint8_t dg[MAX_NODES], og[MAX_NODES];
     float root = 440.f * fm_exp2f((floorf(pval(s, P_ROOT) + .5f) - 69.f) / 12.f);
     if (s->scale.series) {                                  /* the series: 4 partials an "octave" of the control, 16 at most
                                                                (past the 16th they are a cluster, not notes) */
@@ -189,15 +190,51 @@ void engine_build(Synth *s) {
         scale_series_n(&s->scale, N); N = s->scale.n; deg = N;
     } else {
         deg = s->scale.n;
-        while (octs > 1 && deg * octs + 1 > MAX_NODES) octs--;
-        N = deg * octs + 1; if (N > MAX_NODES) N = MAX_NODES;
+        int idx = pint(s, P_OCTAVES);
+        N = 0;
+
+        if (idx < 4) {
+            /* Conventional scale layout: one to four octaves. */
+            while (octs > 1 && deg * octs + 1 > MAX_NODES) octs--;
+            for (int i = 0; i < deg * octs + 1 && N < MAX_NODES; i++) {
+                dg[N] = (uint8_t)(i % deg);
+                og[N] = (uint8_t)(i / deg);
+                N++;
+            }
+        } else {
+            /* Three keyboard registers: nine notes each, plus five motion nodes. */
+            int sp = idx - 4;
+            float top;
+
+            /* Reduce spread if the highest keyboard note would exceed 5300 Hz. */
+            do {
+                int q = 26;
+                top = root * s->scale.ratio[q % deg] *
+                      (float)(1 << (q / deg + sp));
+            } while (top > 5300.f && sp > 0 && sp--);
+
+            for (int q = 0; q < MAX_NODES; q++) {
+                dg[N] = (uint8_t)(q % deg);
+                og[N] = (uint8_t)(
+                    q / deg + (q < 9 ? 0 : q < 18 ? sp / 2 : sp)
+                );
+                N++;
+            }
+
+            /* Drop nodes above the frequency limit, but retain the bass. */
+            while (N > deg + 1 &&
+                   root * s->scale.ratio[dg[N - 1]] *
+                   (float)(1 << og[N - 1]) > 5300.f)
+                N--;
+        }
     }
     e->n_nodes = N;
     memset(e->node, 0, sizeof e->node);
     int npc = 0; int pcs[MAX_NODES];
     for (int i = 0; i < N; i++) {
         Node *nd = &e->node[i];
-        int d = i % deg, o = s->scale.series ? 0 : i / deg;
+        int d = s->scale.series ? i : dg[i];
+        int o = s->scale.series ? 0 : og[i];
         nd->lrj = flog2(s->scale.ratio[d]) + (float)o;
         nd->lre = flog2(s->scale.et[d]) + (float)o;
         if (s->scale.series) {                              /* exact: log2 of a whole number, and its nearest semitone */

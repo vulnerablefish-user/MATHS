@@ -338,7 +338,7 @@ static int key_to_node(uint32_t k)
     int r, per = S.scale.n > 0 ? S.scale.n : 7;
     if (n_order <= 0)
         return -1;
-    r = (int)k + set.oct * per + (n_order > NKEYS ? (n_order - NKEYS) / 2 : 0);   /* centred when the scale is wide */
+    r = (int)k + set.oct * per + (n_order > NKEYS && pint(&S, P_OCTAVES) < 4 ? (n_order - NKEYS) / 2 : 0);   /* centre only the conventional scale layout */
     while (r < 0)
         r += per;
     while (r >= n_order)
@@ -1000,7 +1000,21 @@ static void value_text(int id, float n, char *b, int max)
             text_cpy(t, scale_tmp.name, sizeof t);
             break;
         case P_SURFACE: text_cpy(t, PICK(SURF_N, i), sizeof t); break;
-        case P_OCTAVES: int_text(i + 1, t); text_cat(t, i ? " octaves" : " octave"); break;
+        case P_OCTAVES:
+            if (i < 4) {
+                int_text(i + 1, t);
+                text_cat(t, i ? " octaves" : " octave");
+            } else if (i == 4) {
+                text_cpy(t, "Keys in a row", sizeof t);
+            } else {
+                text_cpy(t, "Spread ", sizeof t);
+                {
+                    char u[4];
+                    int_text(i - 4, u);
+                    text_cat(t, u);
+                }
+            }
+            break;
         case P_G1_FUNC: case P_G2_FUNC: text_cpy(t, gen_name(i), sizeof t); break;
         case P_G1_ENV: case P_G2_ENV: text_cpy(t, env_name(i), sizeof t); break;
         case P_G1_ERATE: case P_G2_ERATE: {
@@ -2366,12 +2380,11 @@ static void bank_step(int d)             /* OCT - / + or K1 on the Patches page 
 
 static void oct_step(int b)             /* a single OCT press, applied on release */
 {
-    char t[8];
+    char t[24];
     if (ui.page == PG_PATCH) { bank_step(b == B_OCTUP ? 1 : -1); return; }
-    set.oct = (int8_t)clamp(set.oct + (b == B_OCTUP ? 1 : -1), -3, 3);
-    set_dirty = 1;
-    int_text(set.oct, t);
-    app_say("Key octave", t);
+    edit_param(P_OCTAVES, b == B_OCTUP ? 1 : -1);
+    value_text(P_OCTAVES, norm_of(P_OCTAVES), t, sizeof t);
+    app_say("Octaves", t);
 }
 
 static void buttons_in(uint32_t btn)
@@ -2542,6 +2555,23 @@ static void encoders_in(void)
     uint32_t k;
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
+    /* SEL + Presets / Algorithm: change the point count of each layer. */
+    if (ui.page == PG_HOME && (ui.sel_pending || ui.sel_used)) {
+        if (e[EN_PRESET]) {
+            ui.sel_used = 1;
+            ui.sel_pending = 0;
+            edit_param(P_G1_POINTS, e[EN_PRESET]);
+            item_say(P_G1_POINTS);
+            e[EN_PRESET] = 0;
+        }
+        if (e[EN_ALGO]) {
+            ui.sel_used = 1;
+            ui.sel_pending = 0;
+            edit_param(P_G2_POINTS, e[EN_ALGO]);
+            item_say(P_G2_POINTS);
+            e[EN_ALGO] = 0;
+        }
+    }
     /* PRESET (the style) and ALGO (the seed) show their choice at once and roll once the knob rests: a fast turn
        through five seeds is one roll, not five rebuilds */
     if (e[EN_PRESET]) {

@@ -13,7 +13,7 @@ float g_sin_tab[1025];
 ParamMeta g_param_meta[NUM_PARAMS] = {
  M(P_SCALE,"scale",SEC_SCALE,CURVE_DISC,0,1, 0,1, 0,0,1,0),
  M(P_ROOT,"root",SEC_SCALE,CURVE_LIN,0,1, 21,57, .4f,.2f,.6f,1),
- M(P_OCTAVES,"octaves",SEC_SCALE,CURVE_DISC,0,1, 0,6, .6f,.5f,1,0),
+ M(P_OCTAVES,"octaves",SEC_SCALE,CURVE_DISC,0,1, 0,8, (5.f + .5f) / 8.f,.5f,1,0),
  M(P_SURFACE,"surface",SEC_SCALE,CURVE_DISC,0,1, 0,NUM_SURFACES, 0,0,1,0),
  M(P_ROTATE,"rotation",SEC_SCALE,CURVE_DISC,0,1, 0,12, 0,0,0,0),
  M(P_TEMPER,"temper",SEC_SCALE,CURVE_LIN,0,0, 0,1, 0,0,0,0),
