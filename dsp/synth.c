@@ -194,6 +194,8 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
             DSP_FAR(synth_silence)(s);
             memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
         }
+        /* Stage 2a: exercise the pre-read path serially before adding core scheduling. */
+        if (DSP_FAR(fx_pre_ok)(s, m)) DSP_FAR(fx_pre)(s, m);
         DSP_FAR(fx_process)(s, L, R, m, s->trig_env);
         uint32_t c6 = CLK();
         memcpy(outL, L, sizeof(float) * (size_t)m); memcpy(outR, R, sizeof(float) * (size_t)m);

@@ -711,6 +711,8 @@ void mod_apply(Synth *s);
 int  fx_tails_on(void);         /* (1.0.6) the delay and the reverb are running */
 void fx_init(Fx *f);
 void fx_update(Synth *s);
+int  fx_pre_ok(const Synth *s, int n);
+void fx_pre(Synth *s, int n);
 void fx_process(Synth *s, float *L, float *R, int n, float trig_env);
 
 void params_init_meta(void);

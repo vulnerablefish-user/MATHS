@@ -49,6 +49,12 @@ static int32_t g_tq; static uint8_t g_ton;   /* (1.0.6) the delay and the reverb
 static int g_rint[8];
 static float g_rf0[8], g_rf1[8];   /* a moving line's length at the block's start and end (its reads between samples) */
 static uint8_t g_rmov;             /* which lines are moving (a bit each) */
+/* Pre-read scratch: one sub-block, shared by fx_pre() and fx_process(). */
+static float g_gds[SUB];
+static float g_ayl[SUB], g_ayr[SUB], g_afb[SUB], g_arl[SUB], g_arr[SUB];
+static float g_av[SUB / 2][8];
+static int g_pre_n;
+
 static float g_rm0[4], g_rm1[4];                  /* the four modulated lines' lengths, last tick and this */
 static const int RV_MODL[4] = {0, 2, 5, 7};
 
@@ -320,12 +326,73 @@ DSP_INL void rv_step(Fx *f, float rin, float fr, float gd, const int *apl, float
     rv_wr(f, v, pd);
 }
 
-DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
+/* Can the delay and reverb reads be safely done ahead of their writes? */
+DSP_CTL int fx_pre_ok(const Synth *s, int n) {
+    const Fx *f = &s->fx;
+    if (!C.t_on) return 1;
+    float D = f->dD < C.d_D_tgt ? f->dD : C.d_D_tgt;
+    if (D * (C.d_tap < 1.f ? C.d_tap : 1.f) < (float)(n + 4)) return 0;
+    float stp = (float)(n / 2 + 3);
+    for (int i = 0; i < 8; i++) if (g_rf0[i] < stp || g_rf1[i] < stp) return 0;
+    return 1;
+}
+
+/* Read the delay and reverb state before fx_process writes the current sub-block. */
+DSP_RAM void fx_pre(Synth *s, int n) {
     Fx *f = &s->fx;
     uint32_t dn = 0x1234567u + (uint32_t)f->ccount;
-    static float gds[SUB];                                     /* static: off the interrupt stack */
+    for (int t = 0; t < n; t++) g_gds[t] = (float)(int32_t)xs32(&dn) * 4.6e-25f;
+    g_pre_n = n;
+    if (!C.t_on) return;
+
+    int dw = f->dw, rw = f->rw[0], ph = f->rv_ph, k = 0;
+    float dacc = f->dacc;
+    for (int t = 0; t < n; t++) {
+        float gd = g_gds[t];
+        f->dD += 0.0004f * (C.d_D_tgt - f->dD);
+        float aa = C.d_aa;
+        float wc = (float)dw + dacc;
+        float yl = rd16(f->dbuf, DLN, wc - 1.f - f->dD);
+        float yr = rd16(f->dbuf, DLN, wc - 1.f - f->dD * C.d_tap);
+        f->dout_lp[0] += aa * (yl - f->dout_lp[0]);
+        f->dout_lp[1] += aa * (yr - f->dout_lp[1]);
+        yl = f->dout_lp[0] + gd;
+        yr = f->dout_lp[1] - gd;
+        float fbs = .5f * (yl + yr);
+        { float c = fbs * .6667f; c = c > 1.f ? 1.f : c < -1.f ? -1.f : c; fbs = c * (1.5f - .5f * c * c); }
+        f->dlp1 += C.d_tone_a * (fbs - f->dlp1);
+        f->dfb_hp += .011f * (f->dlp1 - f->dfb_hp);
+        g_ayl[t] = yl;
+        g_ayr[t] = yr;
+        g_afb[t] = f->dlp1 - f->dfb_hp;
+        dacc += g_drate;
+        if (dacc >= 1.f) { dacc -= 1.f; dw = (dw + 1) & (DLN - 1); }
+
+        if ((ph ^= 1) != 0) {
+            float nl, nr;
+            rv_rd(f, rw, (float)(t + 1) * (1.f / SUB), gd, g_av[k++], &nl, &nr);
+            if (++rw >= RV_BUF) rw = 0;
+            g_arl[t] = .5f * (f->rv_o[0] + nl);
+            g_arr[t] = .5f * (f->rv_o[1] + nr);
+            f->rv_o[0] = nl;
+            f->rv_o[1] = nr;
+        } else {
+            g_arl[t] = f->rv_o[0];
+            g_arr[t] = f->rv_o[1];
+        }
+    }
+}
+
+DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
+    Fx *f = &s->fx;
+    int pre = g_pre_n == n;
+    g_pre_n = 0;
     /* 0. denormal guard: ~-300 dBFS noise keeps every recursive state out of the subnormal range */
-    for (int t = 0; t < n; t++) { float g = (float)(int32_t)xs32(&dn) * 4.6e-25f; gds[t] = g; L[t] += g; R[t] -= g; }
+    if (!pre) {
+        uint32_t dn = 0x1234567u + (uint32_t)f->ccount;
+        for (int t = 0; t < n; t++) g_gds[t] = (float)(int32_t)xs32(&dn) * 4.6e-25f;
+    }
+    for (int t = 0; t < n; t++) { float g = g_gds[t]; L[t] += g; R[t] -= g; }
 
     /* Stages 1-3 run over the whole block, one stage (and one channel, one band) at a time, so each filter's
        state stays in registers through its loop. Each is causal and independent: the output is the same as
@@ -359,10 +426,35 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
 
     /* 4-6: delay, reverb, compressor and output, sample by sample (feedback paths) */
     for (int t = 0; t < n; t++) {
-        float gd = gds[t];
+        float gd = g_gds[t];
         float x[2] = {L[t], R[t]};
         float yl = 0.f, yr = 0.f, rl = 0.f, rr = 0.f;
-        if (C.t_on) {                                            /* (nothing sent, the tails gone: not run) */
+        if (C.t_on && pre) {
+            yl = g_ayl[t]; yr = g_ayr[t];
+            float din = 0.5f * (x[0] + x[1]) * C.d_send + C.d_fb * g_afb[t];
+            f->dlp2 += C.d_aa * (din - f->dlp2);
+            f->dacc += g_drate;
+            if (f->dacc >= 1.f) {
+                f->dacc -= 1.f;
+                f->dbuf[f->dw] = to16(f->dlp2);
+                f->dw = (f->dw + 1) & (DLN - 1);
+            }
+
+            float rin = 0.5f * (x[0] + x[1]) * C.r_send + 0.5f * (yl + yr) * C.r_to;
+            if (C.r_freeze) rin = 0.f;
+            float u;
+            {   float *h = f->rv_h;
+                float y1 = .03797304f * rin + h[0];
+                h[0] = .07594608f * rin + .4129187f * y1 + h[1];
+                h[1] = .03797304f * rin - .07900857f * y1;
+                u = y1 + h[2];
+                h[2] = 2.f * y1 + .56545007f * u + h[3];
+                h[3] = y1 - .47759225f * u;
+            }
+            if ((f->rv_ph ^= 1) != 0) rv_wr(f, g_av[t >> 1], rv_in(f, u, gd, AP_LEN));
+            rl = g_arl[t]; rr = g_arr[t];
+            yl += rl; yr += rr;
+        } else if (C.t_on) {                                    /* original sequential fallback */
 
         /* 4a. BBD delay */
         f->dD += 0.0004f * (C.d_D_tgt - f->dD);
