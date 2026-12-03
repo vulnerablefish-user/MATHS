@@ -37,7 +37,7 @@ static const theme_t THEMES[] = {
 #define NTHEMES ((int)(sizeof THEMES / sizeof THEMES[0]))
 
 /* the engine's tick and render run from RAM, out of this code's direct call range: through a pointer */
-static inline void *app_far(void *p) { void *volatile q = p; return q; }
+static inline __attribute__((always_inline)) void *app_far(void *p) { void *volatile q = p; return q; }
 static void theme_apply(int i)
 {
     i = i < 0 ? 0 : i % NTHEMES;
