@@ -539,8 +539,8 @@ DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float 
    function of the point, as Pulse and Swell are: the notes sound where and when they did, and each shape is on for no
    more of its cycle than the old one of its kind (the struck ones no more than Pulse, the swells than Swell, the held
    ones no more than Hold): no more sounding at once. In the flash (an exp or two a point a tick) */
-static __attribute__((noinline)) float env_shape(int env, float psi, float C) {
-    float (*X2)(float) = DSP_FAR(dsp_exp2);
+DSP_CTL static __attribute__((noinline)) float env_shape(int env, float psi, float C) {
+    #define X2 fexp2
     float sf = 1.f - C, s2 = sf * sf, e;
     switch (env) {
     case ENV_STRIKE: case ENV_PLUCK: case ENV_PIANO: {   /* a quick rise, then a fall (Piano: two) */
@@ -560,6 +560,7 @@ static __attribute__((noinline)) float env_shape(int env, float psi, float C) {
     case ENV_REVERSE: { float r = .5f + .4f * sf; e = psi < r ? (psi / r) * (psi / r) : smooth01((r + .03f - psi) * (1.f / .03f)); } break;
     default: e = 1.f; break;
     }
+    #undef X2
     return e;
 }
 
@@ -703,7 +704,7 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
             float psi = g->eph[j] + off; psi -= floorf(psi);
             if (env == ENV_PULSE) { float pq = psi / (psi + qk * (1.f - psi) + 1e-9f); e = powf_(sn(.5f * pq), pexp); }
             else if (env == ENV_SWELL) e = powf_(.5f - .5f * cs(psi), 1.f + 2.f * C);
-            else e = DSP_FAR(env_shape)(env, psi, C);   /* (1.0.9) */
+            else e = env_shape(env, psi, C);   /* (1.0.9) */
         } break;
         /* Speed and Height are read against their own running mean and spread (both smooth): loud above the mean,
            quiet below it; Contour sets how steep that is */
