@@ -266,28 +266,25 @@ DSP_INL float rd16(const int16_t *b, int len, float pos) {
     float a = fr16(b[i0]); return a + (fr16(b[i1]) - a) * fr;
 }
 
-/* one step of the FDN reverb: the pre-delay, the input diffusion, the eight lines, their mix. The lines' lengths
-   (g_rint, g_rm0 / g_rm1) and the damping (C.r_lp) are already in steps of the rate it runs at (fx_update) */
-DSP_INL void rv_step(Fx *f, float rin, float fr, float gd, const int *apl, float *rlo, float *rro) {
+/* one step of the FDN reverb, split into input, read and write parts.
+   The split lets the read-side work be shared with a later pre-read stage. */
+DSP_RAM static __attribute__((noinline)) float rv_in(Fx *f, float rin, float gd, const int *apl) {
     f->pre[f->pre_w] = to16(rin);
     int pi2 = f->pre_w - C.r_prei; if (pi2 < 0) pi2 += RV_PRE;
     float pd = fr16(f->pre[pi2]) + gd;
     if (++f->pre_w >= RV_PRE) f->pre_w = 0;
-    for (int a = 0; a < 4; a++) {                             /* input diffusion */
+    for (int a = 0; a < 4; a++) {
         float *b = f->ap_buf[a]; int w = f->ap_w[a];
         float y = -0.6f * pd + b[w];
         b[w] = pd + 0.6f * y; if (++w >= apl[a]) w = 0; f->ap_w[a] = w; pd = y;
     }
-    float v[8], y8[8], lp = C.r_lp;
-    /* every line has the same buffer and they move together: one write index (rw[0]) for all eight. Lines 0, 2,
-       5 and 7 are modulated (a moving, lush tail: read between samples), the others read whole samples */
-    int rw = f->rw[0];
+    return pd;
+}
+
+DSP_RAM static __attribute__((noinline)) void rv_rd(Fx *f, int rw, float fr, float gd, float *v, float *rlo, float *rro) {
+    float y8[8], lp = C.r_lp;
     #define RV_LINE(i, y) do { y += gd; y8[i] = y; f->rlp[i] += lp * (y - f->rlp[i]); \
                                v[i] = C.r_ghi[i] * y + (C.r_glo[i] - C.r_ghi[i]) * f->rlp[i]; } while (0)
-    /* every line reads between steps, its length gliding across the block (g_rf0 .. g_rf1): a modulated line, or a
-       still one while its length moves (Size turned or modulated, Tuned following the notes). A still line's length
-       is a whole number of steps, so it reads whole samples, as before */
-    /* (a lean read: a line is shorter than its buffer, so one wrap; whole samples come out exactly) */
     #define RV_RD(i) do { float pos = (float)rw - (g_rf0[i] + (g_rf1[i] - g_rf0[i]) * fr); if (pos < 0.f) pos += (float)RV_BUF; \
                           int i0 = (int)pos; float fq = pos - (float)i0; const int16_t *bf = f->rbuf[i]; \
                           float y0 = fr16(bf[i0]), y = y0 + (fr16(bf[i0 + 1 < RV_BUF ? i0 + 1 : 0]) - y0) * fq; \
@@ -303,16 +300,24 @@ DSP_INL void rv_step(Fx *f, float rin, float fr, float gd, const int *apl, float
         v[0] = b0 + b4; v[4] = b0 - b4; v[1] = b1 + b5; v[5] = b1 - b5;
         v[2] = b2 + b6; v[6] = b2 - b6; v[3] = b3 + b7; v[7] = b3 - b7;
     }
-    {   float pa = .35f * pd;
-        f->rbuf[0][rw] = to16(v[0] * 0.35355339f + pa); f->rbuf[1][rw] = to16(v[1] * 0.35355339f - pa);
-        f->rbuf[2][rw] = to16(v[2] * 0.35355339f + pa); f->rbuf[3][rw] = to16(v[3] * 0.35355339f - pa);
-        f->rbuf[4][rw] = to16(v[4] * 0.35355339f + pa); f->rbuf[5][rw] = to16(v[5] * 0.35355339f - pa);
-        f->rbuf[6][rw] = to16(v[6] * 0.35355339f + pa); f->rbuf[7][rw] = to16(v[7] * 0.35355339f - pa);
-        if (++rw >= RV_BUF) rw = 0;
-        f->rw[0] = rw;
-    }
     *rlo = (y8[0] - y8[1] + y8[2] - y8[3] + y8[4] - y8[5] + y8[6] - y8[7]) * .5f * C.r_out;
     *rro = (y8[0] + y8[1] - y8[2] - y8[3] + y8[4] + y8[5] - y8[6] - y8[7]) * .5f * C.r_out;
+}
+
+DSP_RAM static __attribute__((noinline)) void rv_wr(Fx *f, const float *v, float pd) {
+    int rw = f->rw[0]; float pa = .35f * pd;
+    f->rbuf[0][rw] = to16(v[0] * 0.35355339f + pa); f->rbuf[1][rw] = to16(v[1] * 0.35355339f - pa);
+    f->rbuf[2][rw] = to16(v[2] * 0.35355339f + pa); f->rbuf[3][rw] = to16(v[3] * 0.35355339f - pa);
+    f->rbuf[4][rw] = to16(v[4] * 0.35355339f + pa); f->rbuf[5][rw] = to16(v[5] * 0.35355339f - pa);
+    f->rbuf[6][rw] = to16(v[6] * 0.35355339f + pa); f->rbuf[7][rw] = to16(v[7] * 0.35355339f - pa);
+    if (++rw >= RV_BUF) rw = 0;
+    f->rw[0] = rw;
+}
+
+DSP_INL void rv_step(Fx *f, float rin, float fr, float gd, const int *apl, float *rlo, float *rro) {
+    float v[8], pd = rv_in(f, rin, gd, apl);
+    rv_rd(f, f->rw[0], fr, gd, v, rlo, rro);
+    rv_wr(f, v, pd);
 }
 
 DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
