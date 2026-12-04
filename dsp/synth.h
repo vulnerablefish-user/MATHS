@@ -553,6 +553,9 @@ typedef struct Synth {
     uint8_t transport;         /* the meter runs */
     uint32_t nsamp;            /* samples rendered so far (MIDI out times the drums' hits by it) */
     uint8_t mute_seq;          /* performance: the generators keep time but drive nothing (keys still play) */
+    uint8_t drum_midi;         /* performance: drums silent locally, MIDI and kick duck remain */
+    uint8_t gen_still;         /* performance: freeze generators and bar clock while stopped */
+    uint8_t key_lock;          /* performance: patches, scenes and rolls preserve scale, rotation and root */
     float lay_t[2], lay_g[2];  /* performance: layer gains, target and glide (0 muted, 1 open) */
     float trig_env, last_vel, rand_hold, rand_a, rand_b;   /* rand_hold: smooth between a per-bar a and b */
     /* profiler: ticks (plat_ticks24 on the device) spent per section, summed since the last read */
@@ -613,6 +616,7 @@ void params_roll_knobs_part(Synth *s, int i0, int i1);
 
 /* internal, shared between files */
 DSP_INL float pval(const Synth *s, int id) { return s->val[id]; }   /* modulated, real units (cached) */
+DSP_INL int bar_runs(const Synth *s) { return s->transport || !s->gen_still; }
 DSP_INL int   pint(const Synth *s, int id) { return s->ival[id]; }  /* discrete index (cached) */
 DSP_INL float pnorm(const Synth *s, int id) { return s->mod[id]; }  /* modulated, normalized */
 void  param_cache(Synth *s, int id);        /* refresh val / ival of one param */
@@ -744,6 +748,10 @@ void params_init_meta(void);
 void params_roll(Synth *s, uint32_t seed);
 #define ROLL_PARTS 4
 void params_roll_part(Synth *s, int part, uint32_t seed);
+#define KEY_LOCK_N 3
+extern const uint8_t KEY_LOCK_P[KEY_LOCK_N];
+void key_keep(const Synth *s, float *k);
+void key_hold(Synth *s, const float *k);
 void synth_roll_begin(Synth *s, uint32_t seed, float morph_seconds, uint32_t mask);   /* a roll, a part a block: */
 int synth_roll_step(Synth *s);                                                        /* (call at each block's start) */
 void params_roll_mod(Synth *s);

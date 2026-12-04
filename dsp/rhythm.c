@@ -335,11 +335,11 @@ DSP_CTL void rhythm_tick(Synth *s, float dt) {
     m->beats = 4.f;
     m->bar_sec = m->beats * 60.f / pval(s, P_TEMPO);
     float dx = 0.f;
-    if (s->transport) {
-        dx = dt / m->bar_sec;
-        m->tau += dx;
-        if (m->tau >= 1.f) { m->tau -= 1.f; m->bar++; s->rand_a = s->rand_b; s->rand_b = frand(&s->rng) * 2.f - 1.f; }
-    }
+    if (s->transport) dx = dt / m->bar_sec;
+    /* Stopped: Moving advances the bar phase, but dx remains zero so no drum events are generated. */
+    float adv = bar_runs(s) && !s->transport ? dt / m->bar_sec : dx;
+    m->tau += adv;
+    if (m->tau >= 1.f) { m->tau -= 1.f; m->bar++; s->rand_a = s->rand_b; s->rand_b = frand(&s->rng) * 2.f - 1.f; }
     {   /* SRC_RAND: a new random value each bar, reached smoothly across the bar (no steps) */
         float f = m->tau * m->tau * (3.f - 2.f * m->tau);
         s->rand_hold = s->rand_a + (s->rand_b - s->rand_a) * f;
@@ -353,7 +353,7 @@ DSP_CTL void rhythm_tick(Synth *s, float dt) {
     int on = pint(s, P_DR_ON) && s->transport;
     ncand = 0;
     if (dx > 0.f) pat_tick(s, dx, on);
-    if (pint(s, P_RH_ENGINE) == RH_LOCK) { lock_tick(s, dx, on); cand_flush(s); return; }
+    if (pint(s, P_RH_ENGINE) == RH_LOCK) { lock_tick(s, adv, on); cand_flush(s); return; }
     if (dx <= 0.f) { cand_flush(s); return; }
     /* an event: R peaked at the tick before (R1 above both neighbours) and over the threshold. A parabola through
        the three values puts the peak within the tick; the hit lands a fixed 1.5 ticks (96 samples) after it */

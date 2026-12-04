@@ -590,10 +590,11 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     float erate = ERATE_V[pint(s, LP(l, P_G1_ERATE))] * m->beats;   /* envelope cycles a bar */
     float C = pval(s, LP(l, P_G1_CONTOUR)), reach = pval(s, LP(l, P_G1_REACH)), energy = pval(s, LP(l, P_G1_ENERGY));
     float bar = m->bar_sec > .05f ? m->bar_sec : 2.f;
-    float run = (s->transport && !s->mute_seq) ? 1.f : 0.f;
+    float snd = (s->transport && !s->mute_seq) ? 1.f : 0.f;
+    float run = s->gen_still ? snd : 1.f;
     if (func == GEN_SEQUENCE) {
         npts = 1; spread = 0.f;
-        sequence_clock(g, L, m, dt, rate, bar, run);
+        sequence_clock(g, L, m, dt, rate, bar, snd);
     }
     float lvl = .35f + .65f * energy;
     g->npts = npts;
@@ -606,7 +607,7 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     for (int i = 0; i < N; i++) { g->upv[i] = g->u[i]; g->u[i] = 0.f; }
     balance_check(s, l, func, NG);   /* Balance's gains (from the flash: a few compares a tick, the work rare) */
 
-    keys_in(g, l, env, C, dt, run, N);
+    keys_in(g, l, env, C, dt, snd, N);
 
     /* the motion's clock: continuous, Rate cycles a bar */
     float dtc = rate * dt / bar * run;

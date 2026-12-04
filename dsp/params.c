@@ -1352,13 +1352,19 @@ void synth_set_style(Synth *s, int style) { s->style = style < 0 ? 0 : style % N
 /* the randomizer: every section not locked, or only those in mask. The generators and the meter start again only
    when their sections are rolled, so rolling the effects leaves the rhythm alone */
 static void roll_commit(Synth *s, uint32_t seed, float morph_seconds);
+const uint8_t KEY_LOCK_P[KEY_LOCK_N] = {P_SCALE, P_ROTATE, P_ROOT};
+void key_keep(const Synth *s, float *k) { for (int i = 0; i < KEY_LOCK_N; i++) k[i] = s->target[KEY_LOCK_P[i]]; }
+void key_hold(Synth *s, const float *k) {
+    if (s->key_lock) for (int i = 0; i < KEY_LOCK_N; i++) s->target[KEY_LOCK_P[i]] = k[i];
+}
 void synth_roll_sections(Synth *s, uint32_t seed, float morph_seconds, uint32_t mask) {
-    uint8_t keep[NUM_SECTIONS];
+    uint8_t keep[NUM_SECTIONS]; float key[KEY_LOCK_N]; key_keep(s, key);
     memcpy(keep, s->locked, sizeof keep);
     g_lock_fx = s->locked[SEC_FX];
     for (int i = 0; i < NUM_SECTIONS; i++) if (!(mask >> i & 1u)) s->locked[i] = 1;
     s->seed = seed;
     params_roll(s, seed);
+    key_hold(s, key);
     roll_commit(s, seed, morph_seconds);
     memcpy(s->locked, keep, sizeof keep);
 }
@@ -1370,6 +1376,7 @@ void synth_roll_sections(Synth *s, uint32_t seed, float morph_seconds, uint32_t 
 static struct {
     int part;                                   /* the next part (0 none running) */
     uint32_t seed; float morph; uint8_t keep[NUM_SECTIONS], mask_locked[NUM_SECTIONS];
+    float key[KEY_LOCK_N];
 } g_roll;
 static ModSlot g_rslot[MOD_SLOTS] DSP_POOL;
 static int8_t g_rkp[NUM_PARAMS][KNOB_WP] DSP_POOL;
@@ -1385,7 +1392,7 @@ void synth_roll_begin(Synth *s, uint32_t seed, float morph_seconds, uint32_t mas
     g_lock_fx = s->locked[SEC_FX];
     for (int i = 0; i < NUM_SECTIONS; i++) g_roll.mask_locked[i] = (mask >> i & 1u) ? s->locked[i] : 1;
     memcpy(g_rslot, s->slot, sizeof g_rslot); memcpy(g_rkp, s->kpath, sizeof g_rkp); memcpy(g_rmac, s->macro, sizeof g_rmac);
-    g_roll.seed = seed; g_roll.morph = morph_seconds; g_roll.part = 1;
+    g_roll.seed = seed; g_roll.morph = morph_seconds; g_roll.part = 1; key_keep(s, g_roll.key);
 }
 int synth_roll_step(Synth *s) {                 /* one part; 1 while a roll is under way */
     if (!g_roll.part) return 0;
@@ -1395,6 +1402,7 @@ int synth_roll_step(Synth *s) {                 /* one part; 1 while a roll is u
     if (p == 0) s->seed = g_roll.seed;
     roll_swap(s);
     params_roll_part(s, p, g_roll.seed);
+    key_hold(s, g_roll.key);
     roll_swap(s);
     memcpy(s->locked, lk, sizeof lk);
     if (++g_roll.part > ROLL_PARTS) {           /* the last: the matrix, the paths and the macros in, the rest as a roll does */
@@ -1434,7 +1442,7 @@ void synth_randomize(Synth *s, uint32_t seed, float morph_seconds) {
 }
 
 void synth_mutate(Synth *s, float amount) {
-    uint32_t *r = &s->rng;
+    uint32_t *r = &s->rng; float key[KEY_LOCK_N]; key_keep(s, key);
     for (int i = 0; i < NUM_PARAMS; i++) {
         const ParamMeta *m = &g_param_meta[i];
         if (s->locked[m->section] || m->structural) continue;
@@ -1445,6 +1453,7 @@ void synth_mutate(Synth *s, float amount) {
         float v = s->base[i] + amount * (frand(r) * 2.f - 1.f) * .25f * (m->rhi - m->rlo + .05f);
         s->target[i] = v < 0 ? 0 : v > 1 ? 1 : v;
     }
+    key_hold(s, key);
     if (!s->locked[SEC_LFO])                     /* (a locked matrix is the player's: the routes keep their depths) */
         for (int k = 0; k < MOD_SLOTS; k++) if (s->slot[k].src) s->slot[k].depth *= 1.f + amount * (frand(r) - .5f);
     s->morph_rate = 1.f / (0.5f * SR / SUB);

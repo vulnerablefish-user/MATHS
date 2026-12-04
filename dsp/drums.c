@@ -251,7 +251,7 @@ DSP_CTL void drums_tick(Synth *s, float dt) {
         for (int q = 0; q < v->nq; q++) { v->qt[q] -= SUB; if (v->qt[q] < 0) v->qt[q] = 0; }
     }
     /* the envelopes and what they put on their voices this tick */
-    float lev = pval(s, P_DR_LEVEL) * D->shape * DR_HG, kick = 0.f;
+    float lev = s->drum_midi ? 0.f : pval(s, P_DR_LEVEL) * D->shape * DR_HG, kick = 0.f;
     float dshape = pint(s, P_DR_SHAPE) != DSHAPE_NONE ? 1.f + pval(s, P_DR_DEPTH) * (D->shape_e - .5f) * 1.2f : 1.f;
     for (int d = 0; d < NUM_DRUMS; d++) {
         DrumV *v = &D->v[d]; DrumHit *c = &v->cur, *o = &v->old;

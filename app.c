@@ -75,8 +75,17 @@ typedef struct {
     uint8_t mo_level;                    /* a note's level as it moves: pressure (MPE) or poly aftertouch */
     uint8_t mo_ch[4];                    /* Standard: the channels (0-based) of layer 1, layer 2, the keys, the drums */
     uint8_t mo_kit[NUM_DRUMS];           /* the kit's notes: kick, snare, hat, tom */
+
+    uint8_t clk_in;                      /* (1.0.12) MIDI clock in: 0 off, 1 follow */
+    uint8_t drum_midi;                   /* Drums: 0 sound, 1 MIDI only */
+    uint8_t gen_still;                   /* Stopped: 0 moving, 1 still */
+    uint8_t key_lock;                    /* Key lock: 0 off, 1 on */
 } settings_t;
 #define SET_SIZE_5 ((offsetof(settings_t, ver) + 1u + 3u) & ~3u)   /* (1.0.5's size: up to ver, padded: 28) */
+
+#define SET_SIZE_6 offsetof(settings_t, clk_in)
+_Static_assert(offsetof(settings_t, clk_in) == 40u, "1.0.6 to 1.0.11 settings are 40 bytes");
+_Static_assert(sizeof(settings_t) == 44u, "1.0.12 settings are 44 bytes");
 static settings_t set;
 static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
@@ -153,7 +162,7 @@ static volatile uint8_t scene_busy;
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_TRANSPORT, C_CAP, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
-       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA };
+       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF };
 enum { CAP_PAD, CAP_UNI, CAP_NODES, CAP_WSOS, CAP_FBST, CAP_CPU2, CAP_HARM };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
@@ -214,6 +223,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_LAYER: S.lay_t[c->a & 1u] = c->f; break;
         case C_MUTESEQ: S.mute_seq = c->a; break;
         case C_KEYS: S.keys_to = c->a; break;
+        case C_PERF: S.drum_midi = (uint8_t)(c->a & 1u); S.gen_still = (uint8_t)((c->a >> 1) & 1u); S.key_lock = (uint8_t)((c->a >> 2) & 1u); break;
         case C_VOCAB:
             if (c->a < NUM_LAYERS) {
                 S.layer[c->a].vocab_mask = c->u;
@@ -238,6 +248,8 @@ static void drain(void)                  /* audio interrupt, start of a block */
             break;
         case C_LOAD: {
             int i, structural = 0;
+            for (i = 0; i < KEY_LOCK_N; i++)
+                if (S.key_lock) pbuf.p[KEY_LOCK_P[i]] = S.target[KEY_LOCK_P[i]];
             if (!c->a && (S.base[P_SCALE] != pbuf.p[P_SCALE] || S.base[P_ROTATE] != pbuf.p[P_ROTATE] || S.base[P_OCTAVES] != pbuf.p[P_OCTAVES]))
                 synth_vocab_clear(&S);
             for (i = 0; i < NUM_PARAMS; i++) {
@@ -279,6 +291,8 @@ static void drain(void)                  /* audio interrupt, start of a block */
         }
         case C_SCENE: {                  /* the continuous parameters and the macros glide to the scene */
             int i;
+            for (i = 0; i < KEY_LOCK_N; i++)
+                if (S.key_lock) scene_buf[KEY_LOCK_P[i]] = S.target[KEY_LOCK_P[i]];
             for (i = 0; i < NUM_PARAMS; i++) {
                 if (g_param_meta[i].structural)
                     continue;
@@ -723,7 +737,7 @@ void app_init(void)
     int k;
     uint32_t i;
     int sn = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
-    if ((sn != (int)sizeof set && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
+    if ((sn != (int)sizeof set && sn != (int)SET_SIZE_6 && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
         set.style >= NUM_STYLES || set.cap_pad < 4 || set.cap_pad > MAX_VOICES ||
         set.keys_to > 3 ||
         set.midi_ch > 16 || set.last_patch >= N_PATCH || set.theme >= NTHEMES)
@@ -735,10 +749,14 @@ void app_init(void)
         set.keys_to = 2;
         set.ver = 5;
     }
-    if (set.ver < 6 || sn != (int)sizeof set || set.midi_out > 2 || set.mo_drums > 2 || set.mo_sync > 3 ||
+    if (set.ver < 6 || sn < (int)SET_SIZE_6 || set.midi_out > 2 || set.mo_drums > 2 || set.mo_sync > 3 ||
         set.mo_floor < 12 || set.mo_floor > 36 || set.mo_rate > 5 || set.mo_ch[0] > 15 || set.mo_ch[1] > 15 ||
         set.mo_ch[2] > 15 || set.mo_ch[3] > 15)
         mo_defaults();                   /* (settings from before 1.0.6: MIDI out's defaults) */
+    if (sn < (int)sizeof set || set.clk_in > 1)
+        set.clk_in = 1;                  /* (1.0.12: older settings default to Clock in Follow) */
+    if (sn < (int)sizeof set || set.drum_midi > 1 || set.gen_still > 1 || set.key_lock > 1)
+        set.drum_midi = set.gen_still = set.key_lock = 0;   /* sound, moving, key lock off */
     if (set.ver < 7 || set.vel < 0 || set.vel > 3) {   /* (1.0.12: Key octave's byte is now Velocity) */
         set.vel = 1;
         set.ver = 7;
@@ -764,6 +782,9 @@ void app_init(void)
     S.cap_harm = set.cap_harm;
     S.par_on = set.cpu2 && plat_cpu2_on();
     S.keys_to = set.keys_to;
+    S.drum_midi = set.drum_midi;
+    S.gen_still = set.gen_still;
+    S.key_lock = set.key_lock;
     S.transport = 0;                     /* silent at power-on: PLAY starts the generators (the keys play at once) */
     for (i = 0; i < N_PATCH; i++) {
         uint32_t magic;
@@ -1279,7 +1300,7 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_CAP_NODES, V_WS_OS, V_FB_ST, V_CPU2, V_PEAK, V_STYLE, V_CAP_HARM, V_KEYS,
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
-       V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4 };
+       V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK };
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
 static int sub_item(const sub_t *sb, int k)
@@ -1370,7 +1391,7 @@ static const sub_t SUB_SETUP[] = {
     {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
     {"Load", {V_CAP_NODES, V_CAP_PAD, V_CAP_HARM, _}},
     {"Load cuts 2", {V_CPU2, V_PEAK, _, _}},
-    {"Keys", {V_KEYS, _, _, _}},
+    {"Keys", {V_KEYS, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK}},
     {"MIDI out", {V_MIDI_OUT, V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC}},           /* (1.0.6) */
     {"MIDI out notes", {V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, _}},
     {"MIDI out channels", {V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD}},
@@ -1847,6 +1868,9 @@ static float item_value(int it, char *b, int max)
         int_text(c, b); text_cat(b, c == 64 ? " (default)" : ""); return (float)(c - 48) / 56.0f; }
     case V_CAP_NODES: int_text(set.cap_nodes, b); text_cat(b, " of 8"); return (float)set.cap_nodes / (float)MAX_VOICES;
     case V_KEYS: text_cpy(b, PICK(KEYS_N, set.keys_to), max); return -1.0f;
+    case V_DRUM_MIDI: text_cpy(b, set.drum_midi ? "MIDI only" : "Sound", max); return -1.0f;
+    case V_GEN_STILL: text_cpy(b, set.gen_still ? "Still" : "Moving", max); return -1.0f;
+    case V_KEY_LOCK: text_cpy(b, set.key_lock ? "On" : "Off", max); return -1.0f;
     case V_CAP_HARM: int_text(set.cap_harm, b); text_cat(b, " of 16"); return (float)set.cap_harm / (float)MAX_HARM;
     case V_WS_OS: text_cpy(b, set.ws_os ? "On" : "Off (cheaper)", max); return -1.0f;
     case V_FB_ST: text_cpy(b, set.rv_full ? "Full" : "Half (cheaper)", max); return -1.0f;
@@ -1987,6 +2011,12 @@ static void edit_param(int id, int32_t det)
     scene_cur = 0xFF;
 }
 
+static void perf_send(void)
+{
+    cmd(C_PERF, (uint32_t)set.drum_midi | (uint32_t)set.gen_still << 1 | (uint32_t)set.key_lock << 2, 0, 0.0f, 0);
+    set_dirty = 1;
+}
+
 static void edit_item(int it, int32_t det)
 {
     int d = det > 0 ? 1 : -1;
@@ -2048,6 +2078,9 @@ static void edit_item(int it, int32_t det)
         break; }
     case V_CAP_NODES: set_cap(CAP_NODES, clamp(set.cap_nodes + 2 * d, 4, MAX_VOICES)); break;
     case V_KEYS: set.keys_to = (uint8_t)clamp(set.keys_to + d, 0, 3); cmd(C_KEYS, set.keys_to, 0, 0.0f, 0); set_dirty = 1; break;
+    case V_DRUM_MIDI: set.drum_midi = d > 0; perf_send(); break;
+    case V_GEN_STILL: set.gen_still = d > 0; perf_send(); break;
+    case V_KEY_LOCK: set.key_lock = d > 0; perf_send(); break;
     case V_CAP_HARM: set_cap(CAP_HARM, clamp(set.cap_harm + 2 * d, 4, MAX_HARM)); break;
     case V_WS_OS: set_cap(CAP_WSOS, d > 0); break;
     case V_FB_ST: set_cap(CAP_FBST, d > 0); break;
