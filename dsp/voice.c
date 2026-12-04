@@ -342,23 +342,24 @@ void bank_fn(float c, float w, float te, float st, int kmax, float *a) {
    the whole is set to unit energy: the deeper, the more of the note's energy is down there). Unit energy. */
 #include "ctl_on.h"
 DSP_CTL static void bank_levels(const Synth *s, int l, float *a) {
-    float center = pval(s, LP(l, P_V1_CENTER));
-    float c = 2.f + 10.f * (center <= 0.f ? 0.f : fexp2(1.6f * flog2(center)));
-    float iw = 1.f / (.5f + 7.f * pval(s, LP(l, P_V1_BAND)));
-    float p = 1.6f - 1.2f * pval(s, LP(l, P_V1_TILT)), ist = 1.f / (1.f + 3.f * pval(s, LP(l, P_V1_STRIDE)));
+    float tl = pval(s, LP(l, P_V1_TILT)), p = 1.6f - 1.2f * tl - (tl > .75f ? .8f * (tl - .75f) : 0.f);
+    float ist = 1.f / (1.f + 3.f * pval(s, LP(l, P_V1_STRIDE)));
     int kmax = s->cap_harm < 4 ? 4 : s->cap_harm > MAX_HARM ? MAX_HARM : s->cap_harm;
-    float bg = 2.f * fclamp((c - 2.f) * (1.f / 3.f), 0.f, 1.f);   /* (a lift low down would only be a duller sound: it grows as it climbs) */
-    float e = 0.f;
+    float lc = FORMANT_OCT(pval(s, LP(l, P_V1_CENTER))), fdb = FORMANT_DB(pval(s, LP(l, P_V1_BAND)));
+    float fa = fdb * .16610f;
     for (int k = 1; k <= NH; k++) {
-        float K = (float)k, d = (K - c) * iw, z = (K - 1.f) * ist;
+        float K = (float)k, z = (K - 1.f) * ist;
         float cb = .5f + .5f * fsin(z - (float)(int)z + .25f);
-        float v = k > kmax ? 0.f : fexp2(-p * LOG2K[k]) * (1.f + bg * fexp2(-.72135f * d * d)) * cb * cb;
-        a[k - 1] = v; e += v * v;
+        a[k - 1] = k > kmax ? 0.f : fexp2(-p * LOG2K[k]) * cb * cb;
     }
     a[6] *= .55f; a[10] *= .4f; a[12] *= .4f;
     {   float D = pval(s, P_V1_DEPTH + l), u = 1.2f * a[0];
         a[13] = u * D; a[14] = u * D * D; a[15] = u * D * D * D; }
-    e = 0.f; for (int k = 0; k < MAX_HARM; k++) e += a[k] * a[k];
+    if (fdb != 0.f) for (int j = 0; j < MAX_HARM; j++) {
+        float d = (LOG2R[j] - lc) * (1.f / .6f);
+        a[j] *= fexp2(fa * fexp2(-.72135f * d * d));
+    }
+    float e = 0.f; for (int k = 0; k < MAX_HARM; k++) e += a[k] * a[k];
     e = frsqrt(e > 1e-8f ? e : 1e-8f);
     for (int k = 0; k < MAX_HARM; k++) a[k] *= e;
 }

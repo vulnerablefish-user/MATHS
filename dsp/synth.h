@@ -345,6 +345,8 @@ enum { DSHAPE_NONE, DSHAPE_L1, DSHAPE_L2, NUM_DSHAPES };
    end reached from sample off: where a new hit lands), and the character it puts on the voice at the tick's middle:
    the partials' tilt (log2 a partial), the Wave push, and the kick's lift of the 90 Hz fade. (Never the pitch) */
 #define MAX_HARM   16         /* oscillators a note: its harmonics 1..13, then its undertones 1/2, 1/4, 1/8 */
+#define FORMANT_OCT(v) (-2.f + 5.585f * (v))
+#define FORMANT_DB(v) ((v) < .5f ? -36.f * (.5f - (v)) : 18.f * ((v) - .5f))
 #define NH         13         /* (the harmonics' slots: 0..12; the undertones': 13, 14, 15) */
 typedef struct { int8_t layer, node; uint8_t off, d; float h0, h1, tilt, snap, w, oe, pl; } DrumHit;   /* (oe: its Odd/even push, -1..1; pl: its Pluck) */   /* w: the character's strength, by the hit's envelope */
 typedef struct {
