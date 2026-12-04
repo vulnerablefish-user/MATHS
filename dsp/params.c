@@ -531,7 +531,7 @@ typedef struct {
                                                    gravity stride loops erode chords) and their speed */
     float pfz, fz[2], cut[2], res[2], rv[2], rvsz[2], rvdc[2], dl[2], dlfb[2], cmp[2], att[2], pump[2];   /* the effects */
 } GenreSound;
-static const GenreSound GS[7] = {
+static const GenreSound GS[11] = {
     {   /* house: warm, round chords and stabs over a deep bass; minor and Dorian; a clean room, the pump */
         {.05f, .4f}, {.35f, .75f}, {.3f, .52f}, {.1f, .5f}, {.2f, .6f}, {.15f, .45f}, {.55f, .76f}, {.5f, .85f},
         .35f, {.25f, .55f}, .2f,  {.45f, .62f}, .5f, {.1f, .4f}, {.45f, .62f}, .25f,
@@ -585,6 +585,42 @@ static const GenreSound GS[7] = {
         {2, 3, 0, 0, 2, 1, 0, 1, 3, 2, 0, 4}, {.3f, 1.2f},
         .6f, {.2f, .6f}, {10000.f, 18000.f}, {0.f, .1f}, {.25f, .5f}, {.8f, 1.f}, {2.5f, 7.f}, {.15f, .35f}, {.3f, .5f},
         {2.f, 3.5f}, {8.f, 20.f}, {0.f, .1f} },
+    {   /* (1.0.11) dub: the skank's short, muted chords and an organ's bubble over a deep, round bass that carries the
+           tune; dark, plucked, a lot of space; minor and Dorian, lovers rock's major. Its motions loop and settle; its
+           room a spring's, its delay thrown long and fed back (the delay's time set below) */
+        {0.f, .35f}, {.3f, .7f}, {.2f, .45f}, {0.f, .25f}, {.3f, .7f}, {.1f, .35f}, {.4f, .6f}, {.5f, .85f},
+        .65f, {.35f, .7f}, .1f,  {.6f, .75f}, .9f, {0.f, .2f}, {.38f, .5f}, .1f,
+        {"Minor", "Dorian", "Minor pentatonic", "Major", "Mixolydian", "Phrygian", "Harmonic minor", 0}, {3, 3, 3, 2, 1, 1, 1, 0},
+        {2, 1, 0, 0, 2, 3, 0, 1, 1, 3, 1, 4}, {.2f, .7f},
+        .05f, {.08f, .2f}, {5000.f, 13000.f}, {0.f, .25f}, {.22f, .48f}, {.65f, .95f}, {2.5f, 7.f}, {.3f, .58f}, {.45f, .68f},
+        {2.f, 3.5f}, {8.f, 20.f}, {0.f, .15f} },
+    {   /* (1.0.11) afrobeat: highlife's and soukous's ringing, picked guitars, a horn line's stabs, an organ; bright and
+           plucked over a round, busy bass; major, Mixolydian, the pentatonics, Dorian. Riffs and their answers (Motif,
+           Loops, Ladder), a live room, little delay */
+        {.1f, .45f}, {.35f, .75f}, {.45f, .65f}, {.3f, .7f}, {.1f, .5f}, {.1f, .35f}, {.6f, .82f}, {.55f, .85f},
+        .65f, {.4f, .75f}, .15f,  {.5f, .65f}, .7f, {.1f, .35f}, {.45f, .62f}, .3f,
+        {"Major pentatonic", "Major", "Mixolydian", "Dorian", "Minor pentatonic", "Suspended", "Minor", 0}, {3, 3, 3, 2, 2, 1, 1, 0},
+        {2, 2, 1, 0, 4, 1, 1, 0, 2, 3, 0, 3}, {.4f, 1.2f},
+        .1f, {.1f, .3f}, {9000.f, 18000.f}, {0.f, .15f}, {.12f, .3f}, {.5f, .8f}, {1.2f, 3.f}, {.05f, .2f}, {.2f, .4f},
+        {2.f, 3.5f}, {6.f, 15.f}, {.05f, .25f} },
+    {   /* (1.0.11) gamelan: bronze, struck and ringing: bright, odd partials often (a hollow, metallic tone), and Spin
+           wide, the paired instruments' beating (Bali's ombak); a deep gong on the second; pelog, slendro, selisir and
+           their Japanese kin. Interlocking runs (Ladder, Motif, Loops, Stride); a pendopo's long, open room */
+        {.15f, .6f}, {.3f, .7f}, {.4f, .7f}, {.3f, .8f}, {.4f, .9f}, {.45f, .8f}, {.62f, .85f}, {.4f, .8f},
+        .85f, {.5f, .85f}, .35f,  {.5f, .7f}, .8f, {.2f, .5f}, {.5f, .7f}, .2f,
+        {"Pelog", "Slendro", "Selisir", "Akebono", "In", "Kumoi", "Pygmy", "Major pentatonic"}, {4, 4, 3, 1, 1, 1, 1, 1},
+        {2, 3, 1, 0, 3, 1, 1, 0, 2, 3, 0, 0}, {.4f, 1.3f},
+        0.f, {0.f, 0.f}, {12000.f, 18000.f}, {0.f, .1f}, {.25f, .45f}, {.75f, 1.f}, {2.5f, 6.f}, {.05f, .15f}, {.2f, .35f},
+        {1.5f, 2.5f}, {10.f, 25.f}, {0.f, 0.f} },
+    {   /* (1.0.11) iqa: the takht's oud and qanun, plucked and ringing, a ney's breathy held line, over the darbuka, riq and
+           tabl; the maqam (Rast, Bayati, Saba, Sikah, Huzam) and the augmented seconds (Hijaz, Phrygian dominant, the
+           double harmonic); melodic runs and ornaments (Motif, Ladder, Loops); a warm, close room */
+        {.1f, .45f}, {.35f, .7f}, {.4f, .62f}, {.2f, .6f}, {.2f, .6f}, {.1f, .3f}, {.58f, .8f}, {.5f, .85f},
+        .7f, {.4f, .75f}, .2f,  {.5f, .65f}, .6f, {.1f, .35f}, {.45f, .62f}, .4f,
+        {"Rast", "Bayati", "Saba", "Sikah", "Huzam", "Hijaz", "Phrygian dominant", "Double harmonic"}, {3, 3, 2, 2, 1, 2, 2, 1},
+        {2, 3, 0, 0, 4, 2, 0, 0, 2, 3, 0, 1}, {.4f, 1.2f},
+        .05f, {.08f, .2f}, {9000.f, 18000.f}, {0.f, .12f}, {.15f, .32f}, {.5f, .8f}, {1.2f, 3.f}, {.05f, .18f}, {.2f, .35f},
+        {1.8f, 3.f}, {8.f, 20.f}, {0.f, .1f} },
 };
 static void genre_sound(Synth *s, int gi) {
     const GenreSound *g = &GS[gi]; uint32_t *r = &s->rng;
@@ -1050,7 +1086,7 @@ static void apply_style(Synth *s) {
         TR(s, P_CMP_ATT, G ? 6.f : 12.f, G ? 15.f : 40.f);   /* (slow enough for a 40 Hz note) */
         TR(s, P_CMP_MIX, .75f, 1.f);
     }
-    if (MA || GEN) genre_sound(s, HO ? 0 : HH ? 1 : BR ? 2 : MA ? 3 : FU ? 4 : LA ? 5 : 6);   /* (1.0.8) its own sound, last */
+    if (MA || GEN) genre_sound(s, HO ? 0 : HH ? 1 : BR ? 2 : MA ? 3 : FU ? 4 : LA ? 5 : IN ? 6 : DU ? 7 : AF ? 8 : GA ? 9 : 10);   /* genre-specific sound profile */
 }
 
 /* the curated styles' matrix (1.0.5: more routes, more places, deeper): each route a source (the LFOs mostly, the

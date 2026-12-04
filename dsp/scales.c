@@ -28,7 +28,11 @@ typedef struct { uint8_t num, den, step; } Rat;
 static const Rat PAL[] = {
     {1, 1, 0}, {16, 15, 1}, {10, 9, 2}, {9, 8, 2}, {8, 7, 2}, {7, 6, 3}, {6, 5, 3}, {5, 4, 4}, {4, 3, 5}, {11, 8, 6},
     {7, 5, 6}, {45, 32, 6}, {3, 2, 7}, {8, 5, 8}, {13, 8, 8}, {5, 3, 9}, {27, 16, 9}, {7, 4, 10}, {16, 9, 10}, {9, 5, 10},
-    {15, 8, 11}, {11, 6, 10}, {16, 13, 4}, {16, 11, 6}, {15, 14, 1}, {10, 7, 6}, {12, 7, 9}};
+    {15, 8, 11}, {11, 6, 10}, {16, 13, 4}, {16, 11, 6}, {15, 14, 1}, {10, 7, 6}, {12, 7, 9},
+    /* (1.0.11) the maqam's neutral steps and the gamelan's: 27 12/11 (151 cents), 28 11/9 (347), 29 32/27 (294), 30 18/11
+       (853), 31 13/10 (454), 32 17/11 (754), 33 21/16 (471), 34 11/7 (782); each 12-tone step the nearest that a
+       Western player of it uses (Rast's neutral third as E, Bayati's second as E flat) */
+    {12, 11, 1}, {11, 9, 4}, {32, 27, 3}, {18, 11, 9}, {13, 10, 5}, {17, 11, 8}, {21, 16, 5}, {11, 7, 8}};
 
 typedef struct { const char *name; uint8_t series, n, deg[MAX_DEGREES]; } Def;
 static const Def SC[] = {
@@ -85,16 +89,31 @@ static const Def SC[] = {
     {"Whole tone", 0, 6, {0, 3, 7, 10, 13, 19}},
     {"Diminished", 0, 8, {0, 3, 6, 8, 10, 13, 15, 20}},
     {"Chromatic", 0, 12, {0, 1, 3, 6, 7, 8, 11, 12, 13, 15, 19, 20}},
+    /* (1.0.11) maqam, in 11-limit just intonation: the neutral (three-quarter-tone) steps as 12/11 and its kin; each
+       step within a few cents of the Arab theory's quarter-tone grid. Rast (C D E-half-flat F G A B-half-flat),
+       Bayati (D E-half-flat F G A Bb C), Saba (Bayati with its fourth a diminished one, Gb), Sikah (from E-half-flat: 150
+       200 200 150 150 200 150 cents) and Huzam (Sikah with its Ab and B) */
+    {"Rast", 0, 7, {0, 3, 28, 8, 12, 16, 21}},          /* (its A the Pythagorean 27/16: 204 143 151 204 204 143 151) */
+    {"Bayati", 0, 7, {0, 27, 29, 8, 12, 13, 18}},
+    {"Saba", 0, 7, {0, 27, 29, 7, 12, 13, 18}},
+    {"Sikah", 0, 7, {0, 27, 28, 9, 12, 30, 21}},
+    {"Huzam", 0, 7, {0, 27, 28, 31, 32, 30, 21}},
+    /* gamelan, in 7-limit just intonation after Lou Harrison's: slendro, five near-equal steps (231 240 231 267 231
+       cents); pelog, seven unequal ones (119 148 284 151 81 151 267: its small steps and its wide ones); and Bali's
+       selisir, the gong kebyar's five of pelog (119 148 435 112 386) */
+    {"Slendro", 0, 5, {0, 4, 33, 12, 17}},
+    {"Pelog", 0, 7, {0, 24, 5, 9, 12, 34, 26}},
+    {"Selisir", 0, 5, {0, 24, 5, 12, 13}},
 };
 #define SC_COUNT ((int)(sizeof SC / sizeof SC[0]))
-static const int GROUP[6] = {0, 7, 23, 31, 42, SC_COUNT};   /* harmonic, tongue drum, pentatonic, modes, other */
+static const int GROUP[7] = {0, 7, 23, 31, 42, 47, SC_COUNT};   /* harmonic, tongue drum, pentatonic, modes, other, maqam, gamelan */
 
 int scale_count(void) { return SC_COUNT; }
 int scale_find(const char *name) {   /* (1.0.8) a scale by its name, or -1: the genres' rolls name theirs */
     for (int i = 0; i < SC_COUNT; i++) { const char *a = SC[i].name, *b = name; while (*a && *a == *b) a++, b++; if (!*a && !*b) return i; }
     return -1;
 }
-int scale_group_start(int g) { return g < 0 ? 0 : g > 5 ? SC_COUNT : GROUP[g]; }
+int scale_group_start(int g) { return g < 0 ? 0 : g > 6 ? SC_COUNT : GROUP[g]; }
 
 static int gcd_i(int a, int b) { while (b) { int t = a % b; a = b; b = t; } return a; }
 static float weight_of(int num, int den) {
