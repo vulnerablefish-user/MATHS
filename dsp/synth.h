@@ -318,11 +318,27 @@ typedef struct {
     RhEvent seq_events[RH_MAX_EVENTS];
     uint8_t seq_event_count;
 } Rhythm;
+
+/* MIDI clock in: 24 pulses per beat, 96 per bar; a DLL estimates tempo and follows bar phase. */
+typedef struct {
+    uint32_t ta;
+    float e0, e1;
+    float per;
+    float bpm;
+    uint32_t n, tfirst;
+    uint32_t bar0;
+    float tau0;
+    uint32_t cnt;
+    uint8_t on, lock, pend, src, held, stall, lossy, mrun, snap;
+} ClockIn;
 const char *rh_engine_name(int e);
 const char *rh_assign_name(int a);
 const char *selrate_name(int r);
 struct Synth;
 void  rhythm_tick(struct Synth *s, float dt);              /* the clock, the weights, the stream, the events */
+void  clock_in(struct Synth *s, uint32_t st, int port, int lossy);
+void  clock_age(struct Synth *s);
+void  clock_transport(struct Synth *s, int on);
 float rhythm_R(const struct Synth *s, float tau);          /* the stream at bar fraction tau (this bar), 0..1 of top */
 float rhythm_slow(const struct Synth *s, int q, float ph); /* cos 2 pi (x / q - ph): a function at 1/q of the bar rate */
 
@@ -538,6 +554,7 @@ typedef struct Synth {
     Scale scale;
     Engine eng;
     Rhythm meter;              /* the rhythm (rhythm.c); the bar's clock is in it */
+    ClockIn clk;
     Layer layer[NUM_LAYERS];
     int   style;
     uint8_t held[MAX_NODES];   /* nodes held by a key or MIDI */
@@ -617,6 +634,7 @@ void params_roll_knobs_part(Synth *s, int i0, int i1);
 
 /* internal, shared between files */
 DSP_INL float pval(const Synth *s, int id) { return s->val[id]; }   /* modulated, real units (cached) */
+DSP_INL float tempo_now(const Synth *s) { return s->clk.bpm > 0.f ? s->clk.bpm : pval(s, P_TEMPO); }
 DSP_INL int bar_runs(const Synth *s) { return s->transport || !s->gen_still; }
 DSP_INL int   pint(const Synth *s, int id) { return s->ival[id]; }  /* discrete index (cached) */
 DSP_INL float pnorm(const Synth *s, int id) { return s->mod[id]; }  /* modulated, normalized */

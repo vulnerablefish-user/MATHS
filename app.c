@@ -217,7 +217,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_MUTATE: synth_mutate(&S, c->f); break;
         case C_STYLE: synth_set_style(&S, c->a); break;
         case C_NOTE: synth_note(&S, c->b, c->f, c->a); break;
-        case C_TRANSPORT: S.transport = c->a; break;
+        case C_TRANSPORT: S.transport = c->a; clock_transport(&S, c->a); break;
         case C_CAP: apply_cap(c->a, c->b); break;
         case C_LOCK: S.locked[c->a % NUM_SECTIONS] = (uint8_t)c->b; break;
         case C_LAYER: S.lay_t[c->a & 1u] = c->f; break;
@@ -368,6 +368,7 @@ static int key_to_node(uint32_t k)       /* (1.0.12) key k is the k-th note up f
     return order[k];
 }
 
+static uint32_t clk_from;                /* output mask of the MIDI clock source being followed */
 #include "midi_out.h"                   /* MIDI out (1.0.6) */
 
 static volatile uint32_t midi_count;
@@ -377,6 +378,15 @@ static void midi_in(void)                /* audio interrupt: notes play the near
     int port;
     while (plat_midi_in(&pkt, &port)) {
         uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = pkt >> 24, ch = st & 15u;
+        if (st >= 0xF8u) {
+            uint8_t had = S.clk.src;
+            if (had && plat_midi_in_from() != clk_from)
+                continue;
+            clock_in(&S, st, port, port == PORT_TRS);
+            if (!had && S.clk.src)
+                clk_from = plat_midi_in_from();
+            continue;
+        }
         if (st >= 0xF0u)
             continue;
         if (set.midi_ch && ch + 1u != set.midi_ch)
@@ -462,7 +472,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (!S.build_req) {                  /* (a rebuild in the main loop: commands and MIDI wait their turn) */
         drain();
         midi_in();
-    }
+        S.clk.stall = 0;
+    } else
+        S.clk.stall = 1;
+    S.clk.on = set.clk_in;
+    clock_age(&S);
     mo_blk_ms = plat_ms();               /* (MIDI out: this block plays a block from now; its hits go out then) */
     mo_blk_s = S.nsamp;
     APP_FAR(app_out)(lr, n, gain);
@@ -1305,7 +1319,7 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_CAP_NODES, V_WS_OS, V_FB_ST, V_CPU2, V_PEAK, V_STYLE, V_CAP_HARM, V_KEYS,
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
-       V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK };
+       V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK };
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
 static int sub_item(const sub_t *sb, int k)
@@ -1392,7 +1406,7 @@ static const sub_t SUB_VOICE2[] = {
 };
 enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS };
 static const sub_t SUB_SETUP[] = {
-    {"General", {V_THEME, V_VEL, V_MIDI_CH, _}},
+    {"General", {V_THEME, V_VEL, V_MIDI_CH, V_CLK_IN}},
     {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
     {"Load", {V_CAP_NODES, V_CAP_PAD, V_CAP_HARM, _}},
     {"Load cuts 2", {V_CPU2, V_PEAK, _, _}},
@@ -1781,13 +1795,14 @@ static void mx_edit(int it, int32_t det)
 
 static void item_name(int it, char *b, int max)
 {
-    static const char *const N[] = {"Color theme", "Key octave", "MIDI channel", "Notes", "Bluetooth",
+    static const char *const N[] = {"Color theme", "Velocity", "MIDI channel", "Notes", "Bluetooth",
                                     "Device", "Connection", "Reconnect at power-on", "Layer 2 voices", "Oscillators a layer",
                                     "Layer 1 voices", "Fuzz 2x oversampling", "Reverb rate", "Second core",
                                     "Peak", "Style", "Partials", "Keys play", "Route", "Source", "Destination",
                                     "Depth", "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
-                                    "Kick note", "Snare note", "Hat note", "Tom note"};
+                                    "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
+                                    "Drums", "Stopped", "Key lock"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
     else if (it >= 0)
@@ -1814,6 +1829,7 @@ static float item_value(int it, char *b, int max)
         else
             int_text(set.midi_ch, b);
         return (float)set.midi_ch / 16.0f;
+    case V_CLK_IN: text_cpy(b, !set.clk_in ? "Off" : S.clk.bpm > 0.0f ? "Following" : "Follow", max); return -1.0f;
     case V_MIDI_OUT: text_cpy(b, set.midi_out == 2 ? "Keys + layers" : set.midi_out ? "Keys" : "Off", max); return -1.0f;
     case V_MO_TUNE: text_cpy(b, set.mo_mpe ? "MPE (just)" : "Standard", max); return -1.0f;
     case V_MO_DRUMS: text_cpy(b, set.mo_drums == 2 ? "Pitched" : set.mo_drums ? "Kit" : "Off", max); return -1.0f;
@@ -2040,6 +2056,7 @@ static void edit_item(int it, int32_t det)
         break;
     case V_VEL: set.vel = (int8_t)clamp(set.vel + d, 0, 3); set_dirty = 1; break;
     case V_MIDI_CH: set.midi_ch = (uint8_t)clamp(set.midi_ch + d, 0, 16); set_dirty = 1; break;
+    case V_CLK_IN: set.clk_in = (uint8_t)clamp(set.clk_in + d, 0, 1); set_dirty = 1; break;
     case V_MIDI_OUT: mo_settings_changed(); set.midi_out = (uint8_t)clamp(set.midi_out + d, 0, 2); set_dirty = 1; break;
     case V_MO_TUNE:
         if ((d > 0) != set.mo_mpe) {

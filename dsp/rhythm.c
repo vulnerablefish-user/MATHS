@@ -333,9 +333,22 @@ DSP_CTL void rhythm_tick(Synth *s, float dt) {
     Rhythm *m = &s->meter;
     m->seq_event_count = 0;
     m->beats = 4.f;
-    m->bar_sec = m->beats * 60.f / pval(s, P_TEMPO);
+    ClockIn *ck = &s->clk;
+    int follow = ck->lock && (ck->bpm > 0.f || ck->n >= 2);
+    m->bar_sec = follow ? 96.f * ck->per / SR : m->beats * 60.f / tempo_now(s);
     float dx = 0.f;
-    if (s->transport) dx = dt / m->bar_sec;
+    if (s->transport) {
+        dx = dt / m->bar_sec;
+        if (follow) {
+            ClockIn *c = ck;
+            float f = ((float)(int32_t)(s->nsamp - c->ta) - c->e0) / c->per;
+            if (f > -.5f && f < 1.5f) {
+                float e = (float)(int32_t)(c->bar0 - m->bar) + c->tau0 + ((float)c->cnt + fclamp(f, 0.f, 1.f)) * (1.f / 96.f) - m->tau;
+                if (e > .25f || e < -.25f || c->snap) { c->snap = 2; dx = 0.f; }
+                else dx = fclamp(dx + e * dt * 4.f, 0.f, 2.f * dx);
+            }
+        }
+    }
     /* Stopped: Moving advances the bar phase, but dx remains zero so no drum events are generated. */
     float adv = bar_runs(s) && !s->transport ? dt / m->bar_sec : dx;
     m->tau += adv;
@@ -368,4 +381,105 @@ DSP_CTL void rhythm_tick(Synth *s, float dt) {
     }
 
     cand_flush(s);
+}
+
+/* MIDI clock in: the pulses are timestamped at the render block that reads them. */
+#define CLK_GONE (2u * (uint32_t)SR)
+#define CLK_PER_LO (60.f * SR / (24.f * 300.f))
+#define CLK_PER_HI (60.f * SR / (24.f * 20.f))
+static void clock_lose(Synth *s)
+{
+    ClockIn *c = &s->clk;
+    if (s->transport && c->bpm > 0.f) {
+        const ParamMeta *tm = &g_param_meta[P_TEMPO];
+        s->target[P_TEMPO] = s->base[P_TEMPO] = fclamp((c->bpm - tm->lo) / (tm->hi - tm->lo), 0.f, 1.f);
+    }
+    c->n = 0; c->bpm = 0.f; c->lock = 0; c->pend = 0; c->src = 0; c->mrun = 0; c->snap = 0;
+}
+
+void clock_age(Synth *s)
+{
+    ClockIn *c = &s->clk;
+    if (c->snap == 2 && c->lock && c->per > 0.f) {
+        Rhythm *m = &s->meter;
+        float f = fclamp(((float)(int32_t)(s->nsamp - c->ta) - c->e0) / c->per, 0.f, 1.f);
+        float x = (float)(int32_t)(c->bar0 - m->bar) + c->tau0 + ((float)c->cnt + f) * (1.f / 96.f);
+        int32_t b = (int32_t)floorf(x);
+        if ((int32_t)m->bar + b < 0) { b = -(int32_t)m->bar; x = (float)b; }
+        m->bar += (uint32_t)b; m->tau = x - (float)b;
+    }
+    if (c->snap == 2) c->snap = 0;
+    if (!c->on) c->held = 0;
+    if ((c->n || c->pend || c->lock) && (!c->on || (c->n && s->nsamp - c->ta > CLK_GONE))) clock_lose(s);
+}
+
+void clock_transport(Synth *s, int on)
+{
+    ClockIn *c = &s->clk;
+    c->held = 0;
+    if (!on) {
+        if (!(c->mrun && c->lock)) { c->lock = 0; c->pend = 0; }
+    } else if (c->lock) c->snap = 1;
+    else if (c->bpm > 0.f) c->pend = 3;
+}
+
+static void clock_pulse(Synth *s, uint32_t t)
+{
+    ClockIn *c = &s->clk;
+    float d = (float)(int32_t)(t - c->ta);
+    int gap = c->lock && c->lossy && c->n >= 2 && !c->stall && d > 4.f * c->per && d > .05f * SR;
+    if (c->n && (d > 2.f * CLK_PER_HI || d < 0.f)) c->n = 0;
+    if (!c->n) { c->n = 1; c->tfirst = t; c->e0 = 0.f; }
+    else if (++c->n <= 24) {
+        float per = (float)(int32_t)(t - c->tfirst) / (float)(c->n - 1);
+        if (per < CLK_PER_LO * .8f || per > CLK_PER_HI * 1.2f) { c->n = 1; c->tfirst = t; }
+        else { c->per = fclamp(per, CLK_PER_LO, CLK_PER_HI); c->e1 = c->per; }
+        c->e0 = 0.f;
+    } else {
+        float err = fclamp(d - c->e1, -c->per, c->per);
+        float w = 6.2831853f * .5f * c->per / SR, b = 1.4142136f * w;
+        c->e0 = c->e1 + b * err;
+        c->per = fclamp(c->per + w * w * err, CLK_PER_LO, CLK_PER_HI);
+        c->e1 = c->e0 + c->per;
+        c->e0 -= d; c->e1 -= d;
+    }
+    c->ta = t;
+    if (c->n >= 12) c->bpm = 60.f * SR / (24.f * c->per);
+    if (c->pend == 4) {
+        float x = c->tau0 + (float)(c->cnt + 1u) * (1.f / 96.f);
+        s->meter.bar = c->bar0 + (uint32_t)x; s->meter.tau = x - floorf(x);
+        s->transport = 1; c->lock = 1; c->pend = 0; c->mrun = 1;
+        if (++c->cnt >= 96u) { c->cnt -= 96u; c->bar0++; }
+    } else if (c->pend) {
+        if (c->pend == 1) { s->meter.tau = 0.f; s->meter.bar = 0; }
+        if (c->pend < 3) { s->transport = 1; c->mrun = 1; }
+        c->lock = 1; c->pend = 0; c->held = 0;
+        c->bar0 = s->meter.bar; c->tau0 = s->meter.tau; c->cnt = 0;
+    } else if (gap) { c->bar0 = s->meter.bar; c->tau0 = s->meter.tau; c->cnt = 0; }
+    else if (c->lock && ++c->cnt >= 96u) { c->cnt -= 96u; c->bar0++; }
+}
+
+void clock_in(Synth *s, uint32_t st, int port, int lossy)
+{
+    ClockIn *c = &s->clk;
+    if (!c->on) return;
+    if (c->src && c->src != (uint8_t)(port + 1)) return;
+    if (st == 0xF8u) {
+        if (!c->src) { c->src = (uint8_t)(port + 1); c->lossy = (uint8_t)lossy; }
+        clock_pulse(s, s->nsamp);
+    } else if (st == 0xFAu) {
+        s->transport = 0; c->lock = 0; c->pend = 1; c->held = 0;
+        s->meter.tau = 0.f; s->meter.bar = 0;
+    } else if (st == 0xFBu) {
+        if (!s->transport) { c->lock = 0; c->pend = c->held ? 4 : 2; c->held = 0; }
+    } else if (st == 0xFCu) {
+        s->transport = 0; c->pend = 0; c->mrun = 0;
+        if (c->lock) {
+            float x = c->tau0 + (float)(c->cnt + 1u) * (1.f / 96.f);
+            uint32_t b = c->bar0 + (uint32_t)x;
+            s->meter.bar = b; s->meter.tau = x - floorf(x);
+            c->held = 1;
+        }
+        c->lock = 0;
+    }
 }

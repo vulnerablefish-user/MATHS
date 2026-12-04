@@ -456,13 +456,14 @@ static void mo_clock(void)               /* every tick */
     }
     if (S.transport && !mo.was_running)
         for (d = 0; d < MO_D; d++)
-            if (mo.up[d])
+            if (mo.up[d] && !(S.clk.src && (MO_TO[d] & clk_from)))
                 mo.clk_pend[d] = 1;
     if (!S.transport && mo.was_running)
         for (d = 0; d < MO_D; d++)
             if (mo.clk_run[d]) {
                 mo.clk_run[d] = 0;
-                mo_send(0x0Fu | 0xFCu << 8, 1u << d);
+                if (!(S.clk.src && (MO_TO[d] & clk_from)))
+                    mo_send(0x0Fu | 0xFCu << 8, 1u << d);
             }
     mo.was_running = S.transport;
     if (!S.transport || S.meter.bar_sec <= 0.0f)
@@ -485,17 +486,27 @@ static void mo_clock(void)               /* every tick */
     due = (uint32_t)mo_clk_ph;
     if (S.meter.bar != mo.clk_bar || S.meter.tau < 0.01f) {   /* a bar begins: a pending Start goes now */
         mo.clk_bar = S.meter.bar;
-        for (d = 0; d < MO_D; d++)
+        for (d = 0; d < MO_D; d++) {
+            if (S.clk.src && (MO_TO[d] & clk_from)) {
+                mo.clk_pend[d] = mo.clk_run[d] = 0;
+                continue;
+            }
             if (mo.clk_pend[d] && mo.up[d]) {
                 mo.clk_pend[d] = 0;
                 mo.clk_run[d] = 1;
                 mo_send(0x0Fu | 0xFAu << 8, 1u << d);
                 mo.clk_sent = (due / per) * per - 1u;   /* (the bar's first pulse goes now: a Start's downbeat) */
             }
+        }
     }
-    for (d = 0; d < MO_D; d++)
+    for (d = 0; d < MO_D; d++) {
+        if (S.clk.src && (MO_TO[d] & clk_from)) {
+            mo.clk_run[d] = mo.clk_pend[d] = 0;
+            continue;
+        }
         if (mo.clk_run[d] && mo.up[d])
             m |= 1u << d;
+    }
     if ((uint32_t)(due - mo.clk_sent) > 8u)
         mo.clk_sent = due;               /* (a jump, or the start: no burst) */
     for (n = 0; mo.clk_sent != due && n < 3u; n++) {
