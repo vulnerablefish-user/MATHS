@@ -240,6 +240,14 @@ enum { STYLE_WILD, STYLE_HIPHOP, STYLE_GROOVE, STYLE_AMBIENT, STYLE_COSMIC, STYL
        STYLE_BOOM_BAP, STYLE_LOFI, STYLE_WEST_COAST, STYLE_TRAP_DRILL, STYLE_SOUTHERN,
        STYLE_JAMES_BROWN, STYLE_MINNEAPOLIS, STYLE_NEW_ORLEANS, STYLE_P_FUNK, STYLE_GO_GO, STYLE_MODERN_FUNK,
        STYLE_MOTORIK, STYLE_DANCE_PUNK, STYLE_POST_PUNK, STYLE_GARAGE_ROCK, STYLE_DREAM_POP, STYLE_PUNK,
+       /* 1.0.11 parent styles and MATHS substyles: appended; never renumber earlier styles. */
+       STYLE_DUB, STYLE_DUB_SKA_ROCKSTEADY, STYLE_DUB_ROOTS_ONE_DROP, STYLE_DUB_ROCKERS_STEPPERS,
+       STYLE_DUB_DIGITAL_DANCEHALL, STYLE_DUB_SOUND_SYSTEM,
+       STYLE_AFROBEAT, STYLE_AFRO_COMPOUND, STYLE_AFRO_HIGHLIFE, STYLE_AFRO_DANCE_BANDS, STYLE_AFRO_ELECTRONIC,
+       STYLE_GAMELAN, STYLE_GAMELAN_GONG_CYCLES, STYLE_GAMELAN_WAYANG_ACTION,
+       STYLE_GAMELAN_INTERLOCKING, STYLE_GAMELAN_DANCE_PROCESSION,
+       STYLE_IQA, STYLE_IQA_4_4, STYLE_IQA_2_4_5_8, STYLE_IQA_3_4_6_8, STYLE_IQA_7_8,
+       STYLE_IQA_9_8, STYLE_IQA_10_8, STYLE_IQA_GNAWA,
        NUM_STYLES };   /* New styles appended to preserve saved style numbers */
 
 typedef struct {
@@ -682,18 +690,30 @@ const char *route_name(int r);
 void path_view(const Synth *s, float px, float py, float *x, float *y);   /* a projection -> surface coords */
 
 /* the patterns (patterns.c, trained from tools/patterns/corpus.py; rhythm.c plays them, params.c rolls them) */
-typedef struct { uint32_t hit, ghost; uint8_t len; } PatLine;   /* a line: its steps (16ths, 16 or 32), the ghosts among them */
-typedef struct { uint8_t genre, line[4], bpm_lo, bpm_hi, sw_lo, sw_hi, lev, w, fam; } PatEntry;   /* a corpus entry (fam: its era
-                                                                                 or sub-style, 1..; 0 hand-written) */
-enum { PG_HOUSE, PG_BREAKS, PG_DNB, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE, NUM_PG };   /* (train.py's GENRES) */
+typedef struct { uint32_t hit, ghost; uint8_t len; } PatLine;   /* a line: its steps (16ths), 16 or 32: 4/4 */
+typedef struct { uint8_t genre; uint16_t line[4]; uint8_t bpm_lo, bpm_hi, sw_lo, sw_hi, lev, w, fam, mt; } PatEntry;   /* a corpus entry */
+enum { PG_HOUSE, PG_BREAKS, PG_DNB, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE, PG_DUB, PG_AFROBEAT, PG_GAMELAN, PG_IQA, NUM_PG };   /* train.py's GENRES */
+DSP_INL int pat_meter(const PatLine *L) { return L->len == 16 || L->len == 32 ? 0 : L->len; }   /* 0: 4/4 */
 enum { PMUTE_NONE, PMUTE_KICK, PMUTE_SNARE, PMUTE_HAT, PMUTE_TOM, PMUTE_LINEAR, NUM_PMUTE };
 extern const PatLine PAT_LIB[];
 extern const uint16_t PAT_OFF[], PAT_CNT[];
 extern const uint16_t PAT_GOFF[], PAT_USE[], PAT_UOFF[];   /* (1.0.8) each genre's entries; each genre's lines of each role */
 extern const uint16_t PAT_V107[];                         /* the 1.0.5..1.0.7 library's lines here (old patches) */
 extern const uint8_t PAT_V107_OFF[], PAT_V107_CNT[];
-float pat_v107(int d, float v);             /* an old patch's pattern (1.0.5..1.0.7) in this library */
-float pat_v107_scale(int d);                /* and its steps' scale (old lines per new) */
+float pat_v107(int d, float v);             /* retained for the existing MNPI migration path */
+float pat_v107_scale(int d);                /* retained for the existing MNPI migration path */
+extern const uint16_t PAT_MB[];             /* each role's meter blocks: last line in each block */
+#define PAT_MBN 12
+DSP_INL int pat_clamp(int d, int i, int ib) {
+    if (i <= 0 || ib <= 0 || i == ib) return i;
+    const uint16_t *mb = &PAT_MB[d * PAT_MBN]; int lo = 1;
+    for (int k = 0; k < PAT_MBN; k++) {
+        int hi = mb[k];
+        if (ib <= hi) return i < lo ? lo : i > hi ? hi : i;
+        lo = hi + 1;
+    }
+    return i;
+}
 extern const PatEntry PAT_ENT[];
 extern const int PAT_NENT;
 const PatLine *pat_line(const struct Synth *s, int d);   /* drum d's line now, or 0 (linear) */

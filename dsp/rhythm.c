@@ -57,8 +57,11 @@ void drums_trigger(Synth *s, int d, int node, float vel, int32_t t);
 static const char *const PMUTE_N[NUM_PMUTE] = {"Nothing", "The kick", "The snare", "The hat", "The tom", "The linear drums"};
 const char *pmute_name(int m) { return m >= 0 && m < NUM_PMUTE ? PMUTE_N[m] : "?"; }
 const PatLine *pat_line(const Synth *s, int d) {
-    int i = (int)(s->mod[P_D1_PAT + d] * (float)(PAT_CNT[d] + 1)); if (i > PAT_CNT[d]) i = PAT_CNT[d];
-    if (i <= 0 && s->base[P_D1_PAT + d] * (float)(PAT_CNT[d] + 1) >= 1.f) i = 1;   /* (as pat_idx) */
+    int n = PAT_CNT[d];
+    int i = (int)(s->mod[P_D1_PAT + d] * (float)(n + 1)); if (i > n) i = n;
+    int ib = (int)(s->base[P_D1_PAT + d] * (float)(n + 1)); if (ib > n) ib = n;
+    if (i <= 0 && ib >= 1) i = 1;                 /* (as pat_idx) */
+    i = pat_clamp(d, i, ib);                      /* (1.0.11: stay in the base line's meter) */
     return i > 0 ? &PAT_LIB[PAT_OFF[d] + i - 1] : 0;
 }
 
@@ -104,9 +107,12 @@ DSP_CTL static void rh_event_add(Rhythm *m, int sample, float strength) {
 /* a drum's line now: the knob or the matrix may move a set line among its relatives, never to Linear (a line set
    stays a line); a drum set to Linear stays linear */
 DSP_INL int pat_idx(const Synth *s, int d) {
+    int n = PAT_CNT[d];
     int i = pint(s, P_D1_PAT + d);
-    if (i <= 0 && s->base[P_D1_PAT + d] * (float)(PAT_CNT[d] + 1) >= 1.f) i = 1;
-    return i > 0 && i <= PAT_CNT[d] ? i : 0;
+    int ib = (int)(s->base[P_D1_PAT + d] * (float)(n + 1)); if (ib > n) ib = n;
+    if (i <= 0 && ib >= 1) i = 1;
+    i = pat_clamp(d, i, ib);                      /* (1.0.11: in the set line's meter) */
+    return i > 0 && i <= n ? i : 0;
 }
 DSP_INL int bits(uint32_t x) { int n = 0; while (x) { x &= x - 1u; n++; } return n; }   /* (no library call in RAM) */
 DSP_INL float sm01(float x) { x = fclamp(x, 0.f, 1.f); return x * x * (3.f - 2.f * x); }
@@ -258,9 +264,11 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
     for (int d = 0; d < NUM_DRUMS; d++) {
         int pi = pat_idx(s, d);
         if (!pi) continue;
+        const PatLine *base_line = &PAT_LIB[PAT_OFF[d] + pi - 1];
+        int lv = lev16 || pat_meter(base_line);   /* odd-meter cycles swing their 16ths, not bar-based 8ths */
         for (int a = a0; a <= a1; a++) {
             int n = a & 15, bo = (a - n) / 16;                 /* the step in its bar, the bar relative to this one */
-            float pos = (float)bo + pat_pos(n, f, lev16);
+            float pos = (float)bo + pat_pos(n, f, lv);
             if (!(pos > t0 && pos <= t1)) continue;
             int32_t bar = (int32_t)m->bar + bo; if (bar < 0) continue;
             int li = pi;
@@ -272,7 +280,9 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
                     const PatLine *P = &PAT_LIB[PAT_OFF[d] + pi - 1];
                     for (int k = pi + 1 + (int)(h >> 16 & 1u); k <= pi + 4 && k <= PAT_CNT[d]; k++) {
                         const PatLine *Q = &PAT_LIB[PAT_OFF[d] + k - 1];
-                        if (bits((P->hit ^ Q->hit) & 0xFFFFu) <= 5 && bits(Q->hit & 0xFFFFu) >= bits(P->hit & 0xFFFFu)) { li = k; break; }
+                        if (pat_meter(Q) == pat_meter(P)
+                            && bits((P->hit ^ Q->hit) & 0xFFFFu) <= 5
+                            && bits(Q->hit & 0xFFFFu) >= bits(P->hit & 0xFFFFu)) { li = k; break; }
                     }
                 }
             }
@@ -283,8 +293,8 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
             int bit = g % L->len;
             if (!(L->hit >> bit & 1u)) continue;
             int gh = (int)(L->ghost >> bit & 1u);
-            /* the gate: the stream without swing at the step's straight place */
-            float u = (float)n * (1.f / 16.f), r0 = 0.f;
+            /* the gate: odd-meter accents follow the step within the pattern's own cycle */
+            float u = (float)((pat_meter(L) ? bit : n) & 15) * (1.f / 16.f), r0 = 0.f;
             for (int i = 0; i < RH_NH; i++) if (m->w0[i] > 1e-4f) r0 += m->w0[i] * bump((float)RH_K[i] * u - m->ph[i]);
             r0 = m->top0 > 1e-6f ? r0 / m->top0 : 0.f;
             float gate = gh ? thn : .5f * thn;
