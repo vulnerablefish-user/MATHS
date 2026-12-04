@@ -269,6 +269,16 @@ void engine_build(Synth *s) {
     }
     e->n_nodes = N;
     e->n_gen = ng;
+    e->step_max = 1.f; /* series: no gaps between registers */
+    if (!s->scale.series && s->scale.n > 1) {
+        int n = s->scale.n;
+        float w = flog2(2.f * s->scale.ratio[0] / s->scale.ratio[n - 1]);
+        for (int d = 0; d + 1 < n; d++) {
+            float x = flog2(s->scale.ratio[d + 1] / s->scale.ratio[d]);
+            if (x > w) w = x;
+        }
+        e->step_max = w;
+    }
     memset(e->node, 0, sizeof e->node);
     int npc = 0; int pcs[MAX_NODES];
     for (int i = 0; i < N; i++) {
@@ -331,6 +341,22 @@ DSP_CTL void engine_update(Synth *s) {
         act += e->node[i].active;
     }
     e->n_active = act;
+}
+
+/* Map MIDI pitch to a playable node; reject pitches outside the range or in register gaps. */
+int node_midi(const Synth *s, float ratio) {
+    const Engine *e = &s->eng; int lo = -1, hi = -1;
+    float dl = 1e9f, dh = 1e9f, lr = flog2(ratio);
+    const float tol = .5f / 12.f;
+    for (int i = 0; i < e->n_nodes; i++) {
+        float d = e->node[i].lr - lr;
+        if (d <= 0.f && -d < dl) { dl = -d; lo = i; }
+        if (d >= 0.f && d < dh) { dh = d; hi = i; }
+    }
+    if (lo < 0) return dh <= tol ? hi : -1;
+    if (hi < 0) return dl <= tol ? lo : -1;
+    if (dl + dh > e->step_max + tol && dl > tol && dh > tol) return -1;
+    return dl <= dh ? lo : hi;
 }
 
 /* the node nearest a pitch (a MIDI note): one log, then a compare per node */

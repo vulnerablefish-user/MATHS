@@ -271,6 +271,7 @@ typedef struct {
 typedef struct {
     int   n_nodes;
     int   n_gen;               /* first n_gen notes belong to generators; the rest are keyboard-only */
+    float step_max;            /* widest scale step, for MIDI register-gap rejection */
     Node  node[MAX_NODES];
     int   surface;
     float env_follow;
@@ -690,6 +691,7 @@ DSP_INL float surf_d2(int surf, const SurfPt *p, const Node *nd) {
     return dx * dx + dy * dy;
 }
 int   node_near(const Synth *s, float ratio);            /* the node nearest a pitch (MIDI) */
+int   node_midi(const Synth *s, float ratio);            /* nearest playable node, rejecting gaps/out-of-range pitches */
 void path_unview(const Synth *s, float dX, float dY, float *px, float *py);
 int  gen_modulator(const Synth *s);
 int  gen_modulator_r(const Synth *s);   /* (the same, in RAM: the tick's) */   /* the layer that modulates the other, or -1 */

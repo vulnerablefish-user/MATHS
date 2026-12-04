@@ -386,9 +386,14 @@ static void midi_in(void)                /* audio interrupt: notes play the near
             continue;
         if ((st & 0xF0u) == 0x90u && d2) {
             float ratio = fm_exp2f(((float)d1 - S.val[P_ROOT]) * (1.0f / 12.0f));
-            int nd = node_near(&S, ratio);
-            midi_node[d1] = (int8_t)nd;
-            synth_note(&S, nd, (float)d2 * (1.0f / 127.0f), 1);
+            int nd = node_midi(&S, ratio);
+            if (midi_node[d1] >= 0)
+                synth_note(&S, midi_node[d1], 0.0f, 0);
+            midi_node[d1] = -1;
+            if (nd >= 0) {
+                midi_node[d1] = (int8_t)nd;
+                synth_note(&S, nd, (float)d2 * (1.0f / 127.0f), 1);
+            }
         } else if ((st & 0xF0u) == 0x80u || (st & 0xF0u) == 0x90u) {
             if (midi_node[d1] >= 0)
                 synth_note(&S, midi_node[d1], 0.0f, 0);
