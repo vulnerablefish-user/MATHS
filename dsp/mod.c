@@ -6,38 +6,72 @@
 #define MANIFOLD_DSP_UNIT
 #include "synth.h"
 
-static const float SYNC_CPB[] = {1.f/8, 1.f/6, 1.f/4, 1.f/3, 1.f/2, 2.f/3, 3.f/4, 4.f/5,
-                                 1.f, 5.f/4, 4.f/3, 3.f/2, 2.f, 3.f, 4.f};
-#define N_SYNC ((int)(sizeof SYNC_CPB / sizeof SYNC_CPB[0]))
+/* Synced LFO periods in beats: 16 bars down to a sixteenth note. */
+const float LFO_SYNC_BEATS[LFO_N_SYNC] = {
+    64.f, 32.f, 16.f, 12.f, 8.f, 6.f, 4.f, 3.f, 2.f, 1.5f,
+    4.f / 3.f, 1.25f, 1.f, .8f, .75f, 2.f / 3.f, .5f, 1.f / 3.f, .25f
+};
 
 #include "ctl_on.h"
 DSP_CTL void lfo_tick(Synth *s, float dt) {
-    float K = pval(s, P_LFO_COUPLE), tempo = pval(s, P_TEMPO);
+    float K = pval(s, P_LFO_COUPLE), tempo = tempo_now(s);
     float ph[NUM_LFO];
-    for (int j = 0; j < NUM_LFO; j++) ph[j] = s->lfo[j].phase;
+    float bars = (float)s->meter.bar;
+    bars -= 240.f * floorf(bars * (1.f / 240.f));
+    float beats = (bars + s->meter.tau) * s->meter.beats;
+    static uint8_t was_run;
+    static float was_beats;
+    float jump = beats - was_beats;
+    was_beats = beats;
+    int brun = bar_runs(s);
+    int start = brun && (!was_run || jump < -.01f || jump > .5f);
+    was_run = (uint8_t)brun;
+
+    for (int j = 0; j < NUM_LFO; j++)
+        ph[j] = s->lfo[j].phase;
+
     for (int j = 0; j < NUM_LFO; j++) {
         Lfo *l = &s->lfo[j];
         int base = P_LFO1_RATE + 3 * j;
-        float rate = pval(s, base);
-        if (pint(s, base + 2)) {                      /* tempo sync incl. just ratios */
-            float cpb = rate * 60.f / tempo; int bi = 0; float bd = 1e9f;
-            for (int k = 0; k < N_SYNC; k++) { float d = fabsf(flog2(cpb / SYNC_CPB[k])); if (d < bd) { bd = d; bi = k; } }
-            rate = SYNC_CPB[bi] * tempo / 60.f;
+        int sync = pint(s, base + 2);
+        float rate = pval(s, base), dph;
+
+        if (sync) {
+            int k = (int)(pnorm(s, base) * (float)LFO_N_SYNC);
+            if (k > LFO_N_SYNC - 1) k = LFO_N_SYNC - 1;
+            if (k < 0) k = 0;
+            float cpb = 1.f / LFO_SYNC_BEATS[k];
+            dph = cpb * tempo * (1.f / 60.f) * dt;
+            if (brun) {
+                float er = beats * cpb - l->phase;
+                er -= floorf(er + .5f);
+                dph = start ? er : dph + fclamp(er * dt * 2.f, -dph, dph);
+            }
+        } else {
+            dph = rate * dt;
         }
-        float dph = rate * dt;
-        if (K > 0.f) {                                /* Kuramoto: drift toward the others */
-            float c = 0; for (int k = 0; k < NUM_LFO; k++) if (k != j) c += fsin(ph[k] - ph[j]);
+
+        /* Synced LFOs stay on the bar clock; only free LFOs couple. */
+        if (K > 0.f && !sync) {
+            float c = 0.f;
+            for (int k = 0; k < NUM_LFO; k++)
+                if (k != j) c += fsin(ph[k] - ph[j]);
             dph += K * 0.05f * c * dt;
         }
-        float np = l->phase + dph; int wrap = np >= 1.f;
-        np -= floorf(np); l->phase = np;
+
+        float np = l->phase + dph;
+        int wrap = np >= 1.f;
+        np -= floorf(np);
+        l->phase = np;
         if (wrap) {
             l->prev = l->target;
             l->target = frand(&s->rng) * 2.f - 1.f;
-            if (l->logistic <= 0.f || l->logistic >= 1.f) l->logistic = 0.37f;
+            if (l->logistic <= 0.f || l->logistic >= 1.f)
+                l->logistic = 0.37f;
             l->logistic = 3.91f * l->logistic * (1.f - l->logistic);
             l->step++;
         }
+
         float v;
         switch (pint(s, base + 1)) {
         case 0: v = fsin(np); break;
@@ -45,10 +79,19 @@ DSP_CTL void lfo_tick(Synth *s, float dt) {
         case 2: v = 2.f * np - 1.f; break;
         case 3: v = np < .5f ? 1.f : -1.f; break;
         case 4: v = l->target; break;
-        case 5: { float f = np * np * (3.f - 2.f * np); v = l->prev + (l->target - l->prev) * f; } break;
+        case 5: {
+            float f = np * np * (3.f - 2.f * np);
+            v = l->prev + (l->target - l->prev) * f;
+        } break;
         case 6: v = 2.f * l->logistic - 1.f; break;
-        case 7: { int st = (int)(np * 8.f); v = ((st * 5) % 8) < 5 ? 1.f : -0.3f; } break;
-        default: { float e = s->eng.env_follow * 4.f; v = (e > 1.f ? 1.f : e) * 2.f - 1.f; } break;
+        case 7: {
+            int st = (int)(np * 8.f);
+            v = ((st * 5) % 8) < 5 ? 1.f : -0.3f;
+        } break;
+        default: {
+            float e = s->eng.env_follow * 4.f;
+            v = (e > 1.f ? 1.f : e) * 2.f - 1.f;
+        } break;
         }
         l->value = v;
     }

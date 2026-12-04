@@ -1296,6 +1296,15 @@ static void value_text(int id, float n, char *b, int max)
         text_cat(t, "%");
     } else if (id == P_RV_DECAY || id == P_RV_PRE) {
         time_text(v, t);
+    } else if (id >= P_LFO1_RATE && id <= P_LFO6_SYNC &&
+               (id - P_LFO1_RATE) % 3 == 0 && pint(&S, id + 2)) {
+        static const char *const SY[LFO_N_SYNC] = {
+            "16/1", "8/1", "4/1", "3/1", "2/1", "1/1.", "1/1",
+            "1/2.", "1/2", "1/4.", "1/2T", "5/16", "1/4", "1/5",
+            "1/8.", "1/4T", "1/8", "1/8T", "1/16"
+        };
+        int k = (int)(n * (float)LFO_N_SYNC);
+        text_cpy(t, SY[k < 0 ? 0 : k > LFO_N_SYNC - 1 ? LFO_N_SYNC - 1 : k], sizeof t);
     } else {
         num_text(v, t);
         if (id == P_FLT_CUT || (id >= P_LFO1_RATE && id <= P_LFO6_SYNC))
@@ -2011,6 +2020,10 @@ static void edit_param(int id, int32_t det)
             k = c - 1;
         k = id == P_OCTAVES ? octs_step(k, det) : clamp(k + det, 0, c - 1);
         nv = ((float)k + 0.5f) / (float)c;
+    } else if (id >= P_LFO1_RATE && id <= P_LFO6_SYNC &&
+               (id - P_LFO1_RATE) % 3 == 0 && pint(&S, id + 2)) {
+        int k = clamp((int)(cur * (float)LFO_N_SYNC) + det, 0, LFO_N_SYNC - 1);
+        nv = ((float)k + 0.5f) / (float)LFO_N_SYNC;
     } else if (id == P_TEMPO) {          /* whole BPM: 1 a detent, 2 in a fast turn */
         float span = m->hi - m->lo, bpm = m->lo + cur * span;
         bpm = (float)(int32_t)(bpm + 0.5f) + (float)det * (det > 1 || det < -1 ? 2.0f : 1.0f);

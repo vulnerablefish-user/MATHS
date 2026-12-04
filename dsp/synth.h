@@ -755,6 +755,8 @@ const char *drum_name(int d);
 const char *drum_src_name(int v);
 const char *drum_layer_name(int v);
 void lfo_tick(Synth *s, float dt);
+#define LFO_N_SYNC 19
+extern const float LFO_SYNC_BEATS[LFO_N_SYNC];
 void mod_apply(Synth *s);
 
 int  fx_tails_on(void);         /* (1.0.6) the delay and the reverb are running */

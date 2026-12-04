@@ -82,7 +82,7 @@ static void fx_clear(Fx *f) {
 DSP_CTL static void fx_update_far(Synth *s) {
     Fx *f = &s->fx;
     /* BBD delay: fixed buffer, write rate sets the time */
-    float beat = 60.f / pval(s, P_TEMPO);
+    float beat = 60.f / tempo_now(s);
     int di = (int)(pnorm(s, P_DL_TIME) * 9.999f);
     float tsec = beat * DL_DIV[di]; if (tsec > 3.f) tsec = 3.f; if (tsec < .02f) tsec = .02f;
     float Dmax = (float)(DLN - 8);
