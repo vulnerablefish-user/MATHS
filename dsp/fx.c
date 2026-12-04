@@ -78,7 +78,8 @@ static void fx_clear(Fx *f) {
 }
 
 /* fx_update's rarer half, from the flash: the compressor's coefficients and Dry's fade (1.0.6) */
-static void fx_update_far(Synth *s) {
+#include "ctl_on.h"
+DSP_CTL static void fx_update_far(Synth *s) {
     Fx *f = &s->fx;
     /* BBD delay: fixed buffer, write rate sets the time */
     float beat = 60.f / pval(s, P_TEMPO);
@@ -127,7 +128,6 @@ static void fx_update_far(Synth *s) {
 
 }
 
-#include "ctl_on.h"
 DSP_CTL static void svf_coef(float fc, float k, float *a1, float *a2, float *a3) {
     if (fc > 0.45f * SR) fc = 0.45f * SR;
     float g = ftan_pi(fc / SR);
@@ -183,7 +183,7 @@ DSP_CTL void fx_update(Synth *s) {
     C.r_mod = pnorm(s, P_RV_MOD);
     C.r_to = pnorm(s, P_DL_TO_RV);
 
-    DSP_FAR(fx_update_far)(s);              /* (the compressor and Dry: from the flash, the RAM for code is short) */
+    fx_update_far(s);              /* compressor and Dry-fade coefficients are handled above in DSP control RAM */
 
     /* BBD: rate and anti-alias filter glide at control rate */
     g_drate += 0.016f * (C.d_rate_tgt - g_drate);
