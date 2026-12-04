@@ -53,7 +53,7 @@ static void theme_apply(int i)
 typedef struct {
     uint32_t magic;
     uint32_t seed;                       /* the last roll: the same patch at the next power-on */
-    int8_t oct;                          /* the keys' shift, in scale periods: -3 .. +3 */
+    int8_t vel;                          /* (1.0.12) key velocity: 0 Soft, 1 Normal, 2 Hard, 3 Fixed */
     uint8_t style;
     uint8_t cap_pad, cap_uni, cap_nodes; /* the profiler's cuts: kept, so a choice made once stays made */
     uint8_t ws_os, rv_full, cpu2;     /* (ws_os, rv_full and cap_uni: unused since build F, the cuts are fixed) */
@@ -65,8 +65,7 @@ typedef struct {
     uint8_t setup_sub;                   /* the setup page last shown (HOME twice lands there) */
     uint8_t cap_harm;                    /* partials per table (0 in older settings: all) */
     uint8_t keys_to;                     /* the keys play layer 1 (0), layer 2 (1), both (2) or the drums (3) */
-    uint8_t ver;                         /* the settings' version (0 before 1.0.5): 5, the keys on both layers once; 6,
-                                            MIDI out's (1.0.6) */
+    uint8_t ver;                         /* settings version: 5 keys on both layers; 6 MIDI out; 7 Velocity */
     /* (1.0.6) MIDI out */
     uint8_t mo_mpe;                      /* the notes as MPE (just pitches) */
     uint8_t mo_drums;                    /* 0 off, 1 the kit's notes, 2 pitched (the note each hit lands on) */
@@ -333,19 +332,26 @@ static void sort_nodes(void)
     n_order = n;
 }
 
-static int key_to_node(uint32_t k)
+static uint32_t vel_of(uint32_t v)      /* a key's touch (1..127; 0 none read: 100) as it plays */
 {
-    int r, per = S.scale.n > 0 ? S.scale.n : 7;
-    if (n_order <= 0)
+    float x;
+    if (!v)
+        v = 100u;
+    if (set.vel == 3)
+        return 100u;                     /* Fixed */
+    if (set.vel == 1)
+        return v;                        /* Normal */
+    x = (float)v * (1.0f / 127.0f);
+    x = fm_exp2f((set.vel == 0 ? 0.55f : 1.8f) * fm_log2f(x));
+    v = (uint32_t)(x * 127.0f + 0.5f);
+    return v < 1u ? 1u : v > 127u ? 127u : v;
+}
+
+static int key_to_node(uint32_t k)       /* (1.0.12) key k is the k-th note up from the lowest */
+{
+    if (n_order <= 0 || (int)k >= n_order)
         return -1;
-    r = (int)k + set.oct * per + (n_order > NKEYS && pint(&S, P_OCTAVES) < 4 ? (n_order - NKEYS) / 2 : 0);   /* centre only the conventional scale layout */
-    while (r < 0)
-        r += per;
-    while (r >= n_order)
-        r -= per > 0 ? per : 1;
-    if (r < 0)
-        r = 0;
-    return order[r];
+    return order[k];
 }
 
 #include "midi_out.h"                   /* MIDI out (1.0.6) */
@@ -718,7 +724,7 @@ void app_init(void)
     uint32_t i;
     int sn = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
     if ((sn != (int)sizeof set && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
-        set.oct < -3 || set.oct > 3 || set.style >= NUM_STYLES || set.cap_pad < 4 || set.cap_pad > MAX_VOICES ||
+        set.style >= NUM_STYLES || set.cap_pad < 4 || set.cap_pad > MAX_VOICES ||
         set.keys_to > 3 ||
         set.midi_ch > 16 || set.last_patch >= N_PATCH || set.theme >= NTHEMES)
         settings_defaults();
@@ -733,6 +739,10 @@ void app_init(void)
         set.mo_floor < 12 || set.mo_floor > 36 || set.mo_rate > 5 || set.mo_ch[0] > 15 || set.mo_ch[1] > 15 ||
         set.mo_ch[2] > 15 || set.mo_ch[3] > 15)
         mo_defaults();                   /* (settings from before 1.0.6: MIDI out's defaults) */
+    if (set.ver < 7 || set.vel < 0 || set.vel > 3) {   /* (1.0.12: Key octave's byte is now Velocity) */
+        set.vel = 1;
+        set.ver = 7;
+    }
     if (set.cap_nodes < 4 || set.cap_nodes > GOV_MAX_ACTIVE)
         set.cap_nodes = GOV_MAX_ACTIVE;
     if (set.cap_harm < 4 || set.cap_harm > MAX_HARM)
@@ -1008,6 +1018,66 @@ static float real_of(int id, float n)
     return m->curve == CURVE_LOG ? m->lo * fm_exp2f(n * fm_log2f(m->hi / m->lo)) : m->lo + n * (m->hi - m->lo);
 }
 
+static const char *const VEL_N[] = {"Soft", "Normal", "Hard", "Fixed"};
+/* The user-facing order differs from the engine's internal P_OCTAVES indices. */
+static const uint8_t OCT_ORDER[10] = {0, 1, 2, 3, 8, 9, 4, 5, 6, 7};
+
+static void octs_text(int i, char *t, int max)
+{
+    char u[8];
+    uint8_t dg[MAX_NODES], og[MAX_NODES];
+    uint16_t pp[MAX_NODES];
+    int ng, n;
+    float root = 440.0f * fm_exp2f((fm_floorf(S.val[P_ROOT] + 0.5f) - 69.0f) / 12.0f);
+    if (i < 0) i = 0;
+    if (i > 9) i = 9;
+    n = node_plan(&S.scale, root, i, dg, og, pp, &ng);
+    if (S.scale.series) {
+        int_text(ng, u);
+        text_cpy(t, u, max);
+        text_cat(t, " partials");
+        return;
+    }
+    if (i < 4 || i >= 8) {
+        int deg = S.scale.n > 0 ? S.scale.n : 1;
+        int_text((ng - 1) / deg, u);
+        text_cpy(t, u, max);
+        text_cat(t, ng - 1 > deg ? " octaves" : " octave");
+        return;
+    }
+    {
+        int deg = S.scale.n > 0 ? S.scale.n : 1;
+        int sp = n > 18 ? (int)og[18] - 18 / deg : 0;
+        if (sp <= 0) {
+            text_cpy(t, "Keys in a row", max);
+            return;
+        }
+        int_text(sp, u);
+        text_cpy(t, "Spread ", max);
+        text_cat(t, u);
+    }
+}
+
+static int octs_step(int k, int32_t det)
+{
+    int pos = 0, dir = det > 0 ? 1 : -1, n = det > 0 ? (int)det : (int)-det;
+    uint32_t cur;
+    while (pos < 9 && OCT_ORDER[pos] != k)
+        pos++;
+    cur = node_plan_sig(&S, k);
+    while (n--) {
+        int q = pos;
+        do
+            q += dir;
+        while (q >= 0 && q < 10 && node_plan_sig(&S, OCT_ORDER[q]) == cur);
+        if (q < 0 || q >= 10)
+            break;
+        pos = q;
+        cur = node_plan_sig(&S, OCT_ORDER[pos]);
+    }
+    return OCT_ORDER[pos];
+}
+
 static void value_text(int id, float n, char *b, int max)
 {
     const ParamMeta *m = &g_param_meta[id];
@@ -1026,21 +1096,7 @@ static void value_text(int id, float n, char *b, int max)
             text_cpy(t, scale_tmp.name, sizeof t);
             break;
         case P_SURFACE: text_cpy(t, PICK(SURF_N, i), sizeof t); break;
-        case P_OCTAVES:
-            if (i < 4) {
-                int_text(i + 1, t);
-                text_cat(t, i ? " octaves" : " octave");
-            } else if (i == 4) {
-                text_cpy(t, "Keys in a row", sizeof t);
-            } else {
-                text_cpy(t, "Spread ", sizeof t);
-                {
-                    char u[4];
-                    int_text(i - 4, u);
-                    text_cat(t, u);
-                }
-            }
-            break;
+        case P_OCTAVES: octs_text(i, t, sizeof t); break;
         case P_G1_FUNC: case P_G2_FUNC: text_cpy(t, gen_name(i), sizeof t); break;
         case P_G1_ENV: case P_G2_ENV: text_cpy(t, env_name(i), sizeof t); break;
         case P_G1_ERATE: case P_G2_ERATE: {
@@ -1219,7 +1275,7 @@ static void value_text(int id, float n, char *b, int max)
 /* ------------------------------------------------------------------ pages --- */
 /* An item on a page is a parameter (an id), a setting (V_*) or nothing (-1). A page is a few sub-pages of four
  * items each, one item a knob: K1..K4, top to bottom. SELECT moves between the sub-pages. */
-enum { V_THEME = 1000, V_OCT, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO, V_CAP_PAD, V_CAP_UNI,
+enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO, V_CAP_PAD, V_CAP_UNI,
        V_CAP_NODES, V_WS_OS, V_FB_ST, V_CPU2, V_PEAK, V_STYLE, V_CAP_HARM, V_KEYS,
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
@@ -1310,7 +1366,7 @@ static const sub_t SUB_VOICE2[] = {
 };
 enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS };
 static const sub_t SUB_SETUP[] = {
-    {"General", {V_THEME, V_OCT, V_MIDI_CH, _}},
+    {"General", {V_THEME, V_VEL, V_MIDI_CH, _}},
     {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
     {"Load", {V_CAP_NODES, V_CAP_PAD, V_CAP_HARM, _}},
     {"Load cuts 2", {V_CPU2, V_PEAK, _, _}},
@@ -1725,7 +1781,7 @@ static float item_value(int it, char *b, int max)
     }
     switch (it) {
     case V_THEME: text_cpy(b, THEMES[set.theme % NTHEMES].name, max); return (float)set.theme / (float)(NTHEMES - 1);
-    case V_OCT: int_text(set.oct, t); text_cpy(b, set.oct > 0 ? "+" : "", max); text_cat(b, t); return (float)(set.oct + 3) / 6.0f;
+    case V_VEL: text_cpy(b, PICK(VEL_N, set.vel), max); return -1.0f;
     case V_MIDI_CH:
         if (!set.midi_ch)
             text_cpy(b, "Omni", max);
@@ -1908,7 +1964,7 @@ static void edit_param(int id, int32_t det)
         int c = (int)m->hi, k = (int)(cur * (float)c);
         if (k >= c)
             k = c - 1;
-        k = clamp(k + det, 0, c - 1);
+        k = id == P_OCTAVES ? octs_step(k, det) : clamp(k + det, 0, c - 1);
         nv = ((float)k + 0.5f) / (float)c;
     } else if (id == P_TEMPO) {          /* whole BPM: 1 a detent, 2 in a fast turn */
         float span = m->hi - m->lo, bpm = m->lo + cur * span;
@@ -1947,7 +2003,7 @@ static void edit_item(int it, int32_t det)
         theme_apply(set.theme);
         set_dirty = 1;
         break;
-    case V_OCT: set.oct = (int8_t)clamp(set.oct + d, -3, 3); set_dirty = 1; break;
+    case V_VEL: set.vel = (int8_t)clamp(set.vel + d, 0, 3); set_dirty = 1; break;
     case V_MIDI_CH: set.midi_ch = (uint8_t)clamp(set.midi_ch + d, 0, 16); set_dirty = 1; break;
     case V_MIDI_OUT: mo_settings_changed(); set.midi_out = (uint8_t)clamp(set.midi_out + d, 0, 2); set_dirty = 1; break;
     case V_MO_TUNE:
@@ -2349,7 +2405,7 @@ static void keys_in(uint32_t keys)
             }
             {
                 int nd = key_to_node(k);
-                uint32_t v = touch_vel(k);
+                uint32_t v = vel_of(touch_vel(k));
                 if (nd < 0 || S.build_req)
                     continue;
                 key_node[k] = (int8_t)nd;
@@ -3768,8 +3824,10 @@ int app_expect(const char *what, int *got)
         *got = S.cap_nodes;
     else if (!strcmp(what, "locked_fx"))
         *got = S.locked[SEC_FX];
-    else if (!strcmp(what, "oct"))
-        *got = set.oct;
+    else if (!strcmp(what, "octs"))
+        *got = pint(&S, P_OCTAVES) + 1;
+    else if (!strcmp(what, "vel"))
+        *got = set.vel;
     else if (!strcmp(what, "theme"))
         *got = set.theme;
     else if (!strcmp(what, "dirty"))

@@ -85,7 +85,7 @@ static void lattice_of(int num, int den, int8_t *e, float *lx, float *ly) {
 }
 
 static void layout(Synth *s) {
-    Engine *e = &s->eng; int N = e->n_nodes;
+    Engine *e = &s->eng; int N = e->n_gen;
     e->spacing = 0.f;
     /* the Tonnetz: fifths along x, major thirds at 60 degrees, sevenths at -60 degrees; each octave of the drum a
        small step out from its pitch class (golden angle), so the register spreads without breaking the lattice */
@@ -158,6 +158,77 @@ static void layout(Synth *s) {
         e->fcx = cx - floorf(cx); e->fcy = e->surface == SURF_TORUS ? cy - floorf(cy) : cy;
         e->fext = fclamp(mx + .5f * e->spacing, 2.f * e->spacing, .5f);
     }
+
+    /* Keyboard-only notes share the position of their nearest generator note, preferring the same pitch class. */
+    for (int i = N; i < e->n_nodes; i++) {
+        int t = -1; float bd = 1e9f;
+        for (int j = 0; j < N; j++) {
+            float d = e->node[i].lr - e->node[j].lr; if (d < 0.f) d = -d;
+            if (e->node[j].pc == e->node[i].pc) d -= 100.f;
+            if (d < bd) { bd = d; t = j; }
+        }
+        if (t < 0) continue;
+        Node *nd = &e->node[i]; const Node *tw = &e->node[t];
+        nd->x = tw->x; nd->y = tw->y; nd->sx = tw->sx; nd->sy = tw->sy; nd->sz = tw->sz;
+        for (int k = 0; k < 4; k++) nd->nbr[k] = tw->nbr[k];
+    }
+
+}
+
+
+#define KEY_NOTES 27
+DSP_INL int plan_octs(int idx) { return idx < 4 ? idx + 1 : idx >= 8 ? idx - 3 : idx + 1; }
+static int series_p(const Scale *sc, int i) {
+    if (i < 16) return sc->series == 2 ? 2 * i + 1 : i + 1;
+    return 2 * series_p(sc, i - 8);
+}
+int node_plan(const Scale *sc, float root, int idx, uint8_t *dg, uint8_t *og, uint16_t *pp, int *ng) {
+    int N = 0;
+    if (sc->series) {
+        N = 4 * plan_octs(idx); if (N > 16) N = 16;
+        while (N > 2 && root * (float)series_p(sc, N - 1) > .2f * SR) N--;
+        *ng = N;
+        for (int i = 0; i < N; i++) pp[i] = (uint16_t)series_p(sc, i);
+        while (N < KEY_NOTES && root * (float)series_p(sc, N) <= .2f * SR) {
+            pp[N] = (uint16_t)series_p(sc, N); N++;
+        }
+        return N;
+    }
+    int deg = sc->n > 0 ? sc->n : 1;
+    if (idx < 4 || idx >= 8) {
+        int octs = plan_octs(idx);
+        while (octs > 1 && deg * octs + 1 > MAX_NODES) octs--;
+        for (int i = 0; i < deg * octs + 1 && N < MAX_NODES; i++) {
+            dg[N] = (uint8_t)(i % deg); og[N] = (uint8_t)(i / deg); N++;
+        }
+        *ng = N;
+        for (int q = N; q < KEY_NOTES && N < MAX_NODES; q++) {
+            if (root * sc->ratio[q % deg] * (float)(1 << (q / deg)) > 5300.f) break;
+            dg[N] = (uint8_t)(q % deg); og[N] = (uint8_t)(q / deg); N++;
+        }
+        return N;
+    }
+    int sp = idx - 4;
+    float top;
+    do {
+        int q = 26; top = root * sc->ratio[q % deg] * (float)(1 << (q / deg + sp));
+    } while (top > 5300.f && sp > 0 && sp--);
+    for (int q = 0; q < MAX_NODES; q++) {
+        dg[N] = (uint8_t)(q % deg);
+        og[N] = (uint8_t)(q / deg + (q < 9 ? 0 : q < 18 ? sp / 2 : sp)); N++;
+    }
+    while (N > deg + 1 && root * sc->ratio[dg[N - 1]] * (float)(1 << og[N - 1]) > 5300.f) N--;
+    *ng = N;
+    return N;
+}
+uint32_t node_plan_sig(const Synth *s, int idx) {
+    uint8_t dg[MAX_NODES], og[MAX_NODES]; uint16_t pp[MAX_NODES]; int ng;
+    float root = 440.f * fm_exp2f((floorf(pval(s, P_ROOT) + .5f) - 69.f) / 12.f);
+    int N = node_plan(&s->scale, root, idx, dg, og, pp, &ng);
+    uint32_t h = 2166136261u ^ (uint32_t)(N * 64 + ng);
+    for (int i = 0; i < N; i++)
+        h = (h ^ (s->scale.series ? pp[i] : (uint32_t)dg[i] << 8 | og[i])) * 16777619u;
+    return h;
 }
 
 /* the nodes' pitches: Temper moves each from its just ratio (0) to its equal-tempered step (1) */
@@ -180,55 +251,24 @@ void engine_build(Synth *s) {
     scale_get(pint(s, P_SCALE), &s->scale);
     scale_get_rot(pint(s, P_SCALE), pint(s, P_ROTATE) % (s->scale.n > 0 ? s->scale.n : 1), &s->scale);
     e->surface = pint(s, P_SURFACE);
-    int octs = pint(s, P_OCTAVES) + 1, deg, N;
+    int N, ng;
     uint8_t dg[MAX_NODES], og[MAX_NODES];
+    uint16_t pp[MAX_NODES];
     float root = 440.f * fm_exp2f((floorf(pval(s, P_ROOT) + .5f) - 69.f) / 12.f);
-    if (s->scale.series) {                                  /* the series: 4 partials an "octave" of the control, 16 at most
-                                                               (past the 16th they are a cluster, not notes) */
-        N = 4 * octs; if (N > 16) N = 16;
-        while (N > 2 && root * (s->scale.series == 2 ? 2.f * (float)N - 1.f : (float)N) > .2f * SR) N--;
-        scale_series_n(&s->scale, N); N = s->scale.n; deg = N;
-    } else {
-        deg = s->scale.n;
-        int idx = pint(s, P_OCTAVES);
-        N = 0;
-
-        if (idx < 4) {
-            /* Conventional scale layout: one to four octaves. */
-            while (octs > 1 && deg * octs + 1 > MAX_NODES) octs--;
-            for (int i = 0; i < deg * octs + 1 && N < MAX_NODES; i++) {
-                dg[N] = (uint8_t)(i % deg);
-                og[N] = (uint8_t)(i / deg);
-                N++;
-            }
-        } else {
-            /* Three keyboard registers: nine notes each, plus five motion nodes. */
-            int sp = idx - 4;
-            float top;
-
-            /* Reduce spread if the highest keyboard note would exceed 5300 Hz. */
-            do {
-                int q = 26;
-                top = root * s->scale.ratio[q % deg] *
-                      (float)(1 << (q / deg + sp));
-            } while (top > 5300.f && sp > 0 && sp--);
-
-            for (int q = 0; q < MAX_NODES; q++) {
-                dg[N] = (uint8_t)(q % deg);
-                og[N] = (uint8_t)(
-                    q / deg + (q < 9 ? 0 : q < 18 ? sp / 2 : sp)
-                );
-                N++;
-            }
-
-            /* Drop nodes above the frequency limit, but retain the bass. */
-            while (N > deg + 1 &&
-                   root * s->scale.ratio[dg[N - 1]] *
-                   (float)(1 << og[N - 1]) > 5300.f)
-                N--;
+    N = node_plan(&s->scale, root, pint(s, P_OCTAVES), dg, og, pp, &ng);
+    if (s->scale.series) {
+        scale_series_n(&s->scale, ng);
+        for (int i = ng; i < N; i++) {
+            int p = pp[i], o = p;
+            while (!(o & 1)) o >>= 1;
+            float st = floorf(12.f * flog2((float)p) + .5f), w = 1.05f - .12f * flog2((float)o);
+            s->scale.num[i] = p; s->scale.den[i] = 1; s->scale.ratio[i] = (float)p;
+            s->scale.et[i] = fexp2(st / 12.f);
+            s->scale.wt[i] = w < .45f ? .45f : w > 1.f ? 1.f : w;
         }
     }
     e->n_nodes = N;
+    e->n_gen = ng;
     memset(e->node, 0, sizeof e->node);
     int npc = 0; int pcs[MAX_NODES];
     for (int i = 0; i < N; i++) {
@@ -259,6 +299,18 @@ void engine_build(Synth *s) {
             nd->wt = .7f + .3f * w;
         }
         lattice_of(s->scale.num[d], s->scale.den[d], nd->lat, &nd->lx, &nd->ly);
+    }
+    for (int l = 0; l < NUM_LAYERS; l++)
+        for (int i = ng; i < N; i++) if (!s->held[i]) {
+            GenSt *g = &s->layer[l].g;
+            g->a[i] = g->u[i] = g->upv[i] = 0.f;
+            s->layer[l].vs[i].a = 0.f;
+            s->layer[l].vs[i].gv = 0.f;
+        }
+    for (int d = 0; d < NUM_DRUMS; d++) {
+        DrumV *v = &s->dr.v[d];
+        if (v->cur.node >= ng) v->cur.layer = -1;
+        if (v->old.node >= ng) v->old.layer = -1;
     }
     e->root = 0;
     tune(s);

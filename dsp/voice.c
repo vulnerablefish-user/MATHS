@@ -405,14 +405,17 @@ DSP_CTL static void clarity_mask(Synth *s, int l, const float *key) {
     for (int i = 0; i < 4; i++) L->mkey[i] = key[i];
     float m = 1.f + 15.f * (1.f - cl) * (1.f - cl);
     int cnt[11] = {0};
-    for (int i = 0; i < N; i++) {
+    int NG = e->n_gen < N ? e->n_gen : N;
+    for (int ps = 0; ps < 2; ps++) {
+        int i0 = ps ? NG : 0, i1 = ps ? N : NG;
+    for (int i = i0; i < i1; i++) {
         float f = e->node[i].freq * oct; L->pmask[i] = 0;
         if (f >= 20.f && f < .45f * SR) {
             int o = 0; for (float b = 40.f; f >= b && o < 10; b *= 2.f) o++;
             L->pmask[i] = 1; cnt[o]++;
         }
     }
-    for (int i = 0; i < N; i++) {
+    for (int i = i0; i < i1; i++) {
         float f = e->node[i].freq * oct;
         for (int q = 0; q < MAX_HARM - 1; q++) {
             int j = ORD[q]; float fj = f * PR[j];
@@ -421,6 +424,7 @@ DSP_CTL static void clarity_mask(Synth *s, int l, const float *key) {
             if (cl > .001f && (float)cnt[o] >= BASE[o] * m) continue;
             L->pmask[i] |= (uint16_t)(1u << j); cnt[o]++;
         }
+    }
     }
     for (int i = N; i < MAX_NODES; i++) L->pmask[i] = 0;
 }
@@ -473,7 +477,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     float L0_[SUB], R0_[SUB]; for (int t = 0; t < n; t++) { L0_[t] = Lo[t]; R0_[t] = Ro[t]; }
 #endif
     Layer *L = &s->layer[l]; GenSt *g = &L->g; Engine *e = &s->eng;
-    int N = e->n_nodes < g->n ? e->n_nodes : g->n;
+    int N = e->n_nodes < MAX_NODES ? e->n_nodes : MAX_NODES;
     float oct = fexp2((float)(pint(s, LP(l, P_V1_REG)) - 1));
     float width = pval(s, LP(l, P_V1_WIDTH)), bloom = pval(s, LP(l, P_V1_BLOOM));
     float wave = pval(s, LP(l, P_V1_WAVE)), tone = pval(s, LP(l, P_V1_TONE)), det = pval(s, LP(l, P_V1_SPIN));

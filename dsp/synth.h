@@ -270,6 +270,7 @@ typedef struct {
 
 typedef struct {
     int   n_nodes;
+    int   n_gen;               /* first n_gen notes belong to generators; the rest are keyboard-only */
     Node  node[MAX_NODES];
     int   surface;
     float env_follow;
@@ -668,6 +669,8 @@ DSP_INL float fabs_(float x) { return x < 0.f ? -x : x; }
 DSP_INL float floor_(float x) { float f = (float)(int)x; return f > x ? f - 1.f : f; }   /* (|x| < 2^31) */
 DSP_INL float fclamp(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 
+int node_plan(const Scale *sc, float root, int idx, uint8_t *dg, uint8_t *og, uint16_t *pp, int *ng);
+uint32_t node_plan_sig(const Synth *s, int idx);
 void engine_build(Synth *s);
 void engine_update(Synth *s);               /* per control tick: pan, the path point on the surface */
 float surf_dist(int surf, float x1, float y1, float x2, float y2);

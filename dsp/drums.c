@@ -76,7 +76,7 @@ DSP_CTL static void hit_spec(Synth *s, int d, int l, int node, float x) {
    near 0 the whole layout; at 0 the drum follows as it always did (pick_node). The drum layer's notes (Split: both
    layers'). -1: no note. In the flash: a hit's, rare */
 DSP_CTL int drum_fixed(const Synth *s, int d, float x, int *layer) {
-    int N = s->eng.n_nodes, dl = pint(s, P_DR_LAYER), best = -1, sb = -1, sl = 0;
+    int N = s->eng.n_gen, dl = pint(s, P_DR_LAYER), best = -1, sb = -1, sl = 0;
     float v = pval(s, DP(d, P_D1_VOICE)), bd = 1e9f, sd = 1e9f, tgt, lo, hi, fmax = 0.f;
     for (int l = 0; l < NUM_LAYERS; l++) {
         if (dl != DLAYER_SPLIT && l != (dl == DLAYER_L2)) continue;
@@ -151,7 +151,7 @@ DSP_CTL static int pick_node(const Synth *s, int l, float voice) {
     for (int j = 0; j < g->npts; j++) if (g->em[j] > eb) { eb = g->em[j]; jb = j; }
     int bn = 0; float bd = 1e30f;
     SurfPt sp; DSP_FAR(surf_pt)(s->eng.surface, g->qx[jb], g->qy[jb], &sp);
-    for (int i = 0; i < N; i++) { float dd = surf_d2(s->eng.surface, &sp, &s->eng.node[i]); if (dd < bd) { bd = dd; bn = i; } }
+    for (int i = 0; i < s->eng.n_gen; i++) { float dd = surf_d2(s->eng.surface, &sp, &s->eng.node[i]); if (dd < bd) { bd = dd; bn = i; } }
     return bn;
 }
 

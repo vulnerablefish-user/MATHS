@@ -13,7 +13,7 @@ float g_sin_tab[1025];
 ParamMeta g_param_meta[NUM_PARAMS] = {
  M(P_SCALE,"scale",SEC_SCALE,CURVE_DISC,0,1, 0,1, 0,0,1,0),
  M(P_ROOT,"root",SEC_SCALE,CURVE_LIN,0,1, 21,57, .4f,.2f,.6f,1),
- M(P_OCTAVES,"octaves",SEC_SCALE,CURVE_DISC,0,1, 0,8, (5.f + .5f) / 8.f,.5f,1,0),
+ M(P_OCTAVES,"octaves",SEC_SCALE,CURVE_DISC,0,1, 0,10, (5.f + .5f) / 10.f,.45f,.8f,0),
  M(P_SURFACE,"surface",SEC_SCALE,CURVE_DISC,0,1, 0,NUM_SURFACES, 0,0,1,0),
  M(P_ROTATE,"rotation",SEC_SCALE,CURVE_DISC,0,1, 0,12, 0,0,0,0),
  M(P_TEMPER,"temper",SEC_SCALE,CURVE_LIN,0,0, 0,1, 0,0,0,0),
@@ -794,7 +794,7 @@ static void apply_style(Synth *s) {
         s->target[P_SCALE] = ((float)pick + .5f) / g_param_meta[P_SCALE].hi;
         TD(s, P_ROTATE, 0);
         /* four to six octaves (1.0.5: six often), or as many as 32 notes allow (a scale of 7 notes: four) */
-        { const float w[6] = {0, 0, 0, 3, 3, 4}; TP(s, P_OCTAVES, w); }
+        { const float w[10] = {0, 0, 0, 0, 1, 2, 1, 0, 0, 0}; TP(s, P_OCTAVES, w); }
         { const float w[3] = {5, 2, 3}; TP(s, P_SURFACE, w); }
         TR(s, P_ROOT, 28, T ? 38 : 36);                       /* E1 to D2: the ding is a bass note */
     }
