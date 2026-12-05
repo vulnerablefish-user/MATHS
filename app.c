@@ -80,12 +80,18 @@ typedef struct {
     uint8_t drum_midi;                   /* Drums: 0 sound, 1 MIDI only */
     uint8_t gen_still;                   /* Stopped: 0 moving, 1 still */
     uint8_t key_lock;                    /* Key lock: 0 off, 1 on */
+    uint8_t eq_cut;                      /* Master EQ low cut: 0 off, 1..4 = 25/30/40/60 Hz */
+    int8_t eq_bass;                      /* Master EQ bass: -9..+6 dB */
+    uint8_t eq_mud;                      /* Master EQ mud reduction: 0..9 dB */
+    int8_t eq_air;                       /* Master EQ air: -6..+9 dB */
 } settings_t;
 #define SET_SIZE_5 ((offsetof(settings_t, ver) + 1u + 3u) & ~3u)   /* (1.0.5's size: up to ver, padded: 28) */
 
 #define SET_SIZE_6 offsetof(settings_t, clk_in)
+#define SET_SIZE_7 offsetof(settings_t, eq_cut)
 _Static_assert(offsetof(settings_t, clk_in) == 40u, "1.0.6 to 1.0.11 settings are 40 bytes");
-_Static_assert(sizeof(settings_t) == 44u, "1.0.12 settings are 44 bytes");
+_Static_assert(offsetof(settings_t, eq_cut) == 44u, "1.0.12 settings are 44 bytes");
+_Static_assert(sizeof(settings_t) == 48u, "1.0.13 settings are 48 bytes");
 static settings_t set;
 static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
@@ -756,7 +762,7 @@ void app_init(void)
     int k;
     uint32_t i;
     int sn = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
-    if ((sn != (int)sizeof set && sn != (int)SET_SIZE_6 && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
+    if ((sn != (int)sizeof set && sn != (int)SET_SIZE_7 && sn != (int)SET_SIZE_6 && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
         set.style >= NUM_STYLES || set.cap_pad < 4 || set.cap_pad > MAX_VOICES ||
         set.keys_to > 3 ||
         set.midi_ch > 16 || set.last_patch >= N_PATCH || set.theme >= NTHEMES)
@@ -772,13 +778,18 @@ void app_init(void)
         set.mo_floor < 12 || set.mo_floor > 36 || set.mo_rate > 5 || set.mo_ch[0] > 15 || set.mo_ch[1] > 15 ||
         set.mo_ch[2] > 15 || set.mo_ch[3] > 15)
         mo_defaults();                   /* (settings from before 1.0.6: MIDI out's defaults) */
-    if (sn < (int)sizeof set || set.clk_in > 1)
+    if (sn < (int)SET_SIZE_7 || set.clk_in > 1)
         set.clk_in = 1;                  /* (1.0.12: older settings default to Clock in Follow) */
-    if (sn < (int)sizeof set || set.drum_midi > 1 || set.gen_still > 1 || set.key_lock > 1)
+    if (sn < (int)SET_SIZE_7 || set.drum_midi > 1 || set.gen_still > 1 || set.key_lock > 1)
         set.drum_midi = set.gen_still = set.key_lock = 0;   /* sound, moving, key lock off */
     if (set.ver < 7 || set.vel < 0 || set.vel > 3) {   /* (1.0.12: Key octave's byte is now Velocity) */
         set.vel = 1;
         set.ver = 7;
+    }
+    if (set.ver < 8 || sn < (int)sizeof set || set.eq_cut > 4 || set.eq_bass < -9 || set.eq_bass > 6 ||
+        set.eq_mud > 9 || set.eq_air < -6 || set.eq_air > 9) {
+        set.eq_cut = 0; set.eq_bass = 0; set.eq_mud = 0; set.eq_air = 0;
+        set.ver = 8;
     }
     if (set.cap_nodes < 4 || set.cap_nodes > GOV_MAX_ACTIVE)
         set.cap_nodes = GOV_MAX_ACTIVE;
@@ -795,6 +806,9 @@ void app_init(void)
     S.par_run = plat_cpu2_run;
     S.par_wait = plat_cpu2_wait;
     S.par_sync = plat_cpu2_sync;
+    S.eq_cut = set.eq_cut; S.eq_bass = set.eq_bass;
+    S.eq_mud = set.eq_mud; S.eq_air = set.eq_air;
+    voices_eq(&S);
     S.build_defer = 1;
     S.cap_pad_voices = set.cap_pad;
     S.cap_nodes = set.cap_nodes;
@@ -1328,7 +1342,8 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_CAP_NODES, V_WS_OS, V_FB_ST, V_CPU2, V_PEAK, V_STYLE, V_CAP_HARM, V_KEYS,
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
-       V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK };
+       V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
+       V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR };
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
 static int sub_item(const sub_t *sb, int k)
@@ -1413,7 +1428,7 @@ static const sub_t SUB_VOICE2[] = {
     {"Voice", {P_V2_BLOOM, P_V2_WIDTH, P_V2_REG, P_V2_LEVEL}},
     {"Colour", {P_V2_ODDEVEN, P_V2_PLUCK, P_V2_DEPTH, P_V2_CLARITY}},       /* (1.0.5) */
 };
-enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS };
+enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS, SS_EQ = 9 };
 static const sub_t SUB_SETUP[] = {
     {"General", {V_THEME, V_VEL, V_MIDI_CH, V_CLK_IN}},
     {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
@@ -1424,6 +1439,7 @@ static const sub_t SUB_SETUP[] = {
     {"MIDI out notes", {V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, _}},
     {"MIDI out channels", {V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD}},
     {"MIDI out drum notes", {V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4}},
+    {"EQ", {V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR}},
 };
 #undef _
 
@@ -1811,7 +1827,7 @@ static void item_name(int it, char *b, int max)
                                     "Depth", "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
-                                    "Drums", "Stopped", "Key lock"};
+                                    "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
     else if (it >= 0)
@@ -1901,6 +1917,18 @@ static float item_value(int it, char *b, int max)
     case V_DRUM_MIDI: text_cpy(b, set.drum_midi ? "MIDI only" : "Sound", max); return -1.0f;
     case V_GEN_STILL: text_cpy(b, set.gen_still ? "Still" : "Moving", max); return -1.0f;
     case V_KEY_LOCK: text_cpy(b, set.key_lock ? "On" : "Off", max); return -1.0f;
+    case V_EQ_CUT: {
+        static const char *const CUT_N[5] = {"Off", "25 Hz", "30 Hz", "40 Hz", "60 Hz"};
+        text_cpy(b, CUT_N[set.eq_cut <= 4 ? set.eq_cut : 0], max);
+        return (float)set.eq_cut / 4.0f;
+    }
+    case V_EQ_BASS: case V_EQ_MUD: case V_EQ_AIR: {
+        int v = it == V_EQ_BASS ? set.eq_bass : it == V_EQ_MUD ? -(int)set.eq_mud : set.eq_air;
+        text_cpy(b, v > 0 ? "+" : "", max);
+        int_text(v, t); text_cat(b, t); text_cat(b, " dB");
+        return it == V_EQ_BASS ? (float)(set.eq_bass + 9) / 15.0f :
+               it == V_EQ_MUD ? (float)set.eq_mud / 9.0f : (float)(set.eq_air + 6) / 15.0f;
+    }
     case V_CAP_HARM: int_text(set.cap_harm, b); text_cat(b, " of 16"); return (float)set.cap_harm / (float)MAX_HARM;
     case V_WS_OS: text_cpy(b, set.ws_os ? "On" : "Off (cheaper)", max); return -1.0f;
     case V_FB_ST: text_cpy(b, set.rv_full ? "Full" : "Half (cheaper)", max); return -1.0f;
@@ -2116,6 +2144,14 @@ static void edit_item(int it, int32_t det)
     case V_DRUM_MIDI: set.drum_midi = d > 0; perf_send(); break;
     case V_GEN_STILL: set.gen_still = d > 0; perf_send(); break;
     case V_KEY_LOCK: set.key_lock = d > 0; perf_send(); break;
+    case V_EQ_CUT: set.eq_cut = (uint8_t)clamp(set.eq_cut + d, 0, 4);
+        S.eq_cut = set.eq_cut; voices_eq(&S); set_dirty = 1; break;
+    case V_EQ_BASS: set.eq_bass = (int8_t)clamp(set.eq_bass + d, -9, 6);
+        S.eq_bass = set.eq_bass; voices_eq(&S); set_dirty = 1; break;
+    case V_EQ_MUD: set.eq_mud = (uint8_t)clamp(set.eq_mud + d, 0, 9);
+        S.eq_mud = set.eq_mud; voices_eq(&S); set_dirty = 1; break;
+    case V_EQ_AIR: set.eq_air = (int8_t)clamp(set.eq_air + d, -6, 9);
+        S.eq_air = set.eq_air; voices_eq(&S); set_dirty = 1; break;
     case V_CAP_HARM: set_cap(CAP_HARM, clamp(set.cap_harm + 2 * d, 4, MAX_HARM)); break;
     case V_WS_OS: set_cap(CAP_WSOS, d > 0); break;
     case V_FB_ST: set_cap(CAP_FBST, d > 0); break;
