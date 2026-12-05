@@ -3346,7 +3346,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 "Gb", "G", "Ab", "A", "Bb", "B"
             };
             uint16_t scale_mask = 0, vocab_mask = 0, active_mask = 0;
-            int32_t x = 106;
+            int32_t x, total_w = 0;
             int root = (int)(real_of(P_ROOT, norm_of(P_ROOT)) + 0.5f);
             int root_pc = ((root % 12) + 12) % 12;
             int l;
@@ -3372,6 +3372,14 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 }
             }
 
+            /* Centre the twelve bold note labels with a consistent 2-pixel gap. */
+            for (i = 0; i < 12; i++) {
+                int pc = (root_pc + i) % 12;
+                total_w += text_w(&FONT_B, note_name[pc]);
+            }
+            total_w += 22; /* eleven gaps of two pixels */
+            x = (240 - total_w) / 2;
+
             /* Draw all twelve notes from the active root; sounding notes have highest priority. */
             for (i = 0; i < 12; i++) {
                 int pc = (root_pc + i) % 12;
@@ -3379,22 +3387,8 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 uint16_t c = (active_mask & bit) ? C_WHITE :
                              (vocab_mask & bit) ? C_HI :
                              (scale_mask & bit) ? C_AMB : C_GRAY;
-                cv_text(x, Y0 + H + 4 - y0, &FONT_S, note_name[pc], c);
-                x += text_w(&FONT_S, note_name[pc]);
-            }
-        }
-
-        /* Live performance-knob values, packed on the left of the notes. */
-        if (band == 2) {
-            int k;
-            int32_t x = 2;
-            int32_t y = Y0 + H + 4 - y0;
-
-            for (k = 0; k < 4; k++) {
-                char value[8];
-                int_text((int32_t)(S.macro[k] * 100.0f), value);
-                cv_text(x, y, &FONT_S, value, (k == 1 || k == 3) ? C_HI : C_WHITE);
-                x += text_w(&FONT_S, value) + 2;
+                cv_text(x, Y0 + H + 4 - y0, &FONT_B, note_name[pc], c);
+                x += text_w(&FONT_B, note_name[pc]) + 2;
             }
         }
 
