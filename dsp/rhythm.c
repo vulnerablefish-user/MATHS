@@ -303,6 +303,7 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
             float v = (gh ? .42f : 1.f) * ((1.f - .55f * acc) + .55f * acc * st);
             int32_t t = (int32_t)((pos - t0) / dx * (float)SUB);
             rh_event_add(m, t, st);
+            m->pattern_flash[d] = 1.f; /* the pattern step happened, regardless of later output/mutes */
             if (on && pval(s, DP(d, P_D1_DENS)) >= .01f) {
                 emit(d, v, t < 0 ? 0 : t, 0);
                 m->nev++; m->ev_s = st; m->ev_flash = 1.f;
@@ -363,6 +364,7 @@ DSP_CTL void rhythm_tick(Synth *s, float dt) {
     m->R = rhythm_R(s, m->tau) * m->top;
     m->Rn = m->top > 1e-6f ? m->R / m->top : 0.f;
     m->ev_flash *= .95f;
+    for (int d = 0; d < NUM_DRUMS; d++) m->pattern_flash[d] *= .96f;
     int on = pint(s, P_DR_ON) && s->transport;
     ncand = 0;
     if (dx > 0.f) pat_tick(s, dx, on);

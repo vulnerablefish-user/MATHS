@@ -3398,12 +3398,14 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             const int32_t row_y = 38;
             const int32_t slot_centre[4] = {60, 100, 140, 180};
 
-            /* Four live performance-knob values, in their established order. */
+            /* Brief knob readouts, triggered by their corresponding drum pattern steps. */
             for (k = 0; k < 4; k++) {
-                char value[8];
-                int_text((int32_t)(S.macro[k] * 100.0f), value);
-                cv_text(slot_centre[k] - text_w(&FONT_B, value) / 2,
-                        row_y, &FONT_B, value, C_WHITE);
+                if (S.meter.pattern_flash[k] > .15f) {
+                    char value[8];
+                    int_text((int32_t)(S.macro[k] * 100.0f), value);
+                    cv_text(slot_centre[k] - text_w(&FONT_B, value) / 2,
+                            row_y, &FONT_B, value, C_WHITE);
+                }
             }
 
             /* Permanent side readouts, aligned with the chromatic note row. */
