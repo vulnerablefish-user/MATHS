@@ -2674,7 +2674,7 @@ static void buttons_in(uint32_t btn)
                     ui.map_view = 0;
                     ui.redraw = 1;
                     app_say("Perform", "");
-
+                }
             } else if (ui.page == PG_SETUP) {
                 go_page(PG_HOME);
                 ui.map_view = 1;
