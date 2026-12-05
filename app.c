@@ -2614,6 +2614,11 @@ static void buttons_in(uint32_t btn)
             ui.oct_pending = b == B_OCTUP ? 2 : 1;
             break;
         default:
+            if (b == B_GLO && ui.home_t) {
+                ui.home_used = 1;
+                go_page(PG_SETUP);
+                break;
+            }
             pg = page_of_button(b);
             if (pg < 0)
                 break;
@@ -2669,8 +2674,7 @@ static void buttons_in(uint32_t btn)
                     ui.map_view = 0;
                     ui.redraw = 1;
                     app_say("Perform", "");
-                } else
-                    go_page(PG_SETUP);
+
             } else if (ui.page == PG_SETUP) {
                 go_page(PG_HOME);
                 ui.map_view = 1;
