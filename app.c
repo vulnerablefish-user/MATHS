@@ -3575,7 +3575,7 @@ static void draw_main(void)
 
 static void draw(void)
 {
-    if (ui.page == PG_HOME && ui.map_view)
+    if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
         draw_full_map();
     else {
         draw_header();
