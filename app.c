@@ -1503,6 +1503,8 @@ static struct {
     uint8_t vocab_recording, vocab_targets, vocab_full;
     uint8_t roll_pend;                  /* 1: a style roll waits for PRESET to rest; 2: a seed for ALGO */
     uint32_t roll_t, seed_pend;
+    uint8_t glo_pending, seed_entry, seed_count;
+    uint32_t seed_value;
     float fill_dens, fill_rat;
     uint32_t tap_t[4];
     int ntap;
@@ -2475,6 +2477,23 @@ static void keys_in(uint32_t keys)
     for (k = 0; k < NKEYS; k++) {
         uint32_t bit = 1u << k;
         if ((keys & bit) && !(ui.keys & bit)) {
+            if (ui.glo_pending && (btn >> B_GLO & 1u)) {
+                int i;
+                for (i = 0; i < 10; i++)
+                    if (WK[i] == k)
+                        break;
+                if (i < 10) {
+                    ui.seed_entry = 1;
+                    ui.redraw = 1;
+                    if (ui.seed_count < 5u) {
+                        ui.seed_value = ui.seed_value * 10u + (uint32_t)i;
+                        ui.seed_count++;
+                    }
+                }
+                continue;                           /* GLO pending consumes keys; only digit keys enter seed mode */
+            }
+            if (ui.seed_entry)
+                continue;                           /* ignore every further key until GLO is released */
             if (mod_play) {                         /* PLAY held: the performance keys */
                 ui.play_used = 1;
                 perf_key(perf_key_of(k), 1);
@@ -2616,7 +2635,17 @@ static void buttons_in(uint32_t btn)
         default:
             if (b == B_GLO && ui.home_t) {
                 ui.home_used = 1;
+                ui.glo_pending = 0;
+                ui.seed_entry = 0;
                 go_page(PG_SETUP);
+                break;
+            }
+            if (b == B_GLO && !ui.rec_t && !ui.save_t) {
+                ui.glo_pending = 1;
+                ui.seed_entry = 0;
+                ui.seed_count = 0;
+                ui.seed_value = 0;
+                ui.redraw = 1;
                 break;
             }
             pg = page_of_button(b);
@@ -2688,6 +2717,31 @@ static void buttons_in(uint32_t btn)
                 go_page(PG_HOME);
         }
         ui.home_t = 0;
+    }
+    if (up >> B_GLO & 1u) {
+        if (ui.glo_pending) {
+            if (ui.seed_count) {
+                char t[12] = "#";
+                undo_snapshot();
+                ui.fill = 0;
+                ui.roll_pend = 0;
+                cmd(C_ROLL, 0, SEC_ALL, 1.0f, ui.seed_value);
+                rolls++;
+                set.seed = ui.seed_value;
+                set.last_patch = -1;
+                set_dirty = 1;
+                scene_cur = 0xFF;
+                int_text((int32_t)ui.seed_value, t + 1);
+                app_say("Seed", t);
+            } else {
+                go_page(PG_PAD);
+            }
+        }
+        ui.glo_pending = 0;
+        ui.seed_entry = 0;
+        ui.seed_count = 0;
+        ui.seed_value = 0;
+        ui.redraw = 1;
     }
     if (up >> B_SAVE & 1u) {                         /* a SAVE tap: the Patches page, and back */
         if (!ui.save_used) {
@@ -2931,7 +2985,12 @@ static void draw_header(void)
     char t[24];
     int32_t x;
     cv_begin(240, 32, C_BLACK);
-    if (now < ui.msg_until) {            /* what just changed, for a moment */
+    if (ui.seed_entry) {
+        int32_t x;
+        int_text((int32_t)ui.seed_value, t);
+        x = cv_text(8, 7, &FONT_B, "Enter Seed:", C_WHITE);
+        cv_text(x + 10, 7, &FONT_B, t, C_HI);
+    } else if (now < ui.msg_until) {     /* what just changed, for a moment */
         x = cv_text(8, 7, &FONT_B, ui.msg[0], C_WHITE);
         clip_text(x + 8, 7, 232 - x - 8, &FONT_S, ui.msg[1], C_HI);
     } else {
@@ -3654,7 +3713,11 @@ static void lights(void)
         b |= 1u << B_REC;
     if (set_dirty)
         b |= 1u << B_SAVE;
-    if (ui.btn >> B_PLAY & 1u) {         /* the performance keys: the ones that do something, the ones on */
+    if (ui.seed_entry) {
+        keys = 0;                         /* do not let currently held non-digit keys override the dim mask */
+        for (k = 0; k < 10u; k++)
+            keys |= 1u << WK[k];
+    } else if (ui.btn >> B_PLAY & 1u) {  /* the performance keys: the ones that do something, the ones on */
         for (k = 0; k < PK_NONE; k++) {
             int on = k <= PK_S4 ? scene_cur == k : k == PK_FILL ? ui.fill : k == PK_FREEZE ? (S.target[P_RV_FREEZE] >= 0.5f) :
                      k == PK_LATCH ? ui.latch : (k >= PK_MBANK && k <= PK_MSEQ) ? ui.mute[k - PK_MBANK] :
