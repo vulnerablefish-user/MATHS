@@ -574,6 +574,9 @@ typedef struct Synth {
     uint8_t drum_midi;         /* performance: drums silent locally, MIDI and kick duck remain */
     uint8_t gen_still;         /* performance: freeze generators and bar clock while stopped */
     uint8_t key_lock;          /* performance: patches, scenes and rolls preserve scale, rotation and root */
+    /* 1.0.13 master EQ: device-level settings, independent of patches. */
+    uint8_t eq_cut, eq_mud;
+    int8_t eq_bass, eq_air;
     float lay_t[2], lay_g[2];  /* performance: layer gains, target and glide (0 muted, 1 open) */
     float trig_env, last_vel, rand_hold, rand_a, rand_b;   /* rand_hold: smooth between a per-bar a and b */
     /* profiler: ticks (plat_ticks24 on the device) spent per section, summed since the last read */
@@ -615,6 +618,7 @@ void synth_silence(Synth *s);               /* everything silent at once (panic)
 
 /* voices (voice.c) */
 void voices_init(void);
+void voices_eq(const Synth *s);             /* refresh per-partial master EQ gains */
 void voices_build(Synth *s);                /* the bank's function, at once (a rebuild) */
 void bank_fn(float c, float w, float te, float st, int kmax, float *a);   /* the bank's function (unit energy) */
 void hit_colour(const Synth *s, int l, float o, float *out);           /* layer l's bank under Odd/even o */

@@ -76,36 +76,58 @@ static uint32_t PK[NUM_LAYERS][MAX_NODES][19] DSP_POOL;  /* (1.0.7) the step eac
 /* (1.0.7) a note's Tone weights, kept until its pitch or Tone moves: 1 / (1 + r^4) each partial (and the two tails'),
    Wave's share at its 2nd and 3rd, and the register's level. Worked out again only when they change */
 typedef struct { float f, ifc2, reg, ra, rb, tn[MAX_HARM], wr[MAX_HARM], tt[2]; uint8_t pk[MAX_HARM], fz[MAX_HARM]; } ToneC;
-/* (1.0.8) how much of the stereo each partial takes, by its own frequency (0..255): the bass stays in the middle. Under
-   PAN_LO Hz none (the note's place and Width's spread both left out), over PAN_HI all of it as before, a smooth step
-   between (on a log scale). With the note's pitch only, kept until it moves; in the flash (a new pitch only) */
+/* (1.0.8) how much of the stereo each partial takes, by its own frequency (0..255): the bass stays in the middle. */
 #define PAN_LO 110.f
 #define PAN_HI 330.f
-static __attribute__((noinline)) void pan_keys(float f, uint8_t *pk, uint8_t *fz) {
+static float sstep(float u) { u = u < 0.f ? 0.f : u > 1.f ? 1.f : u; return u * u * (3.f - 2.f * u); }
+
+/* 1.0.13 packs the frequency shaping and fusion weight into fz, calculated only when a note's pitch or EQ changes. */
+#define FUSE_CUT .645f
+#define FZ_TOP 4.f
+typedef struct { float fc, gb, gm, ga; } VoiceEq;
+static VoiceEq g_eq DSP_POOL;
+
+static __attribute__((noinline)) void note_keys(float f, uint8_t *pk, uint8_t *fz) {
+    float lv[MAX_HARM];
+    for (int j = 0; j < MAX_HARM; j++) {
+        float fk = f * PR[j], q = fk * (1.f / 38.f), q4 = q * q * q * q;
+        float g = q4 / (1.f + q4);
+        if (j >= NH) {
+            float h = fk * (1.f / 45.f), h4 = h * h * h * h;
+            float m = fk * (1.f / 160.f), m4 = m * m * m * m;
+            g *= h4 / (1.f + h4) / (1.f + m4);
+        }
+        if (g_eq.fc > 0.f) {
+            float c = fk / g_eq.fc, c4 = c * c * c * c;
+            g *= c4 / (1.f + c4);
+        }
+        { float x = fk * (1.f / 100.f), x2 = x * x; g *= 1.f + g_eq.gb / (1.f + x2); }
+        { float d = fk * (1.f / 280.f) - 280.f / fk; g *= 1.f + g_eq.gm / (1.f + d * d); }
+        { float x = fk * (1.f / 8000.f), x2 = x * x; g *= 1.f + g_eq.ga * x2 / (1.f + x2); }
+        lv[j] = g;
+    }
+    {
+        float lost = 1.f - lv[0] * lv[0];
+        if (lost > 0.f) {
+            float a = 1.f + 1.5f * lost, b = 1.f + lost, c = 1.f + .5f * lost;
+            lv[1] *= a * frsqrt(a);
+            lv[2] *= b * frsqrt(b);
+            lv[3] *= c * frsqrt(c);
+        }
+    }
     for (int j = 0; j < MAX_HARM; j++) {
         float fk = f * PR[j];
         float u = flog2(fk * (1.f / PAN_LO)) * (1.f / 1.5849625f);
-        u = u < 0.f ? 0.f : u > 1.f ? 1.f : u;
-        pk[j] = (uint8_t)(u * u * (3.f - 2.f * u) * 255.f + .5f);
-
+        pk[j] = (uint8_t)(sstep(u) * 255.f + .5f);
         float w = 1.f;
         if (j >= 1 && j < NH) {
             float erb = 24.7f * (4.37f * fk * .001f + 1.f), r = f / erb;
-            float x = (r - .6f) * 1.25f;
-            x = x < 0.f ? 0.f : x > 1.f ? 1.f : x;
-            float res = x * x * (3.f - 2.f * x);
-
-            float a = flog2(fk * (1.f / 800.f)) * (1.f / 1.3f);
-            a = a < 0.f ? 0.f : a > 1.f ? 1.f : a;
-            float keen = a * a * (3.f - 2.f * a);
-
-            float b = flog2(fk * (1.f / 8000.f));
-            b = b < 0.f ? 0.f : b > 1.f ? 1.f : b;
-            keen *= 1.f - b * b * (3.f - 2.f * b);
-
-            w = 1.f - .645f * res * keen * (j == 1 ? .5f : 1.f);
+            float res = sstep((r - .6f) * (1.f / .8f));
+            float keen = sstep(flog2(fk * (1.f / 800.f)) * (1.f / 1.3f))
+                       * (1.f - sstep(flog2(fk * (1.f / 8000.f))));
+            w = 1.f - FUSE_CUT * res * keen * (j == 1 ? .5f : 1.f);
         }
-        fz[j] = (uint8_t)(w * 255.f + .5f);
+        { float z = w * lv[j] * (255.f / FZ_TOP); fz[j] = (uint8_t)(z > 255.f ? 255.f : z + .5f); }
     }
 }
 static ToneC TC[NUM_LAYERS][MAX_NODES] DSP_POOL;
@@ -216,26 +238,25 @@ static float g_wkey[NUM_LAYERS] = {-1.f, -1.f};
 static __attribute__((noinline)) void reg_ab(float f, float *ra, float *rb) {
     float o = flog2(f * (1.f / 350.f)), b = flog2(120.f / f) * (1.f / 1.2f);
     *ra = o > 0.f ? -.25f * o : 0.f;
-    *rb = (o > 0.f ? -1.25f * o : 0.f)
-        + 1.5f * (b < 0.f ? 0.f : b > 1.f ? 1.f : b);
+    *rb = (o > 0.f ? -.625f * o : 0.f)
+        + .75f * (b < 0.f ? 0.f : b > 1.f ? 1.f : b);
 }
-
 
 static __attribute__((noinline)) void tone_refresh(ToneC *tc, float f, float ifc2, float w) {
     if (tc->f != f) {
         reg_ab(f, &tc->ra, &tc->rb);
         tc->reg = fexp2(tc->ra + w * tc->rb);
-        pan_keys(f, tc->pk, tc->fz);
+        note_keys(f, tc->pk, tc->fz);
     }
     tc->f = f; tc->ifc2 = ifc2;
     for (int j = 0; j < MAX_HARM; j++) {
-        float fk = f * PR[j], r2 = fk * fk * ifc2, r4 = r2 * r2;
-        tc->tn[j] = (float)tc->fz[j] * (1.f / 255.f) / (1.f + r4);
-        tc->wr[j] = (1.f + r4) / (1.f + 39.06f * r2 * r2);
+        float fk = f * PR[j], r2 = fk * fk * ifc2;
+        tc->tn[j] = (float)tc->fz[j] * (FZ_TOP / 255.f) / (1.f + r2);
+        tc->wr[j] = (1.f + r2) / (1.f + 6.25f * r2);
     }
     for (int z = 0; z < 2; z++) {
         float mid = f * (z ? 46.f : 23.f), r2 = mid * mid * ifc2;
-        tc->tt[z] = 1.f / (1.f + r2 * r2);
+        tc->tt[z] = 1.f / (1.f + r2);
     }
 }
 
@@ -307,12 +328,12 @@ DSP_CTL void hit_profile(const Synth *s, int d, int l, int node, float o, float 
     }
     colour_c(p, o, out);
     for (int j = 0; j < MAX_HARM; j++) {                      /* (as heard: under Tone) */
-        float fk = f * PR[j], r2 = fk * fk * ifc2, tn = 1.f / (1.f + r2 * r2);
+        float fk = f * PR[j], r2 = fk * fk * ifc2, tn = 1.f / (1.f + r2);
         e += out[j] * out[j]; ea += am[j] * am[j] * tn * tn;
     }
     float sc = e > 1e-12f ? sqrtf(ea / e) : 0.f;
     for (int j = 0; j < MAX_HARM; j++) {
-        float fk = f * PR[j], r2 = fk * fk * ifc2, un = 1.f + r2 * r2;
+        float fk = f * PR[j], r2 = fk * fk * ifc2, un = 1.f + r2;
         out[j] *= sc * (un > 251.2f ? 251.2f : un);           /* (Tone undone, to 24 dB at most) */
     }
 }
@@ -372,6 +393,16 @@ DSP_CTL static void bank_phases(const Synth *s, int l, float *p) {
 }
 #include "ctl_off.h"
 
+void voices_eq(const Synth *s) {
+    static const float CUT[5] = {0.f, 25.f, 30.f, 40.f, 60.f};
+    g_eq.fc = CUT[s->eq_cut < 5 ? s->eq_cut : 0];
+    g_eq.gb = fexp2((float)s->eq_bass * .16610f) - 1.f;
+    g_eq.gm = fexp2(-(float)s->eq_mud * .16610f) - 1.f;
+    g_eq.ga = fexp2((float)s->eq_air * .16610f) - 1.f;
+    for (int l = 0; l < NUM_LAYERS; l++)
+        for (int i = 0; i < MAX_NODES; i++) TC[l][i].f = -1.f;
+}
+
 void voices_build(Synth *s) {
     for (int l = 0; l < NUM_LAYERS; l++) {
         g_lv_key[l][0] = -1.f; g_ph_key[l] = -1.f;
@@ -398,7 +429,7 @@ void voices_build(Synth *s) {
 #include "ctl_on.h"
 DSP_CTL static void clarity_mask(Synth *s, int l, const float *key) {
     static const uint8_t ORD[MAX_HARM - 1] = {13, 1, 14, 2, 3, 15, 4, 5, 6, 7, 8, 9, 10, 11, 12};   /* (slots by nearness) */
-    static const float BASE[11] = {1.f, 2.f, 3.f, 5.f, 8.f, 13.f, 21.f, 34.f, 55.f, 89.f, 144.f};
+    static const float BASE[11] = {1.f, 2.f, 2.f, 3.5f, 6.f, 13.f, 21.f, 34.f, 55.f, 89.f, 144.f};
     Layer *L = &s->layer[l]; Engine *e = &s->eng;
     int N = e->n_nodes < MAX_NODES ? e->n_nodes : MAX_NODES;
     float cl = key[0], oct = key[1];
