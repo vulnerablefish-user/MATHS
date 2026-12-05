@@ -33,6 +33,7 @@ void synth_init(Synth *s, uint32_t seed) {
     int (*pr)(void (*)(uint32_t), uint32_t) = s->par_run; int (*pw)(void) = s->par_wait; void (*ps)(void) = s->par_sync;
     memset(s, 0, sizeof *s);
     s->clock = clk; s->par_run = pr; s->par_wait = pw; s->par_sync = ps;
+    voices_eq(s);
     for (int i = 0; i < NUM_PARAMS; i++) s->base[i] = s->target[i] = s->mod[i] = g_param_meta[i].def;
     params_cache_all(s);
     s->rng = seed * 2654435761u + 7u; s->seed = seed;
