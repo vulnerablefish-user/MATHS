@@ -511,7 +511,7 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
         /* 6. DC block, then the look-ahead limiter, then a soft clip for the rare over */
         float o[2] = {oL, oR};
         for (int c = 0; c < 2; c++) {
-            float dc = o[c] - f->odc_x[c] + .9995f * f->odc_y[c]; f->odc_x[c] = o[c]; f->odc_y[c] = dc;
+            float dc = o[c] - f->odc_x[c] + .9957166f * f->odc_y[c]; f->odc_x[c] = o[c]; f->odc_y[c] = dc;
             o[c] = dc;
         }
         {
