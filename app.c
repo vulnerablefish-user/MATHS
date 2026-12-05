@@ -3392,32 +3392,35 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             }
         }
 
-        /* Stage 2B: six transparent information positions above the chromatic strip. */
+        /* Stage 2B: four live knob values above the chromatic strip. */
         if (band == 2) {
             int k;
             const int32_t row_y = 38;
-            const int32_t slot_centre[6] = {20, 60, 100, 140, 180, 220};
-            char points[16], part[8];
-
-            /* Permanent left readout: active generator-point counts, Layer 1 / Layer 2. */
-            int_text(S.layer[0].g.npts, points);
-            text_cat(points, "/");
-            int_text(S.layer[1].g.npts, part);
-            text_cat(points, part);
-            cv_text(slot_centre[0] - text_w(&FONT_B, points) / 2,
-                    row_y, &FONT_B, points, C_WHITE);
+            const int32_t slot_centre[4] = {60, 100, 140, 180};
 
             /* Four live performance-knob values, in their established order. */
             for (k = 0; k < 4; k++) {
                 char value[8];
                 int_text((int32_t)(S.macro[k] * 100.0f), value);
-                cv_text(slot_centre[k + 1] - text_w(&FONT_B, value) / 2,
+                cv_text(slot_centre[k] - text_w(&FONT_B, value) / 2,
                         row_y, &FONT_B, value, C_WHITE);
             }
 
-            /* Temporary fixed reference; variable groove meter is a separate investigation. */
-            cv_text(slot_centre[5] - text_w(&FONT_B, "4/4") / 2,
-                    row_y, &FONT_B, "4/4", C_WHITE);
+            /* Permanent side readouts, aligned with the chromatic note row. */
+            {
+                char points[16], part[8];
+                int32_t chromatic_y = Y0 + H + 4 - y0;
+
+                int_text(S.layer[0].g.npts, points);
+                text_cat(points, "/");
+                int_text(S.layer[1].g.npts, part);
+                text_cat(points, part);
+                cv_text(2, chromatic_y, &FONT_S, points, C_WHITE);
+
+                /* Temporary fixed reference; variable groove meter is a separate investigation. */
+                cv_text(238 - text_w(&FONT_S, "4/4"),
+                        chromatic_y, &FONT_S, "4/4", C_WHITE);
+            }
         }
 
         cv_blit(0, (uint32_t)y0);
