@@ -3260,13 +3260,13 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                     uint16_t c = g->e[j] > 0.3f ? C_WHITE : g->e[j] > 0.05f ? C_HI : C_GRAY;
 
                     if (l == 0) {
-                        /* Layer 1: filled 7-row diamond, 1-2-3-4-3-2-1 pixels. */
+                        /* Layer 1: filled 7-row diamond, 1-3-5-7-5-3-1 pixels. */
                         cv_rect(x,     y - 3, 1, 1, c);
-                        cv_rect(x - 1, y - 2, 2, 1, c);
-                        cv_rect(x - 1, y - 1, 3, 1, c);
-                        cv_rect(x - 2, y,     4, 1, c);
-                        cv_rect(x - 1, y + 1, 3, 1, c);
-                        cv_rect(x - 1, y + 2, 2, 1, c);
+                        cv_rect(x - 1, y - 2, 3, 1, c);
+                        cv_rect(x - 2, y - 1, 5, 1, c);
+                        cv_rect(x - 3, y,     7, 1, c);
+                        cv_rect(x - 2, y + 1, 5, 1, c);
+                        cv_rect(x - 1, y + 2, 3, 1, c);
                         cv_rect(x,     y + 3, 1, 1, c);
                     } else {
                         /* Layer 2: 8x8 cross, with 2-pixel arms/stem. */
