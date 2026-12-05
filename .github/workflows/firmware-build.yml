@@ -60,33 +60,24 @@ jobs:
               s = s.replace(old, new, 1)
               p.write_text(s)
 
-          # Make the MATHS splash background black in the fresh CI clone.
+          # Animate the MATHS wordmark in Sunset colours in the fresh CI clone.
           p = Path("fm1-base/device/main_fm1.c")
           s = p.read_text()
 
           a = s.find("static void splash(void)")
           if a < 0:
               raise SystemExit("Splash function not found")
-
           b = s.find("\n}", a)
           if b < 0:
               raise SystemExit("End of splash function not found")
           b += 2
-
-          splash = s[a:b]
-          old_bg = "RGB(250, 244, 232)"
-          new_bg = "C_BLACK"
-
-          if splash.count(old_bg) == 2:
-              splash = splash.replace(old_bg, new_bg)
-              s = s[:a] + splash + s[b:]
-              p.write_text(s)
-          elif splash.count(new_bg) == 2:
-              print("Splash background already set to black.")
-          else:
-              raise SystemExit("Unexpected splash background; refusing to edit")
-
-          print("Splash background set to black.")
+          old = s[a:b]
+          new = "static void splash(void)                           /* the app's (APP_SPLASH), or its name and tagline on paper */\n{\n#ifdef APP_SPLASH\n    app_splash();\n#else\n    static const char name[] = APP_NAME;\n    static const uint16_t colours[5] = {\n        RGB(96, 96, 104),             /* first appearance: muted grey */\n        RGB(240, 100, 64),            /* Sunset low */\n        RGB(255, 208, 128),           /* Sunset high */\n        RGB(255, 255, 255),           /* white highlight */\n        RGB(255, 208, 128)            /* settle on Sunset high */\n    };\n    int32_t widths[sizeof name - 1u];\n    int32_t total = 0, i, start_x;\n    lcd_fill(0, 0, 240, 240, C_BLACK);\n    cv_begin(240, 64, C_BLACK);\n    {\n        int32_t w = sys_w(SYS_S, APP_TAGLINE);\n        sys_text((240 - w) / 2, 42, SYS_S, APP_TAGLINE, RGB(150, 136, 118));\n    }\n    cv_blit(0, 92);\n    lcd_sync();\n    fm1_delay_ms(100);\n    for (i = 0; i < (int32_t)(sizeof name - 1u); i++) {\n        char letter[2] = {name[i], 0};\n        widths[i] = sys_w(SYS_BIG, letter);\n        total += widths[i];\n    }\n    start_x = (240 - total) / 2;\n    for (i = 0; i < (int32_t)(sizeof name - 1u); i++) {\n        int32_t stage;\n        for (stage = 0; stage < 5; stage++) {\n            int32_t j, px = start_x;\n            cv_begin(240, 64, C_BLACK);\n            for (j = 0; j < (int32_t)(sizeof name - 1u); j++) {\n                char letter[2] = {name[j], 0};\n                uint16_t colour = j < i ? RGB(255, 208, 128) :\n                                  j == i ? colours[stage] : C_BLACK;\n                sys_text(px, 0, SYS_BIG, letter, colour);\n                px += widths[j];\n            }\n            {\n                int32_t w = sys_w(SYS_S, APP_TAGLINE);\n                sys_text((240 - w) / 2, 42, SYS_S, APP_TAGLINE, RGB(150, 136, 118));\n            }\n            cv_blit(0, 92);\n            lcd_sync();\n            fm1_delay_ms(100);\n        }\n    }\n#endif\n    lcd_sync();\n}"
+          if old.count("RGB(250, 244, 232)") != 2:
+              raise SystemExit("Unexpected original splash function; refusing to replace it")
+          s = s[:a] + new + s[b:]
+          p.write_text(s)
+          print("Animated MATHS splash installed (five 100 ms stages per letter).")
           PYBUILD
 
       - name: Download and verify JieLi toolchain
