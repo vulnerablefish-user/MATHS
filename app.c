@@ -601,6 +601,7 @@ static void settings_defaults(void)
     set.rv_full = 1;
     set.cpu2 = 1;
     set.last_patch = -1;
+    set.theme = 5;                  /* Sunset: factory default */
     set.bt_auto = 1;
     set.midi_out = 1;
     set.keys_to = 2;                     /* the keys play both layers (1.0.5) */
