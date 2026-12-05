@@ -3141,10 +3141,29 @@ static void draw_home(void)
                     cv_rect(x - 1, y - 1, 3, 3, c);
             }
     }
-    /* what is playing */
-    value_text(P_SCALE, norm_of(P_SCALE), t, sizeof t);
+    /* the number of points in each layer */
+    {
+        char u[8], v[8];
+        text_cpy(t, "L1:", sizeof t);
+        int_text(S.layer[0].g.npts, u);
+        text_cat(t, u);
+        text_cat(t, " pts / L2:");
+        int_text(S.layer[1].g.npts, v);
+        text_cat(t, v);
+        text_cat(t, " pts");
+        if (text_w(&FONT_B, t) > 122) {
+            text_cpy(t, "L1:", sizeof t);
+            int_text(S.layer[0].g.npts, u);
+            text_cat(t, u);
+            text_cat(t, " / L2:");
+            int_text(S.layer[1].g.npts, v);
+            text_cat(t, v);
+            text_cat(t, " pts");
+        }
+    }
     clip_text(116, 0, 122, &FONT_B, t, C_HI);
-    text_cpy(t, rh_engine_name(pint(&S, P_RH_ENGINE)), sizeof t);   /* the rhythm's engine and the surface */
+    /* the rhythm's engine and the surface */
+    text_cpy(t, rh_engine_name(pint(&S, P_RH_ENGINE)), sizeof t);
     text_cat(t, "  /  ");
     {
         char u[16];
@@ -3166,8 +3185,6 @@ static void draw_home(void)
     }
     clip_text(116, 35, 122, &FONT_XS, t, ui.mute[2] ? C_DIM : C_AMB);
     t[0] = 0;
-    text_cat(t, STYLE_N[S.style % NUM_STYLES]);
-    text_cat(t, "  ");
     if (set.last_patch >= 0) {
         char u[8];
         text_cat(t, "patch ");
@@ -3179,7 +3196,7 @@ static void draw_home(void)
         int_text((int32_t)S.seed, u);
         text_cat(t, u);
     }
-    clip_text(116, 51, 122, &FONT_XS, t, C_GRAY);
+    clip_text(116, 51, 122, &FONT_B, t, C_WHITE);
     /* the state of the performance keys, as chips */
     {
         static const char *const CH[] = {"LATCH", "FREEZE", "FILL"};
@@ -3521,9 +3538,10 @@ static void draw_footer(void)
         return;
     }
     if (ui.page == PG_HOME) {
-        cv_text(6, 4, &FONT_XS, "Hold PLAY: performance keys", C_GRAY);
-        cv_text(6, 20, &FONT_XS, "REC roll   /   hold REC mutate   /   ALGO seed", C_DIM);
-        cv_text(6, 36, &FONT_XS, "SELECT tempo   /   PRESET style   /   HOME setup", C_DIM);
+        char t[48];
+        value_text(P_SCALE, norm_of(P_SCALE), t, sizeof t);
+        clip_text(6, 4, 228, &FONT_B, t, C_HI);
+        clip_text(6, 28, 228, &FONT_B, STYLE_N[S.style % NUM_STYLES], C_GRAY);
     } else {
         /* the sub-pages as tabs; the one shown lit */
         const page_t *pg = &PAGES[ui.page];
