@@ -50,7 +50,7 @@ static float g_lv_key[NUM_LAYERS][6], g_ph_key[NUM_LAYERS], g_ph_t[NUM_LAYERS][M
    oscillators than the cap and falls back to -44 dB (6e-3, where it always was) when it has fewer: in a dense moment
    the quietest partials go first, faded over a knee (an octave of level above the floor), never whole notes */
 #ifndef DR_OUT
-#define DR_OUT    1.1f        /* a drum hit's level at the layer's output, at full Level: its own, not the layer's */
+#define DR_OUT    0.5f        /* 1.0.13: drum hit level at the layer's output */
 #endif
 #define OSC_FLOOR 6e-3f
 #define FADE_MIN 1e-3f
