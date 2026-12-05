@@ -2674,6 +2674,10 @@ static void buttons_in(uint32_t btn)
                     ui.map_view = 0;
                     ui.redraw = 1;
                     app_say("Perform", "");
+                } else {
+                    ui.map_view = 1;
+                    ui.redraw = 1;
+                    app_say("Full Map", "");
                 }
             } else if (ui.page == PG_SETUP) {
                 go_page(PG_HOME);
@@ -3400,11 +3404,12 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
 
             /* Brief knob readouts, triggered by their corresponding drum pattern steps. */
             for (k = 0; k < 4; k++) {
-                if (S.meter.pattern_flash[k] > .15f) {
+                if (S.meter.pattern_flash[k] > .15f || S.meter.cycle_flash > .15f) {
                     char value[8];
+                    uint16_t colour = S.meter.pattern_flash[k] > .15f ? C_WHITE : C_GRAY;
                     int_text((int32_t)(S.macro[k] * 100.0f), value);
                     cv_text(slot_centre[k] - text_w(&FONT_B, value) / 2,
-                            row_y, &FONT_B, value, C_WHITE);
+                            row_y, &FONT_B, value, colour);
                 }
             }
 
@@ -3781,7 +3786,7 @@ void app_frame(void)
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
             last_draw = now;
-            if (ui.page == PG_HOME && ui.map_view)
+            if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
                 draw_full_map();
             else
                 draw_main();

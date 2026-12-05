@@ -313,6 +313,7 @@ typedef struct {
     float ev_s;                    /* the last event's strength (the screen) */
     float ev_flash;                /* ... and its light */
     float pattern_flash[4]; /* selected-pattern drum hits, for the map only */
+    float cycle_flash;       /* start of the underlying bar, for the map only */
     float lk[4], lkm;              /* Lock: each drum's oscillator phase (cycles), the master's */
     float w0[RH_NH], top0;         /* the patterns: the stream's weights without swing (a step's place in the metre) */
     float lkq[4];                  /* ... and how well it is locked, 0..1 (the screen) */

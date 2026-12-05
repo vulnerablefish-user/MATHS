@@ -353,7 +353,7 @@ DSP_CTL void rhythm_tick(Synth *s, float dt) {
     /* Stopped: Moving advances the bar phase, but dx remains zero so no drum events are generated. */
     float adv = bar_runs(s) && !s->transport ? dt / m->bar_sec : dx;
     m->tau += adv;
-    if (m->tau >= 1.f) { m->tau -= 1.f; m->bar++; s->rand_a = s->rand_b; s->rand_b = frand(&s->rng) * 2.f - 1.f; }
+    if (m->tau >= 1.f) { m->tau -= 1.f; m->bar++; m->cycle_flash = 1.f; s->rand_a = s->rand_b; s->rand_b = frand(&s->rng) * 2.f - 1.f; }
     {   /* SRC_RAND: a new random value each bar, reached smoothly across the bar (no steps) */
         float f = m->tau * m->tau * (3.f - 2.f * m->tau);
         s->rand_hold = s->rand_a + (s->rand_b - s->rand_a) * f;
@@ -364,6 +364,7 @@ DSP_CTL void rhythm_tick(Synth *s, float dt) {
     m->R = rhythm_R(s, m->tau) * m->top;
     m->Rn = m->top > 1e-6f ? m->R / m->top : 0.f;
     m->ev_flash *= .95f;
+    m->cycle_flash *= .96f;
     for (int d = 0; d < NUM_DRUMS; d++) m->pattern_flash[d] *= .96f;
     int on = pint(s, P_DR_ON) && s->transport;
     ncand = 0;
