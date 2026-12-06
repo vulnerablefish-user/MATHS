@@ -3171,6 +3171,77 @@ static void draw_patches(void)
     cv_blit(0, 36);
 }
 
+/*
+ * Home performance control: bipolar rotary knob.
+ * Zero is at 12 o'clock; positive moves clockwise, negative counter-clockwise.
+ * The outer ring shows the macro value; a separate white marker shows kmod.
+ */
+static void draw_macro_knob(int32_t cx, float value, float mod,
+                            int hot, const char *label)
+{
+    static const int8_t rx[17] = {
+         0,  3,  6,  9, 11, 13, 15, 16, 16,
+        16, 15, 13, 11,  9,  6,  3,  0
+    };
+    static const int8_t ry[17] = {
+       -16,-16,-15,-13,-11, -9, -6, -3,  0,
+         3,  6,  9, 11, 13, 15, 16, 16
+    };
+    const int32_t cy = 20;
+    const uint16_t active = hot ? C_HI : C_AMB;
+    int side, j, steps, marker_step;
+    int32_t dx, dy, px, py;
+    float magnitude;
+
+    value = fm_clampf(value, -1.0f, 1.0f);
+    mod = fm_clampf(mod, -1.0f, 1.0f);
+    magnitude = value < 0.0f ? -value : value;
+    steps = (int)(magnitude * 16.0f + 0.5f);
+
+    /* Segmented outer ring: both halves remain visible as a reference. */
+    for (side = 0; side < 2; side++) {
+        for (j = 0; j <= 16; j++) {
+            int lit = (steps > 0) &&
+                  (side == (value < 0.0f)) && (j <= steps);
+            int32_t x = cx + (side ? -rx[j] : rx[j]);
+            uint16_t colour = lit ? active : C_LINE;
+            cv_rect(x - 1, cy + ry[j] - 1, 3, 3, colour);
+        }
+    }
+
+    /* Thin circular outline around the black centre. */
+    for (j = 0; j < 16; j++) {
+        int32_t x0 = (rx[j] * 10) / 16;
+        int32_t y0 = (ry[j] * 10) / 16;
+        int32_t x1 = (rx[j + 1] * 10) / 16;
+        int32_t y1 = (ry[j + 1] * 10) / 16;
+
+        cv_line(cx + x0, cy + y0, cx + x1, cy + y1, C_HI);
+        cv_line(cx - x0, cy + y0, cx - x1, cy + y1, C_HI);
+    }
+
+    /* Bright pointer follows the actual macro value. */
+    dx = (value < 0.0f ? -rx[steps] : rx[steps]);
+    dy = ry[steps];
+    px = cx + (dx * 9) / 16;
+    py = cy + (dy * 9) / 16;
+    cv_line(cx, cy, px, py, active);
+    cv_rect(px - 1, py - 1, 3, 3, active);
+
+    /* Independent white modulation marker on the outer ring. */
+    if (mod - value > 0.01f || value - mod > 0.01f) {
+        float mm = mod < 0.0f ? -mod : mod;
+        marker_step = (int)(mm * 16.0f + 0.5f);
+        dx = (mod < 0.0f ? -rx[marker_step] : rx[marker_step]);
+        dy = ry[marker_step];
+        cv_rect(cx + dx - 2, cy + dy - 2, 5, 5, C_WHITE);
+    }
+
+    /* Small, centred uppercase label. */
+    cv_text(cx - text_w(&FONT_T, label) / 2, 43,
+            &FONT_T, label, hot ? C_WHITE : C_GRAY);
+}
+
 static void draw_home(void)
 {
     int i;
@@ -3293,18 +3364,10 @@ static void draw_home(void)
             cv_text(x + 2, 91, &FONT_T, sc, C_HI);
         }
     }
-    /* the four knobs, bipolar: each rides a path through its part of the instrument */
-    for (i = 0; i < 4; i++) {
-        int32_t x = 4 + (i & 1) * 120, y = 112 + (i >> 1) * 16;
-        int hot = plat_ms() - ui.edit_t[i] < 600u;
-        cv_text(x, y, &FONT_T, knob_name(i), hot ? C_WHITE : C_GRAY);   /* Timbre, Groove, Space, Motion */
-        bar(x + 36, y + 5, 74, S.macro[i], 1, hot ? C_HI : C_AMB);
-        {   /* where the matrix has it now (a route to the knob): a white tick riding the bar */
-            float km = S.kmod[i], dv = km - S.macro[i];
-            if (dv > 0.01f || dv < -0.01f)
-                cv_rect(x + 36 + (int32_t)((fm_clampf(km, -1.0f, 1.0f) + 1.0f) * 0.5f * 73.0f), y + 3, 1, 7, C_WHITE);
-        }
-    }
+    /* Scale and style occupy the former slider strip. */
+    value_text(P_SCALE, norm_of(P_SCALE), t, sizeof t);
+    clip_text(6, 112, 228, &FONT_T, t, C_HI);
+    clip_text(6, 128, 228, &FONT_T, STYLE_N[S.style % NUM_STYLES], C_GRAY);
     cv_blit(0, 36);
 }
 
@@ -3630,10 +3693,12 @@ static void draw_footer(void)
         return;
     }
     if (ui.page == PG_HOME) {
-        char t[48];
-        value_text(P_SCALE, norm_of(P_SCALE), t, sizeof t);
-        clip_text(6, 4, 228, &FONT_B, t, C_HI);
-        clip_text(6, 28, 228, &FONT_B, STYLE_N[S.style % NUM_STYLES], C_GRAY);
+        int i;
+        for (i = 0; i < 4; i++) {
+            int hot = plat_ms() - ui.edit_t[i] < 600u;
+            draw_macro_knob(30 + i * 60, S.macro[i], S.kmod[i],
+                            hot, knob_name(i));
+        }
     } else {
         /* the sub-pages as tabs; the one shown lit */
         const page_t *pg = &PAGES[ui.page];
