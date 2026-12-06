@@ -3029,7 +3029,6 @@ static void draw_header(void)
         if (ui.page == PG_HOME)
             draw_battery(x - 14 - text_w(&FONT_B, t) - 8, plat_battery());
     }
-    cv_rect(0, 31, 240, 1, C_LINE);
     cv_blit(0, 0);
 }
 
@@ -3364,10 +3363,8 @@ static void draw_home(void)
             cv_text(x + 2, 91, &FONT_T, sc, C_HI);
         }
     }
-    /* Scale and style occupy the former slider strip. */
-    value_text(P_SCALE, norm_of(P_SCALE), t, sizeof t);
-    clip_text(6, 112, 228, &FONT_T, t, C_HI);
-    clip_text(6, 128, 228, &FONT_T, STYLE_N[S.style % NUM_STYLES], C_GRAY);
+    /* The chromatic map is the scale reference; keep the style name prominent. */
+    clip_text(6, 120, 228, &FONT_B, STYLE_N[S.style % NUM_STYLES], C_GRAY);
     cv_blit(0, 36);
 }
 
@@ -3661,7 +3658,6 @@ static void draw_load(void)              /* the profiler: where each block's tim
 static void draw_footer(void)
 {
     cv_begin(240, 60, C_BLACK);
-    cv_rect(0, 0, 240, 1, C_LINE);
     if (ui.page == PG_SETUP && (ui.sub[PG_SETUP] == SS_LOAD || ui.sub[PG_SETUP] == SS_LOAD2)) {
         /* the cuts, compact: each on its knob */
         const sub_t *sb = &SUB_SETUP[ui.sub[PG_SETUP]];
