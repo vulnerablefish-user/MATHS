@@ -2487,7 +2487,7 @@ static void keys_in(uint32_t keys)
                     ui.seed_entry = 1;
                     ui.redraw = 1;
                     if (ui.seed_count < 5u) {
-                        ui.seed_value = ui.seed_value * 10u + (uint32_t)i;
+                        ui.seed_value = ui.seed_value * 10u + (uint32_t)(i == 9 ? 0 : i + 1);
                         ui.seed_count++;
                     }
                 }
@@ -3211,10 +3211,10 @@ static void draw_home(void)
         text_cpy(t, "L1:", sizeof t);
         int_text(S.layer[0].g.npts, u);
         text_cat(t, u);
-        text_cat(t, " pts / L2:");
+        text_cat(t, " / L2:");
         int_text(S.layer[1].g.npts, v);
         text_cat(t, v);
-        text_cat(t, " pts");
+
         if (text_w(&FONT_B, t) > 122) {
             text_cpy(t, "L1:", sizeof t);
             int_text(S.layer[0].g.npts, u);
@@ -3222,7 +3222,7 @@ static void draw_home(void)
             text_cat(t, " / L2:");
             int_text(S.layer[1].g.npts, v);
             text_cat(t, v);
-            text_cat(t, " pts");
+
         }
     }
     clip_text(116, 0, 122, &FONT_B, t, C_HI);
@@ -3450,7 +3450,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 uint16_t bit = (uint16_t)(1u << pc);
                 uint16_t c = (active_mask & bit) ? C_WHITE :
                              (vocab_mask & bit) ? C_HI :
-                             (scale_mask & bit) ? C_AMB : C_GRAY;
+                             (scale_mask & bit) ? C_AMB : C_BLACK;
                 cv_text(x, Y0 + H + 4 - y0, &FONT_B, note_name[pc], c);
                 x += text_w(&FONT_B, note_name[pc]) + 2;
             }
@@ -3466,7 +3466,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             for (k = 0; k < 4; k++) {
                 if (S.meter.pattern_flash[k] > .15f || S.meter.cycle_flash > .15f) {
                     char value[8];
-                    uint16_t colour = S.meter.pattern_flash[k] > .15f ? C_WHITE : C_GRAY;
+                    uint16_t colour = S.meter.pattern_flash[k] > .15f ? C_AMB : C_GRAY;
                     int_text((int32_t)(S.macro[k] * 100.0f), value);
                     cv_text(slot_centre[k] - text_w(&FONT_B, value) / 2,
                             row_y, &FONT_B, value, colour);
@@ -3714,7 +3714,7 @@ static void lights(void)
         b |= 1u << B_REC;
     if (set_dirty)
         b |= 1u << B_SAVE;
-    if (ui.seed_entry) {
+    if (ui.glo_pending) {
         keys = 0;                         /* do not let currently held non-digit keys override the dim mask */
         for (k = 0; k < 10u; k++)
             keys |= 1u << WK[k];
