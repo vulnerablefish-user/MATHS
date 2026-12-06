@@ -1,0 +1,77 @@
+name: MANIFOLD Web Emulator Build
+
+on:
+  push:
+    branches:
+      - fx-preread-port
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-emulator:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out MANIFOLD
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libfribidi0
+
+          python -m pip install --upgrade pip
+          python -m pip install Pillow ziglang
+
+          python -c "from PIL import features; print('RAQM:', features.check('raqm')); assert features.check('raqm')"
+
+      - name: Fetch fm1-base and apply MANIFOLD patches
+        run: |
+          git clone https://github.com/charlesvestal/fm1-base.git fm1-base
+          git -C fm1-base checkout 2d8ed74
+          git -C fm1-base submodule update --init --recursive
+          git -C fm1-base/bsp checkout 773b0b9
+
+          git -C fm1-base apply ../patches/fm1-base.patch
+          git -C fm1-base/bsp apply ../../patches/felucca-bsp.patch
+
+      - name: Configure Zig WebAssembly compiler
+        run: |
+          chmod +x tools/emcc-zig/emcc
+          echo "$GITHUB_WORKSPACE/tools/emcc-zig" >> "$GITHUB_PATH"
+
+      - name: Build browser emulator
+        working-directory: fm1-base
+        run: |
+          python tools/build.py .. --web --release 1.0.8-pitch1
+
+      - name: Verify WebAssembly build
+        run: |
+          test -s build/emu/app.wasm
+          test -s build/emu/index.html
+          test -s build/emu/worklet.js
+
+          echo "WebAssembly size:"
+          ls -lh build/emu/app.wasm
+
+          sha256sum build/emu/app.wasm
+
+          printf 'Source commit: %s\n' "$GITHUB_SHA" > build/emu/BUILD_INFO.txt
+          printf 'Firmware version: 1.0.8-pitch1\n' >> build/emu/BUILD_INFO.txt
+          printf 'Built: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> build/emu/BUILD_INFO.txt
+
+      - name: Upload browser emulator
+        uses: actions/upload-artifact@v6
+        with:
+          name: manifold-web-emulator
+          path: build/emu/
+          if-no-files-found: error
+          retention-days: 14
