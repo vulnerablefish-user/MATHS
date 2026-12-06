@@ -3484,7 +3484,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 for (j = 0; j < trail_npts[l]; j++) {
                     int count = trail_count[l][j];
                     int first = (trail_head[l][j] + 24 - count) % 24;
-                    uint16_t colour = l == 0 ? C_HI : C_LOW;
+                    uint16_t colour = l == 0 ? C_HI : C_AMB;
                     for (k = 0; k < count; k++) {
                         int index = (first + k) % 24;
                         int32_t px = trail_x[l][j][index];
