@@ -3373,6 +3373,65 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
     int band, i;
     const int32_t X0 = 8, Y0 = 8, W = 224, H = 208;
 
+    /* FULL_MAP_TRAILS_V1: static history of actual generator positions. */
+    static uint8_t trail_x[NUM_LAYERS][MAX_PTS][24];
+    static uint8_t trail_y[NUM_LAYERS][MAX_PTS][24];
+    static uint8_t trail_count[NUM_LAYERS][MAX_PTS];
+    static uint8_t trail_head[NUM_LAYERS][MAX_PTS];
+    static uint8_t trail_npts[NUM_LAYERS];
+    static uint32_t trail_last_ms;
+    static uint8_t trail_started;
+    uint32_t trail_now = plat_ms();
+    int sample_trail = 0;
+
+    /* If the full-screen map was hidden, start with a clean history. */
+    if (!trail_started || (uint32_t)(trail_now - trail_last_ms) > 300u) {
+        int l, j;
+        for (l = 0; l < NUM_LAYERS; l++) {
+            trail_npts[l] = 0;
+            for (j = 0; j < MAX_PTS; j++) {
+                trail_count[l][j] = 0;
+                trail_head[l][j] = 0;
+            }
+        }
+        trail_started = 1;
+        sample_trail = 1;
+    } else if ((uint32_t)(trail_now - trail_last_ms) >= 100u) {
+        sample_trail = 1;
+    }
+
+    /* Sample once per 100 ms, not once per strip or incidental redraw. */
+    if (sample_trail) {
+        int l, j;
+        for (l = 0; l < NUM_LAYERS; l++) {
+            const GenSt *g = &S.layer[l].g;
+            int npts = g->npts;
+            if (npts < 0) npts = 0;
+            if (npts > MAX_PTS) npts = MAX_PTS;
+
+            /* A point-count change invalidates that layer's old trail. */
+            if (trail_npts[l] != (uint8_t)npts) {
+                for (j = 0; j < MAX_PTS; j++) {
+                    trail_count[l][j] = 0;
+                    trail_head[l][j] = 0;
+                }
+                trail_npts[l] = (uint8_t)npts;
+            }
+
+            for (j = 0; j < npts; j++) {
+                uint8_t head = trail_head[l][j];
+                trail_x[l][j][head] = (uint8_t)(X0 +
+                    (int32_t)(fm_clampf(g->qx[j], 0.0f, 1.0f) * (float)(W - 1)));
+                trail_y[l][j][head] = (uint8_t)(Y0 +
+                    (int32_t)(fm_clampf(g->qy[j], 0.0f, 1.0f) * (float)(H - 1)));
+                trail_head[l][j] = (uint8_t)((head + 1u) % 24u);
+                if (trail_count[l][j] < 24u)
+                    trail_count[l][j]++;
+            }
+        }
+        trail_last_ms = trail_now;
+    }
+
     for (band = 0; band < 3; band++) {
         int32_t y0 = band * 80;
 
@@ -3415,6 +3474,25 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                                 Y0 + (int32_t)(by * (float)(H - 5)) + 1 + sy - y0,
                                 C_LINE);
                     }
+            }
+        }
+
+        /* FULL_MAP_TRAILS_V1: render history as 1x1 pixels behind the points. */
+        {
+            int l, j, k;
+            for (l = 0; l < NUM_LAYERS; l++) {
+                for (j = 0; j < trail_npts[l]; j++) {
+                    int count = trail_count[l][j];
+                    int first = (trail_head[l][j] + 24 - count) % 24;
+                    uint16_t colour = l == 0 ? C_HI : C_LOW;
+                    for (k = 0; k < count; k++) {
+                        int index = (first + k) % 24;
+                        int32_t px = trail_x[l][j][index];
+                        int32_t py = (int32_t)trail_y[l][j][index] - y0;
+                        if (py >= 0 && py < 80)
+                            cv_rect(px, py, 1, 1, colour);
+                    }
+                }
             }
         }
 
