@@ -561,6 +561,8 @@ typedef struct Synth {
     int   style;
     uint8_t held[MAX_NODES];   /* nodes held by a key or MIDI */
     uint8_t keys_to;           /* where the keys play: 0 layer 1, 1 layer 2, 2 both, 3 the drums */
+    uint8_t seq_chord_formula; /* Sequence harmonisation: 0 none, 1..12 scale-degree formulas */
+    uint8_t seq_voicing;       /* Sequence chord voicing: 0 Close, 1 Spread, 2 Open */
     Fx    fx;
     float l2_l[SUB], l2_r[SUB];/* layer 2's sub-block (it may be rendered on the second core) */
 

@@ -16,6 +16,15 @@
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
+/* Main-loop mirror of the shared Sequence settings; Synth is updated through the command queue. */
+static uint8_t seq_formula_ui, seq_voicing_ui;
+static const char *const SEQ_CHORD_N[] = {
+    "None", "1-3-5", "1-4-5", "1-3-6", "1-4-6", "1-2-5", "1-3-4",
+    "1-3-5-7", "1-3-5-6", "1-4-5-7", "1-3-6-8", "1-4-6-8", "1-3-5-8"
+};
+static const char *const SEQ_VOICING_N[] = {"Close", "Spread", "Open"};
+#define NUM_SEQ_CHORDS ((int)(sizeof SEQ_CHORD_N / sizeof SEQ_CHORD_N[0]))
+#define NUM_SEQ_VOICINGS ((int)(sizeof SEQ_VOICING_N / sizeof SEQ_VOICING_N[0]))
 
 #define BUDGET_US ((uint32_t)(APP_BLOCK * 1000000u / 44100u))   /* one block's time: 2902 us at 128 frames */
 #define BARRIER() __asm__ volatile("" ::: "memory")
@@ -168,7 +177,7 @@ static volatile uint8_t scene_busy;
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_TRANSPORT, C_CAP, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
-       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF };
+       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING };
 enum { CAP_PAD, CAP_UNI, CAP_NODES, CAP_WSOS, CAP_FBST, CAP_CPU2, CAP_HARM };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
@@ -230,6 +239,10 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_MUTESEQ: S.mute_seq = c->a; break;
         case C_KEYS: S.keys_to = c->a; break;
         case C_PERF: S.drum_midi = (uint8_t)(c->a & 1u); S.gen_still = (uint8_t)((c->a >> 1) & 1u); S.key_lock = (uint8_t)((c->a >> 2) & 1u); break;
+        case C_SEQ_SETTING:
+            if (c->a == 0u) S.seq_chord_formula = c->b < 13u ? (uint8_t)c->b : 0u;
+            else if (c->a == 1u) S.seq_voicing = c->b < 3u ? (uint8_t)c->b : 0u;
+            break;
         case C_VOCAB:
             if (c->a < NUM_LAYERS) {
                 S.layer[c->a].vocab_mask = c->u;
@@ -270,6 +283,8 @@ static void drain(void)                  /* audio interrupt, start of a block */
             memcpy(S.macro, pbuf.macro, sizeof S.macro);
             memcpy(S.locked, pbuf.locked, sizeof S.locked);
             if (c->a) {
+                S.seq_chord_formula = pbuf.rsv[0] < 13u ? pbuf.rsv[0] : 0u;
+                S.seq_voicing = pbuf.rsv[1] < 3u ? pbuf.rsv[1] : 0u;
                 int l;
                 for (l = 0; l < NUM_LAYERS; l++) {
                     S.layer[l].vocab_mask = pbuf.vocab_mask[l];
@@ -835,6 +850,10 @@ void app_init(void)
         memcpy(S.kpath, pbuf.kpath, sizeof S.kpath);
         memcpy(S.macro, pbuf.macro, sizeof S.macro);
         memcpy(S.locked, pbuf.locked, sizeof S.locked);
+        seq_formula_ui = pbuf.rsv[0] < NUM_SEQ_CHORDS ? pbuf.rsv[0] : 0u;
+        seq_voicing_ui = pbuf.rsv[1] < NUM_SEQ_VOICINGS ? pbuf.rsv[1] : 0u;
+        S.seq_chord_formula = seq_formula_ui;
+        S.seq_voicing = seq_voicing_ui;
         S.style = pbuf.style;
         S.seed = pbuf.seed;
         synth_restart(&S, pbuf.seed);
@@ -2172,6 +2191,8 @@ static void fill_patch(patch_t *p)
     p->nslots = MOD_SLOTS;
     p->seed = S.seed;
     p->style = (uint8_t)S.style;
+    p->rsv[0] = seq_formula_ui;
+    p->rsv[1] = seq_voicing_ui;
     memcpy(p->p, S.target, sizeof p->p);    /* the values set (a glide in progress, at its end) */
     if (ui.pend_id >= 0)
         p->p[ui.pend_id] = ui.pend_v;
@@ -2200,6 +2221,10 @@ static int load_from(const patch_t *src, int whole)
     if (!cmd(C_LOAD, (uint32_t)whole, 0, 0.0f, 0)) {
         pbuf_busy = 0;
         return 0;
+    }
+    if (whole) {
+        seq_formula_ui = pbuf.rsv[0] < NUM_SEQ_CHORDS ? pbuf.rsv[0] : 0u;
+        seq_voicing_ui = pbuf.rsv[1] < NUM_SEQ_VOICINGS ? pbuf.rsv[1] : 0u;
     }
     return 1;
 }
@@ -2887,6 +2912,35 @@ static void encoders_in(void)
             edit_param(P_G2_POINTS, e[EN_ALGO]);
             item_say(P_G2_POINTS);
             e[EN_ALGO] = 0;
+        }
+    }
+    /* Sequence chord controls take priority over the Envelope shortcut while either layer is in Sequence.
+       SEL+A selects the formula; SEL+B selects voicing. Both settings are shared by both layers. */
+    if (ui.page == PG_HOME && (ui.sel_pending || ui.sel_used) &&
+        (pint(&S, P_G1_FUNC) == GEN_SEQUENCE || pint(&S, P_G2_FUNC) == GEN_SEQUENCE)) {
+        if (e[EN_K1]) {
+            int v = ((int)seq_formula_ui + e[EN_K1]) % NUM_SEQ_CHORDS;
+            if (v < 0) v += NUM_SEQ_CHORDS;
+            if (cmd(C_SEQ_SETTING, 0, (uint32_t)v, 0.0f, 0)) {
+                seq_formula_ui = (uint8_t)v;
+                app_say("Sequence chord", SEQ_CHORD_N[v]);
+            } else {
+                app_say("Sequence chord", "Queue busy");
+            }
+            ui.sel_used = 1; ui.sel_pending = 0;
+            e[EN_K1] = 0; ui.edit_t[0] = plat_ms(); ui.redraw = 1;
+        }
+        if (e[EN_K2]) {
+            int v = ((int)seq_voicing_ui + e[EN_K2]) % NUM_SEQ_VOICINGS;
+            if (v < 0) v += NUM_SEQ_VOICINGS;
+            if (cmd(C_SEQ_SETTING, 1, (uint32_t)v, 0.0f, 0)) {
+                seq_voicing_ui = (uint8_t)v;
+                app_say("Sequence voicing", SEQ_VOICING_N[v]);
+            } else {
+                app_say("Sequence voicing", "Queue busy");
+            }
+            ui.sel_used = 1; ui.sel_pending = 0;
+            e[EN_K2] = 0; ui.edit_t[1] = plat_ms(); ui.redraw = 1;
         }
     }
     /* SEL + performance knobs on Perform Home / Map: edit the Envelope page
