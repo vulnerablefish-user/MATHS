@@ -3317,36 +3317,50 @@ static void draw_home(void)
     int i;
     char t[48];
     cv_begin(240, 144, C_BLACK);
-    /* the state of the performance keys, as chips */
+    /* Uniform performance-key chips: latch, freeze, fill, rhythm lock, mutes. */
     {
-        static const char *const CH[] = {"LATCH", "FREEZE", "FILL"};
-        const uint8_t on[3] = {ui.latch, (S.target[P_RV_FREEZE] >= 0.5f), ui.fill};
-        int32_t x = 116;
-        for (i = 0; i < 3; i++) {
-            int32_t w = text_w(&FONT_T, CH[i]) + 8;
-            cv_rect(x, 72, w, 14, on[i] ? C_HI : C_LINE);
-            cv_text(x + 4, 73, &FONT_T, CH[i], on[i] ? C_BLACK : C_DIM);
-            x += w + 4;
-        }
-        x = 116;
-        for (i = 0; i < 4; i++) {
-            static const char *const M[] = {"L1", "L2", "GEN", "DRM"};
-            int off = i < 3 ? ui.mute[i] : !pint(&S, P_DR_ON);
-            float fl = 0.0f;
-            int32_t w = text_w(&FONT_T, M[i]) + 8;
-            if (i == 3) { int d; for (d = 0; d < NUM_DRUMS; d++) if (S.dr.flash[d] > fl) fl = S.dr.flash[d]; }
-            int recording = i < NUM_LAYERS && ui.vocab_recording && (ui.vocab_targets & (1u << i));
-            int constrained = i < NUM_LAYERS && !recording && S.layer[i].vocab_on;
-            uint16_t colour = off ? C_LINE : recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) : constrained ? C_WHITE : fl > 0.5f ? C_HI : C_AMB;
-            cv_rect(x, 90, w, 14, colour);
-            cv_text(x + 4, 91, &FONT_T, M[i], off ? C_DIM : C_BLACK);
-            x += w + 4;
-        }
+        static const char *const CH[] = {
+            "LAT", "FRZ", "FILL", "LOCK", "L1", "L2", "GEN", "DRM"
+        };
+        int32_t x = 34;
         if (scene_cur < NSCENE) {
             char sc[8] = "SCN ";
             sc[4] = (char)('1' + scene_cur);
             sc[5] = 0;
-            cv_text(x + 2, 91, &FONT_T, sc, C_HI);
+            cv_text(5, 103, &FONT_T, sc, C_HI);
+        }
+        for (i = 0; i < 8; i++) {
+            int off = 0;
+            int recording = 0;
+            int constrained = 0;
+            float fl = 0.0f;
+            uint16_t colour;
+            if (i == 0) off = !ui.latch;
+            else if (i == 1) off = S.target[P_RV_FREEZE] < 0.5f;
+            else if (i == 2) off = !ui.fill;
+            else if (i == 3) off = pint(&S, P_RH_ENGINE) != RH_LOCK;
+            else {
+                int m = i - 4;
+                off = m < 3 ? ui.mute[m] : !pint(&S, P_DR_ON);
+                if (m == 3) {
+                    int d;
+                    for (d = 0; d < NUM_DRUMS; d++)
+                        if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
+                }
+                recording = m < NUM_LAYERS && ui.vocab_recording &&
+                            (ui.vocab_targets & (1u << m));
+                constrained = m < NUM_LAYERS && !recording &&
+                              S.layer[m].vocab_on;
+            }
+            colour = off ? C_LINE :
+                     recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
+                     constrained ? C_WHITE :
+                     fl > 0.5f ? C_HI :
+                     i >= 4 ? C_AMB : C_HI;
+            cv_rect(x, 101, 24, 14, colour);
+            cv_text(x + (24 - text_w(&FONT_T, CH[i])) / 2, 102,
+                    &FONT_T, CH[i], C_BLACK);
+            x += 25;
         }
     }
     /* The chromatic map is the scale reference; rotate the freed information into this slot. */
