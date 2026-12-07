@@ -3400,7 +3400,7 @@ static void draw_home(void)
         int_text((int32_t)S.seed, u);
         text_cat(t, u);
         clip_text(6, 120, 228, &FONT_B, t, C_WHITE);
-    } else {
+    } else if (home_info_index == 2) {
         /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
         int mi = gen_modulator(&S);
         if (mi < 0) {
@@ -3976,7 +3976,7 @@ void app_frame(void)
             home_info_active = 1;
             home_info_index = 0;
             home_info_t = now;
-        } else if ((uint32_t)(now - home_info_t) >= 1000u) {
+        } else if ((uint32_t)(now - home_info_t) >= 1500u) {
             home_info_t = now;
             home_info_index = (uint8_t)((home_info_index + 1u) % 4u);
             home_info_changed = 1;
