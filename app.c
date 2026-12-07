@@ -3356,14 +3356,8 @@ static void draw_home(void)
         }
     }
     clip_text(116, 0, 122, &FONT_B, t, C_HI);
-    /* the rhythm's engine and the surface */
+    /* the rhythm's engine */
     text_cpy(t, rh_engine_name(pint(&S, P_RH_ENGINE)), sizeof t);
-    text_cat(t, "  /  ");
-    {
-        char u[16];
-        value_text(P_SURFACE, S.base[P_SURFACE], u, sizeof u);
-        text_cat(t, u);
-    }
     clip_text(116, 19, 122, &FONT_XS, t, C_GRAY);
     /* the state of the performance keys, as chips */
     {
