@@ -3313,13 +3313,18 @@ static void draw_macro_knob(int32_t cx, float value, float mod,
 static uint8_t home_info_index;
 
 /* HOME_ENVELOPE_TRACES_V1: UI-only history of the per-point envelope outputs. */
-#define HOME_ENV_SAMPLES 24
+#define HOME_ENV_SAMPLES 120
+#define HOME_ENV_INTERVAL_MS 10u
+#define HOME_ENV_WIDTH 56
+#define HOME_ENV_HEIGHT 22
+
 static uint8_t home_env_hist[NUM_LAYERS][MAX_PTS][HOME_ENV_SAMPLES];
 static uint8_t home_env_head[NUM_LAYERS];
 static uint8_t home_env_count[NUM_LAYERS];
 static uint8_t home_env_npts[NUM_LAYERS] = { 0xFFu, 0xFFu };
 static uint32_t home_env_last_sample_ms;
 static uint32_t home_env_last_visible_ms;
+static uint32_t home_env_last_signal_ms;
 
 static void home_env_reset_layer(int l)
 {
@@ -3333,16 +3338,23 @@ static void home_env_reset_layer(int l)
 
 static int home_env_active(void)
 {
+    uint32_t now = plat_ms();
     int l, j;
     for (l = 0; l < NUM_LAYERS; l++) {
         const GenSt *g = &S.layer[l].g;
         int n = g->npts;
         if (n > MAX_PTS) n = MAX_PTS;
-        for (j = 0; j < n; j++)
-            if (g->e[j] > 0.003f || g->em[j] > 0.003f)
+        for (j = 0; j < n; j++) {
+            if (g->e[j] > 0.003f || g->em[j] > 0.003f) {
+                home_env_last_signal_ms = now;
                 return 1;
+            }
+        }
     }
-    return 0;
+
+    /* Let the 1.2-second history scroll out after the live signal ends. */
+    return home_env_last_signal_ms &&
+           (uint32_t)(now - home_env_last_signal_ms) < 1200u;
 }
 
 static void draw_home_envelope_traces(void)
@@ -3357,7 +3369,7 @@ static void draw_home_envelope_traces(void)
             home_env_reset_layer(l);
             home_env_npts[l] = 0xFFu;
         }
-        home_env_last_sample_ms = now - 50u;
+        home_env_last_sample_ms = now - HOME_ENV_INTERVAL_MS;
     }
     home_env_last_visible_ms = now;
 
@@ -3371,8 +3383,8 @@ static void draw_home_envelope_traces(void)
         }
     }
 
-    /* One UI sample every 50 ms; no DSP work or audio-path changes. */
-    if (now - home_env_last_sample_ms >= 50u) {
+    /* One UI sample every 10 ms; no DSP work or audio-path changes. */
+    if ((uint32_t)(now - home_env_last_sample_ms) >= HOME_ENV_INTERVAL_MS) {
         for (l = 0; l < NUM_LAYERS; l++) {
             const GenSt *g = &S.layer[l].g;
             int n = g->npts;
@@ -3392,22 +3404,42 @@ static void draw_home_envelope_traces(void)
         home_env_last_sample_ms = now;
     }
 
-    /* Eight 24-pixel traces per row; unused point slots remain pure black. */
+    /*
+     * Four rows of four wide traces:
+     * L1 points 1-4, L1 points 5-8, L2 points 1-4, L2 points 5-8.
+     * Each display column shows the peak of its corresponding history samples.
+     */
     for (l = 0; l < NUM_LAYERS; l++) {
         const GenSt *g = &S.layer[l].g;
         int n = g->npts;
         int count = home_env_count[l];
         int first = (home_env_head[l] + HOME_ENV_SAMPLES - count) % HOME_ENV_SAMPLES;
-        int32_t row_y = l == 0 ? 73 : 86;
         uint16_t colour = mi == l ? C_WHITE : (l == 0 ? C_HI : C_AMB);
         if (n > MAX_PTS) n = MAX_PTS;
+
         for (j = 0; j < n; j++) {
-            int32_t x0 = 3 + j * 30;
-            for (k = 0; k < count; k++) {
-                int index = (first + k) % HOME_ENV_SAMPLES;
-                int v = home_env_hist[l][j][index];
-                int32_t y = row_y + 9 - ((v * 8 + 127) / 255);
-                cv_rect(x0 + k, y, 1, 1, colour);
+            int col = j & 3;
+            int row = l * 2 + (j >> 2);
+            int32_t x0 = 3 + col * 59;
+            int32_t row_y = 1 + row * 24;
+            int pixels = (count * HOME_ENV_WIDTH + HOME_ENV_SAMPLES - 1) /
+                         HOME_ENV_SAMPLES;
+
+            for (k = 0; k < pixels; k++) {
+                int a = (k * count) / pixels;
+                int b = ((k + 1) * count) / pixels;
+                int s, peak = 0;
+                if (b <= a) b = a + 1;
+                for (s = a; s < b; s++) {
+                    int index = (first + s) % HOME_ENV_SAMPLES;
+                    int v = home_env_hist[l][j][index];
+                    if (v > peak) peak = v;
+                }
+                {
+                    int32_t y = row_y + HOME_ENV_HEIGHT - 1 -
+                        ((peak * (HOME_ENV_HEIGHT - 1) + 127) / 255);
+                    cv_rect(x0 + k, y, 1, 1, colour);
+                }
             }
         }
     }
@@ -4160,7 +4192,7 @@ void app_frame(void)
             else draw_footer();
             parts &= (uint8_t)(parts - 1u);
         } else if ((ui.page == PG_HOME && !ui.map_view && !map && home_env_active() &&
-                    now - last_draw >= (slow ? 250u : 50u)) ||
+                    now - last_draw >= (slow ? 250u : 10u)) ||
                    (ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
