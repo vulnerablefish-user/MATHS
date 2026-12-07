@@ -2889,6 +2889,29 @@ static void encoders_in(void)
             e[EN_ALGO] = 0;
         }
     }
+    /* SEL + performance knobs on Perform Home / Map: edit the Envelope page
+       of the layer currently receiving keyboard input. Both / Drums safely consume
+       the turn without changing either macros or envelope parameters. */
+    if (ui.page == PG_HOME && (ui.sel_pending || ui.sel_used)) {
+        int dest = (int)set.keys_to;
+        int ids[4];
+        ids[0] = dest == 0 ? P_G1_ENV : P_G2_ENV;
+        ids[1] = dest == 0 ? P_G1_ERATE : P_G2_ERATE;
+        ids[2] = dest == 0 ? P_G1_CONTOUR : P_G2_CONTOUR;
+        ids[3] = dest == 0 ? P_G1_ROUTE : P_G2_ROUTE;
+        for (k = 0; k < 4u; k++) {
+            int32_t d = e[EN_K1 + k];
+            if (d) {
+                ui.sel_used = 1;
+                ui.sel_pending = 0;
+                if (dest == 0 || dest == 1) {
+                    edit_param(ids[k], d);
+                    item_say(ids[k]);
+                }
+                e[EN_K1 + k] = 0;
+            }
+        }
+    }
     /* PRESET (the style) and ALGO (the seed) show their choice at once and roll once the knob rests: a fast turn
        through five seeds is one roll, not five rebuilds */
     if (e[EN_PRESET]) {
