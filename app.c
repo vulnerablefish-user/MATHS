@@ -3612,7 +3612,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             for (i = 0; i < S.eng.n_nodes && i < MAX_NODES; i++) {
                 const Node *nd = &S.eng.node[i];
                 int semitone = (int)(nd->lre * 12.0f + 0.5f);
-                int pc = ((semitone % 12) + 12) % 12;
+                int pc = ((root_pc + semitone) % 12 + 12) % 12;
                 uint32_t bit = 1u << i;
                 uint16_t pc_bit = (uint16_t)(1u << pc);
 
