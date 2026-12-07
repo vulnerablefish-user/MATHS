@@ -1641,23 +1641,11 @@ static float norm_of(int id)
 static void transpose_root(int steps)
 {
     const ParamMeta *m = &g_param_meta[P_ROOT];
-    int n = S.scale.n, degree, octave, root, delta, next;
+    int root, next;
     float nv;
 
-    if (S.scale.series || n <= 0)
-        return;
-
     root = (int)(real_of(P_ROOT, norm_of(P_ROOT)) + 0.5f);
-    octave = steps / n;
-    degree = steps % n;
-    if (degree < 0) {
-        degree += n;
-        octave--;
-    }
-
-    delta = 12 * octave +
-            (int)(12.0f * fm_log2f(S.scale.et[degree]) + 0.5f);
-    next = clamp(root + delta, (int)m->lo, (int)m->hi);
+    next = clamp(root + steps, (int)m->lo, (int)m->hi);
     if (next == root)
         return;
 
@@ -2516,8 +2504,7 @@ static void keys_in(uint32_t keys)
                 if (step) {
                     ui.sel_used = 1;
                     ui.sel_pending = 0;
-                    if (!S.scale.series)
-                        transpose_root(step);
+                    transpose_root(step);
                     continue;
                 }
             }
