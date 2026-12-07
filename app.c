@@ -949,6 +949,7 @@ static const char *const STYLE_N[] = {
 };
 typedef char style_n_all[sizeof STYLE_N / sizeof STYLE_N[0] == NUM_STYLES ? 1 : -1];
 static const char *const KEYS_N[] = {"Layer 1", "Layer 2", "Both layers", "Drums"};
+static const char *const KEYS_SHORT_N[] = {"L1", "L2", "Both", "Drum"};
 static const char *const REG_N[] = {"Octave down", "As tuned", "Octave up"};
 
 static const char *const LFO_N[] = {"Sine", "Triangle", "Saw", "Square", "Step random", "Smooth random", "Chaos",
@@ -2844,6 +2845,20 @@ static void encoders_in(void)
     uint32_t k;
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
+    /* SEL + Select on the full-screen Map: cycle the performance-key destination. */
+    if (ui.page == PG_HOME && ui.map_view && !perf_map_shown() &&
+        (ui.sel_pending || ui.sel_used) && e[EN_SELECT]) {
+        int next = ((int)set.keys_to + e[EN_SELECT]) % 4;
+        if (next < 0) next += 4;
+        set.keys_to = (uint8_t)next;
+        cmd(C_KEYS, set.keys_to, 0, 0.0f, 0);
+        set_dirty = 1;
+        ui.sel_used = 1;
+        ui.sel_pending = 0;
+        app_say("Keys", KEYS_SHORT_N[set.keys_to]);
+        ui.redraw = 1;
+        e[EN_SELECT] = 0;
+    }
     /* SEL + Presets / Algorithm: change the point count of each layer. */
     if (ui.page == PG_HOME && (ui.sel_pending || ui.sel_used)) {
         if (e[EN_PRESET]) {
@@ -3662,9 +3677,9 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 text_cat(points, part);
                 cv_text(2, chromatic_y, &FONT_S, points, C_WHITE);
 
-                /* Temporary fixed reference; variable groove meter is a separate investigation. */
-                cv_text(238 - text_w(&FONT_S, "4/4"),
-                        chromatic_y, &FONT_S, "4/4", C_WHITE);
+                /* Current performance-key destination, aligned with the chromatic note row. */
+                cv_text(238 - text_w(&FONT_S, KEYS_SHORT_N[S.keys_to]),
+                        chromatic_y, &FONT_S, KEYS_SHORT_N[S.keys_to], C_WHITE);
             }
         }
 
