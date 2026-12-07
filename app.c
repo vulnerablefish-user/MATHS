@@ -3298,6 +3298,9 @@ static void draw_macro_knob(int32_t cx, float value, float mod,
             &FONT_T, label, hot ? C_WHITE : C_GRAY);
 }
 
+/* Perform's rotating information slot: 0 Style, 1 Seed, 2 Motions. */
+static uint8_t home_info_index;
+
 static void draw_home(void)
 {
     int i;
@@ -3362,32 +3365,6 @@ static void draw_home(void)
         text_cat(t, u);
     }
     clip_text(116, 19, 122, &FONT_XS, t, C_GRAY);
-    /* the two layers' functions */
-    {   /* both playing: "Orbit / Drift"; routed: the carrier, then how the modulator acts on it, e.g. "Lorenz x Euclid"
-           (Multiplies), "Lorenz + Euclid" (Adds), "Lorenz on Orbit" (Moves) */
-        int mi = gen_modulator(&S);
-        if (mi < 0) { text_cpy(t, gen_name(pint(&S, P_G1_FUNC)), sizeof t); text_cat(t, " / "); text_cat(t, gen_name(pint(&S, P_G2_FUNC))); }
-        else {
-            int ro = pint(&S, LP(mi, P_G1_ROUTE));
-            text_cpy(t, gen_name(pint(&S, LP(1 - mi, P_G1_FUNC))), sizeof t);
-            text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
-            text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
-        }
-    }
-    clip_text(116, 35, 122, &FONT_XS, t, ui.mute[2] ? C_DIM : C_AMB);
-    t[0] = 0;
-    if (set.last_patch >= 0) {
-        char u[8];
-        text_cat(t, "patch ");
-        slot_name(set.last_patch, u);
-        text_cat(t, u);
-    } else {
-        char u[12];
-        text_cat(t, "#");
-        int_text((int32_t)S.seed, u);
-        text_cat(t, u);
-    }
-    clip_text(116, 51, 122, &FONT_B, t, C_WHITE);
     /* the state of the performance keys, as chips */
     {
         static const char *const CH[] = {"LATCH", "FREEZE", "FILL"};
@@ -3420,8 +3397,30 @@ static void draw_home(void)
             cv_text(x + 2, 91, &FONT_T, sc, C_HI);
         }
     }
-    /* The chromatic map is the scale reference; keep the style name prominent. */
-    clip_text(6, 120, 228, &FONT_B, STYLE_N[S.style % NUM_STYLES], C_GRAY);
+    /* The chromatic map is the scale reference; rotate the freed information into this slot. */
+    if (home_info_index == 0) {
+        clip_text(6, 120, 228, &FONT_B, STYLE_N[S.style % NUM_STYLES], C_GRAY);
+    } else if (home_info_index == 1) {
+        char u[12];
+        text_cpy(t, "#", sizeof t);
+        int_text((int32_t)S.seed, u);
+        text_cat(t, u);
+        clip_text(6, 120, 228, &FONT_B, t, C_WHITE);
+    } else {
+        /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
+        int mi = gen_modulator(&S);
+        if (mi < 0) {
+            text_cpy(t, gen_name(pint(&S, P_G1_FUNC)), sizeof t);
+            text_cat(t, " / ");
+            text_cat(t, gen_name(pint(&S, P_G2_FUNC)));
+        } else {
+            int ro = pint(&S, LP(mi, P_G1_ROUTE));
+            text_cpy(t, gen_name(pint(&S, LP(1 - mi, P_G1_FUNC))), sizeof t);
+            text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
+            text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
+        }
+        clip_text(6, 120, 228, &FONT_B, t, ui.mute[2] ? C_DIM : C_AMB);
+    }
     cv_blit(0, 36);
 }
 
@@ -3970,7 +3969,23 @@ void app_frame(void)
         }
     }
     static uint32_t last_draw, last_bt;
+    static uint32_t home_info_t;
+    static uint8_t home_info_active;
     uint32_t now = plat_ms();
+    uint8_t home_info_changed = 0;
+    if (ui.page == PG_HOME && !ui.map_view && !perf_map_shown()) {
+        if (!home_info_active) {
+            home_info_active = 1;
+            home_info_index = 0;
+            home_info_t = now;
+        } else if ((uint32_t)(now - home_info_t) >= 1000u) {
+            home_info_t = now;
+            home_info_index = (uint8_t)((home_info_index + 1u) % 3u);
+            home_info_changed = 1;
+        }
+    } else {
+        home_info_active = 0;
+    }
     static uint32_t vocab_seen;
     if (vocab_seen != S.vocab_generation) {
         vocab_seen = S.vocab_generation;
@@ -4040,6 +4055,8 @@ void app_frame(void)
                 parts = 0;
                 draw();
             }
+        } else if (home_info_changed) {
+            draw_main();                  /* only the Perform area; header and knobs stay untouched */
         } else if (parts && !ui.map_view) {
             if (parts & 1u) draw_header();
             else if (parts & 2u) draw_main();
