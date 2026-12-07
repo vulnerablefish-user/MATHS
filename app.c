@@ -2914,9 +2914,9 @@ static void encoders_in(void)
             e[EN_ALGO] = 0;
         }
     }
-    /* Sequence chord controls take priority over the Envelope shortcut while either layer is in Sequence.
-       SEL+A selects the formula; SEL+B selects voicing. Both settings are shared by both layers. */
-    if (ui.page == PG_HOME && (ui.sel_pending || ui.sel_used) &&
+    /* GLO + K1/K2 on Perform Home / Map: Sequence chord formula and voicing.
+       Consume GLO's pending tap so releasing it does not open the Pad page. */
+    if (ui.page == PG_HOME && ui.glo_pending && (ui.btn & (1u << B_GLO)) &&
         (pint(&S, P_G1_FUNC) == GEN_SEQUENCE || pint(&S, P_G2_FUNC) == GEN_SEQUENCE)) {
         if (e[EN_K1]) {
             int v = ((int)seq_formula_ui + e[EN_K1]) % NUM_SEQ_CHORDS;
@@ -2927,7 +2927,7 @@ static void encoders_in(void)
             } else {
                 app_say("Sequence chord", "Queue busy");
             }
-            ui.sel_used = 1; ui.sel_pending = 0;
+            ui.glo_pending = 0;
             e[EN_K1] = 0; ui.edit_t[0] = plat_ms(); ui.redraw = 1;
         }
         if (e[EN_K2]) {
@@ -2939,7 +2939,7 @@ static void encoders_in(void)
             } else {
                 app_say("Sequence voicing", "Queue busy");
             }
-            ui.sel_used = 1; ui.sel_pending = 0;
+            ui.glo_pending = 0;
             e[EN_K2] = 0; ui.edit_t[1] = plat_ms(); ui.redraw = 1;
         }
     }
