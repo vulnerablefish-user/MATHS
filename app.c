@@ -3298,7 +3298,7 @@ static void draw_macro_knob(int32_t cx, float value, float mod,
             &FONT_T, label, hot ? C_WHITE : C_GRAY);
 }
 
-/* Perform's rotating information slot: 0 Style, 1 Seed, 2 Motions. */
+/* Perform's rotating information slot: 0 Style, 1 Seed, 2 Motions, 3 Surface. */
 static uint8_t home_info_index;
 
 static void draw_home(void)
@@ -3414,6 +3414,10 @@ static void draw_home(void)
             text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
         }
         clip_text(6, 120, 228, &FONT_B, t, ui.mute[2] ? C_DIM : C_AMB);
+    } else {
+        char u[16];
+        value_text(P_SURFACE, S.base[P_SURFACE], u, sizeof u);
+        clip_text(6, 120, 228, &FONT_B, u, C_HI);
     }
     cv_blit(0, 36);
 }
@@ -3974,7 +3978,7 @@ void app_frame(void)
             home_info_t = now;
         } else if ((uint32_t)(now - home_info_t) >= 1000u) {
             home_info_t = now;
-            home_info_index = (uint8_t)((home_info_index + 1u) % 3u);
+            home_info_index = (uint8_t)((home_info_index + 1u) % 4u);
             home_info_changed = 1;
         }
     } else {
