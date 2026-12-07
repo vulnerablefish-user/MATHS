@@ -3504,6 +3504,9 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             for (p = 0; p + 1 < S.eng.n_nodes && p + 1 < MAX_NODES; p++) {
                 const Node *a = &S.eng.node[p];
                 const Node *b = &S.eng.node[p + 1];
+                /* Show pitch-order connections only within the root octave. */
+                if (a->oct != 0 || b->oct != 0)
+                    continue;
                 float ax = a->x, ay = a->y;
                 float dx = b->x - ax, dy = b->y - ay;
                 float bx, by;
