@@ -313,6 +313,30 @@ DSP_CTL static void prep(const Synth *s, int l, int j) {
 }
 DSP_INL void ncache(int l, int i, float *x, float *y) { *x = g_nx[l][i]; *y = g_ny[l][i]; }
 
+/* Sequence harmonisation: scale-degree offsets from the recorded note (0 = degree 1).
+   Series scales use the same ascending pool; their octave span is four generator positions,
+   matching the series voicing used by GEN_CHORDS. */
+static const uint8_t SEQ_CHORD_DEG[13][4] = {
+    {0, 0, 0, 0},       /* None */
+    {0, 2, 4, 0},       /* 1-3-5 */
+    {0, 3, 4, 0},       /* 1-4-5 */
+    {0, 2, 5, 0},       /* 1-3-6 */
+    {0, 3, 5, 0},       /* 1-4-6 */
+    {0, 1, 4, 0},       /* 1-2-5 */
+    {0, 2, 3, 0},       /* 1-3-4 */
+    {0, 2, 4, 6},       /* 1-3-5-7 */
+    {0, 2, 4, 5},       /* 1-3-5-6 */
+    {0, 3, 4, 6},       /* 1-4-5-7 */
+    {0, 2, 5, 7},       /* 1-3-6-8 */
+    {0, 3, 5, 7},       /* 1-4-6-8 */
+    {0, 2, 4, 7}        /* 1-3-5-8 */
+};
+static const uint8_t SEQ_CHORD_N[13] = {1, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4};
+
+DSP_INL int seq_chord_count(uint8_t formula) {
+    return formula < 13u ? (int)SEQ_CHORD_N[formula] : 1;
+}
+
 /* ---------------- the motions ---------------- */
 /* point j's position (generator coordinates) and the motion's third coordinate (0..1), now. tc: the motion's clock in
    cycles; off: the point's offset along the motion (Spread); dtc: cycles this tick (for the flows) */
@@ -532,8 +556,34 @@ DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float 
             int note = L->vocab_notes[g->seq_pos];
             if (note >= g_nord[l]) {
                 *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
-            } else {
+            } else if ((s->seq_chord_formula == 0u || s->seq_chord_formula >= 13u)) {
+                /* None: preserve the original one-point Sequence path exactly. */
                 ncache(l, note, x, y); *h = 1.f; g->mgn[j] = 1.f;
+            } else {
+                int root_rank = -1, formula = s->seq_chord_formula;
+                int count = seq_chord_count((uint8_t)formula);
+                int octave_span = s->scale.series ? 4 : (s->scale.n > 0 ? s->scale.n : 5);
+                for (int r = 0; r < g_nord[l]; r++) {
+                    if (g_ord[l][r] == (uint8_t)note) { root_rank = r; break; }
+                }
+                if (root_rank < 0 || j >= count) {
+                    *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
+                } else {
+                    int octave_shift = 0;
+                    if (s->seq_voicing == 1u) {
+                        /* Spread: alternate chord tones up one octave. */
+                        if (j & 1) octave_shift = octave_span;
+                    } else if (s->seq_voicing == 2u) {
+                        /* Open: each successive upper tone moves another octave out. */
+                        octave_shift = j * octave_span;
+                    }
+                    int rank = root_rank + (int)SEQ_CHORD_DEG[formula][j] + octave_shift;
+                    if (rank < 0 || rank >= g_nord[l]) {
+                        *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
+                    } else {
+                        ncache(l, g_ord[l][rank], x, y); *h = 1.f; g->mgn[j] = 1.f;
+                    }
+                }
             }
         }
     } break;
@@ -593,7 +643,8 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     float snd = (s->transport && !s->mute_seq) ? 1.f : 0.f;
     float run = s->gen_still ? snd : 1.f;
     if (func == GEN_SEQUENCE) {
-        npts = 1; spread = 0.f;
+        npts = seq_chord_count(s->seq_chord_formula);
+        spread = 0.f;
         sequence_clock(g, L, m, dt, rate, bar, snd);
     }
     float lvl = .35f + .65f * energy;
