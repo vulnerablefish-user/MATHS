@@ -1492,6 +1492,7 @@ static struct {
     uint8_t sel_pending, sel_used;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t oct_pending, oct_combo;     /* defer OCT +/- until release; both together form a gesture */
+    uint8_t sel_oct_combo;              /* SEL + one OCT: scale navigation */
     char msg[2][40];
     uint32_t msg_until;
     uint8_t redraw;
@@ -2593,13 +2594,55 @@ static void oct_step(int b)             /* a single OCT press, applied on releas
     app_say("Octaves", t);
 }
 
+static void scale_step(int det)
+{
+    const ParamMeta *m = &g_param_meta[P_SCALE];
+    int n = scale_count(), k;
+    float nv;
+    char t[40];
+    if (n <= 0)
+        return;
+    k = (int)(norm_of(P_SCALE) * (float)n);
+    if (k >= n) k = n - 1;
+    k = (k + det + n) % n;
+    nv = ((float)k + 0.5f) / (float)n;
+    /* Match edit_param()'s normal queue/structural handling, but wrap the index. */
+    if (m->structural) {
+        if (ui.pend_id >= 0 && ui.pend_id != P_SCALE)
+            cmd(C_PARAM, 0, (uint32_t)ui.pend_id, ui.pend_v, 0);
+        ui.pend_id = P_SCALE;
+        ui.pend_v = nv;
+        ui.pend_t = plat_ms();
+    } else {
+        cmd(C_PARAM, 0, P_SCALE, nv, 0);
+        S.target[P_SCALE] = nv;
+    }
+    value_text(P_SCALE, norm_of(P_SCALE), t, sizeof t);
+    app_say("Scale", t);
+    ui.redraw = 1;
+}
+
 static void buttons_in(uint32_t btn)
 {
     uint32_t b, now = plat_ms() | 1u;
     uint32_t down = btn & ~ui.btn, up = ui.btn & ~btn;
     uint32_t oct_mask = (1u << B_OCTDN) | (1u << B_OCTUP);
+    /* SEL + one OCT: scale navigation. The two-OCT Vocabulary gesture
+       keeps priority when both OCT buttons are pressed together. */
+    if (!ui.sel_oct_combo && !ui.oct_combo &&
+        !ui.rec_t && !ui.save_t && !(btn & (1u << B_SAVE)) &&
+        (btn & (1u << B_SEL)) &&
+        ((btn & oct_mask) == (1u << B_OCTDN) ||
+         (btn & oct_mask) == (1u << B_OCTUP)) &&
+        ((down & oct_mask) || (ui.oct_pending && (down & (1u << B_SEL))))) {
+        ui.sel_oct_combo = 1;
+        ui.sel_used = 1;
+        ui.sel_pending = 0;
+        ui.oct_pending = (btn & (1u << B_OCTUP)) ? 2 : 1;
+    }
+
     /* Recognise the pair before processing either individual button. */
-    if (!ui.oct_combo && !(btn & (1u << B_SAVE)) &&
+    if (!ui.sel_oct_combo && !ui.oct_combo && !(btn & (1u << B_SAVE)) &&
         (btn & oct_mask) == oct_mask) {
         ui.oct_combo = 1;
         ui.oct_pending = 0;
@@ -2625,7 +2668,7 @@ static void buttons_in(uint32_t btn)
         case B_SAVE: ui.save_t = now; ui.save_used = 0; break;
         case B_PLAY: ui.play_t = now; ui.play_used = 0; ui.redraw = 1; break;
         case B_OCTDN: case B_OCTUP:
-            if (ui.oct_combo) break;
+            if (ui.sel_oct_combo || ui.oct_combo) break;
             if (ui.save_t || (btn & (1u << B_SAVE))) {
                 ui.save_used = 1;
                 if (b == B_OCTUP) keep_settings();
@@ -2652,6 +2695,8 @@ static void buttons_in(uint32_t btn)
             pg = page_of_button(b);
             if (pg < 0)
                 break;
+            if (b == B_SEL && ui.sel_oct_combo)
+                break;                              /* consumed by SEL + OCT scale navigation */
             if (b == B_SEL && !ui.rec_t && !ui.save_t) {
                 ui.sel_pending = 1;
                 ui.sel_used = 0;
@@ -2769,8 +2814,16 @@ static void buttons_in(uint32_t btn)
         ui.play_t = 0;
         ui.redraw = 1;
     }
+    /* SEL+OCT completes on OCT release; SEL may already have been released. */
+    if (ui.sel_oct_combo && (up & oct_mask)) {
+        int pending = ui.oct_pending;
+        ui.oct_pending = 0;
+        ui.sel_oct_combo = 0;
+        if (pending)
+            scale_step(pending == 2 ? 1 : -1);
+    }
     /* A pair ends on the first release, but stays latched until both are up. */
-    if (ui.oct_combo && (up & oct_mask)) {
+    else if (ui.oct_combo && (up & oct_mask)) {
         if (!(btn & oct_mask)) ui.oct_combo = 0;
     } else if (!ui.oct_combo && (up & oct_mask) && ui.oct_pending) {
         int pending = ui.oct_pending;
