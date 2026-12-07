@@ -1470,9 +1470,9 @@ static const page_t PAGES[NPG] = {
 
 /* the performance keys, on the white keys while PLAY is held */
 enum { PK_S1, PK_S2, PK_S3, PK_S4, PK_TAP, PK_FILL, PK_FREEZE, PK_LATCH, PK_MBANK, PK_MPAD, PK_MSEQ, PK_MDRUM, PK_UNDO,
-       PK_PANIC, PK_DKEYS, PK_NONE };
+       PK_PANIC, PK_DKEYS, PK_LOCK, PK_NONE };
 static const char *const PK_N[] = {"Scene 1", "Scene 2", "Scene 3", "Scene 4", "Tap", "Fill", "Freeze",
-                                   "Latch", "Layer 1", "Layer 2", "Generators", "Drums", "Undo", "Panic", "Drum keys"};
+                                   "Latch", "Layer 1", "Layer 2", "Generators", "Drums", "Undo", "Panic", "Drum keys", "Lock"};
 static const uint8_t WK[16] = PLAT_WHITE_KEYS;
 static const uint8_t BK[11] = PLAT_BLACK_KEYS;
 
@@ -2388,6 +2388,17 @@ static void perf_key(int pk, int down)
             app_say("Fill", "while held");
         return;
     }
+    if (pk == PK_LOCK) {
+        if (!down) {
+            int on = pint(&S, P_RH_ENGINE) != RH_LOCK;
+            float nv = on ? 0.75f : 0.25f;
+            cmd(C_PARAM, 0, P_RH_ENGINE, nv, 0);
+            S.target[P_RH_ENGINE] = nv;
+            scene_cur = 0xFF;
+            app_say("Rhythm", rh_engine_name(on ? RH_LOCK : RH_THRESHOLD));
+        }
+        return;
+    }
     if (!down)
         return;
     switch (pk) {
@@ -2530,8 +2541,8 @@ static void keys_in(uint32_t keys)
             }
         } else if (!(keys & bit) && (ui.keys & bit)) {
             int pk = perf_key_of(k);
-            if (pk == PK_FILL || (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk]))
-                perf_key(pk, 0);          /* (the fill and the scenes act on release, wherever PLAY is) */
+            if (pk == PK_FILL || pk == PK_LOCK || (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk]))
+                perf_key(pk, 0);          /* fill, Lock and scenes act on release, wherever PLAY is */
             if (key_node[k] >= 0 && !(latched & bit)) {
                 cmd(C_NOTE, 0, (uint32_t)key_node[k], 0.0f, 0);
                 mo_key((int)k, -1, 0, 0);
@@ -3306,9 +3317,6 @@ static void draw_home(void)
     int i;
     char t[48];
     cv_begin(240, 144, C_BLACK);
-    /* the rhythm's engine */
-    text_cpy(t, rh_engine_name(pint(&S, P_RH_ENGINE)), sizeof t);
-    clip_text(116, 19, 122, &FONT_XS, t, C_GRAY);
     /* the state of the performance keys, as chips */
     {
         static const char *const CH[] = {"LATCH", "FREEZE", "FILL"};
@@ -3652,6 +3660,7 @@ static void draw_perf_map(void)          /* PLAY held: what each white key does,
         else if (i == PK_FILL) on = ui.fill;
         else if (i == PK_FREEZE) on = (S.target[P_RV_FREEZE] >= 0.5f);
         else if (i == PK_LATCH) on = ui.latch;
+        else if (i == PK_LOCK) on = pint(&S, P_RH_ENGINE) == RH_LOCK;
         else if (i == PK_MDRUM) on = !pint(&S, P_DR_ON);
         else if (i == PK_DKEYS) on = set.keys_to == 3;
         else if (mute) on = ui.mute[i - PK_MBANK];
@@ -3664,9 +3673,6 @@ static void draw_perf_map(void)          /* PLAY held: what each white key does,
         if (i <= PK_S4 && (scene_set >> i & 1u))
             rtext(x + 52, y + 2, &FONT_T, "SET", on ? C_BLACK : C_HI);
     }
-    cv_text(184, 110, &FONT_T, "Hold a", C_DIM);
-    cv_text(184, 122, &FONT_T, "scene:", C_DIM);
-    cv_text(184, 134, &FONT_T, "store", C_DIM);
     cv_blit(0, 36);
 }
 
@@ -3867,7 +3873,8 @@ static void lights(void)
     } else if (ui.btn >> B_PLAY & 1u) {  /* the performance keys: the ones that do something, the ones on */
         for (k = 0; k < PK_NONE; k++) {
             int on = k <= PK_S4 ? scene_cur == k : k == PK_FILL ? ui.fill : k == PK_FREEZE ? (S.target[P_RV_FREEZE] >= 0.5f) :
-                     k == PK_LATCH ? ui.latch : (k >= PK_MBANK && k <= PK_MSEQ) ? ui.mute[k - PK_MBANK] :
+                     k == PK_LATCH ? ui.latch : k == PK_LOCK ? pint(&S, P_RH_ENGINE) == RH_LOCK :
+                     (k >= PK_MBANK && k <= PK_MSEQ) ? ui.mute[k - PK_MBANK] :
                      k == PK_MDRUM ? !pint(&S, P_DR_ON) : k == PK_DKEYS ? set.keys_to == 3 : 0;
             if (on)
                 keys |= 1u << WK[k];
