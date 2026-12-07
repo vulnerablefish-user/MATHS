@@ -3374,8 +3374,8 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
     const int32_t X0 = 8, Y0 = 8, W = 224, H = 208;
 
     /* FULL_MAP_TRAILS_V1: static history of actual generator positions. */
-    static uint8_t trail_x[NUM_LAYERS][MAX_PTS][24];
-    static uint8_t trail_y[NUM_LAYERS][MAX_PTS][24];
+    static uint8_t trail_x[NUM_LAYERS][MAX_PTS][48];
+    static uint8_t trail_y[NUM_LAYERS][MAX_PTS][48];
     static uint8_t trail_count[NUM_LAYERS][MAX_PTS];
     static uint8_t trail_head[NUM_LAYERS][MAX_PTS];
     static uint8_t trail_npts[NUM_LAYERS];
@@ -3396,11 +3396,11 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
         }
         trail_started = 1;
         sample_trail = 1;
-    } else if ((uint32_t)(trail_now - trail_last_ms) >= 100u) {
+    } else if ((uint32_t)(trail_now - trail_last_ms) >= 50u) {
         sample_trail = 1;
     }
 
-    /* Sample once per 100 ms, not once per strip or incidental redraw. */
+    /* Sample once per 50 ms, not once per strip or incidental redraw. */
     if (sample_trail) {
         int l, j;
         for (l = 0; l < NUM_LAYERS; l++) {
@@ -3424,8 +3424,8 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                     (int32_t)(fm_clampf(g->qx[j], 0.0f, 1.0f) * (float)(W - 1)));
                 trail_y[l][j][head] = (uint8_t)(Y0 +
                     (int32_t)(fm_clampf(g->qy[j], 0.0f, 1.0f) * (float)(H - 1)));
-                trail_head[l][j] = (uint8_t)((head + 1u) % 24u);
-                if (trail_count[l][j] < 24u)
+                trail_head[l][j] = (uint8_t)((head + 1u) % 48u);
+                if (trail_count[l][j] < 48u)
                     trail_count[l][j]++;
             }
         }
@@ -3483,10 +3483,10 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             for (l = 0; l < NUM_LAYERS; l++) {
                 for (j = 0; j < trail_npts[l]; j++) {
                     int count = trail_count[l][j];
-                    int first = (trail_head[l][j] + 24 - count) % 24;
+                    int first = (trail_head[l][j] + 48 - count) % 48;
                     uint16_t colour = l == 0 ? C_HI : C_AMB;
                     for (k = 0; k < count; k++) {
-                        int index = (first + k) % 24;
+                        int index = (first + k) % 48;
                         int32_t px = trail_x[l][j][index];
                         int32_t py = (int32_t)trail_y[l][j][index] - y0;
                         if (py >= 0 && py < 80)
