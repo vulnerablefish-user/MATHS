@@ -2839,6 +2839,8 @@ static void macro_targets(int m, char *b, int max)
     text_cat(b, " parameters");
 }
 
+static int perf_map_shown(void);
+
 static void encoders_in(void)
 {
     int32_t e[NE];
