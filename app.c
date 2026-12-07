@@ -3312,11 +3312,113 @@ static void draw_macro_knob(int32_t cx, float value, float mod,
 /* Perform's rotating information slot: 0 Style, 1 Seed, 2 Motions, 3 Surface. */
 static uint8_t home_info_index;
 
+/* HOME_ENVELOPE_TRACES_V1: UI-only history of the per-point envelope outputs. */
+#define HOME_ENV_SAMPLES 24
+static uint8_t home_env_hist[NUM_LAYERS][MAX_PTS][HOME_ENV_SAMPLES];
+static uint8_t home_env_head[NUM_LAYERS];
+static uint8_t home_env_count[NUM_LAYERS];
+static uint8_t home_env_npts[NUM_LAYERS] = { 0xFFu, 0xFFu };
+static uint32_t home_env_last_sample_ms;
+static uint32_t home_env_last_visible_ms;
+
+static void home_env_reset_layer(int l)
+{
+    int j, k;
+    for (j = 0; j < MAX_PTS; j++)
+        for (k = 0; k < HOME_ENV_SAMPLES; k++)
+            home_env_hist[l][j][k] = 0;
+    home_env_head[l] = 0;
+    home_env_count[l] = 0;
+}
+
+static int home_env_active(void)
+{
+    int l, j;
+    for (l = 0; l < NUM_LAYERS; l++) {
+        const GenSt *g = &S.layer[l].g;
+        int n = g->npts;
+        if (n > MAX_PTS) n = MAX_PTS;
+        for (j = 0; j < n; j++)
+            if (g->e[j] > 0.003f || g->em[j] > 0.003f)
+                return 1;
+    }
+    return 0;
+}
+
+static void draw_home_envelope_traces(void)
+{
+    uint32_t now = plat_ms();
+    int l, j, k;
+    int mi = gen_modulator(&S);
+
+    /* A long absence from Home starts a fresh, clean history. */
+    if (!home_env_last_visible_ms || now - home_env_last_visible_ms > 300u) {
+        for (l = 0; l < NUM_LAYERS; l++) {
+            home_env_reset_layer(l);
+            home_env_npts[l] = 0xFFu;
+        }
+        home_env_last_sample_ms = now - 50u;
+    }
+    home_env_last_visible_ms = now;
+
+    /* Clear a layer's history if its active point count changes. */
+    for (l = 0; l < NUM_LAYERS; l++) {
+        int n = S.layer[l].g.npts;
+        if (n > MAX_PTS) n = MAX_PTS;
+        if (home_env_npts[l] != (uint8_t)n) {
+            home_env_reset_layer(l);
+            home_env_npts[l] = (uint8_t)n;
+        }
+    }
+
+    /* One UI sample every 50 ms; no DSP work or audio-path changes. */
+    if (now - home_env_last_sample_ms >= 50u) {
+        for (l = 0; l < NUM_LAYERS; l++) {
+            const GenSt *g = &S.layer[l].g;
+            int n = g->npts;
+            if (n > MAX_PTS) n = MAX_PTS;
+            for (j = 0; j < n; j++) {
+                float v = mi == l ? g->em[j] : g->e[j];
+                int q;
+                if (v < 0.0f) v = 0.0f;
+                if (v > 1.0f) v = 1.0f;
+                q = (int)(v * 255.0f + 0.5f);
+                home_env_hist[l][j][home_env_head[l]] = (uint8_t)q;
+            }
+            home_env_head[l] = (uint8_t)((home_env_head[l] + 1u) % HOME_ENV_SAMPLES);
+            if (home_env_count[l] < HOME_ENV_SAMPLES)
+                home_env_count[l]++;
+        }
+        home_env_last_sample_ms = now;
+    }
+
+    /* Eight 24-pixel traces per row; unused point slots remain pure black. */
+    for (l = 0; l < NUM_LAYERS; l++) {
+        const GenSt *g = &S.layer[l].g;
+        int n = g->npts;
+        int count = home_env_count[l];
+        int first = (home_env_head[l] + HOME_ENV_SAMPLES - count) % HOME_ENV_SAMPLES;
+        int32_t row_y = l == 0 ? 73 : 86;
+        uint16_t colour = mi == l ? C_WHITE : (l == 0 ? C_HI : C_AMB);
+        if (n > MAX_PTS) n = MAX_PTS;
+        for (j = 0; j < n; j++) {
+            int32_t x0 = 3 + j * 30;
+            for (k = 0; k < count; k++) {
+                int index = (first + k) % HOME_ENV_SAMPLES;
+                int v = home_env_hist[l][j][index];
+                int32_t y = row_y + 9 - ((v * 8 + 127) / 255);
+                cv_rect(x0 + k, y, 1, 1, colour);
+            }
+        }
+    }
+}
+
 static void draw_home(void)
 {
     int i;
     char t[48];
     cv_begin(240, 144, C_BLACK);
+    draw_home_envelope_traces();
 
     /* Rotating information stripe, centred above the performance-key chips. */
     if (home_info_index == 0) {
@@ -4057,7 +4159,9 @@ void app_frame(void)
             else if (parts & 2u) draw_main();
             else draw_footer();
             parts &= (uint8_t)(parts - 1u);
-        } else if ((ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
+        } else if ((ui.page == PG_HOME && !ui.map_view && !map && home_env_active() &&
+                    now - last_draw >= (slow ? 250u : 50u)) ||
+                   (ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
             last_draw = now;
