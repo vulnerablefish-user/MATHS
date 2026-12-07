@@ -3305,57 +3305,7 @@ static void draw_home(void)
 {
     int i;
     char t[48];
-    const int32_t X0 = 4, Y0 = 2, W = 104, H = 104;
     cv_begin(240, 144, C_BLACK);
-    /* the surface: each node where it sits, lit by how much it rings; the path's place a cross */
-    cv_rect(X0 - 1, Y0 - 1, W + 2, 1, C_LINE);
-    cv_rect(X0 - 1, Y0 + H, W + 2, 1, C_LINE);
-    cv_rect(X0 - 1, Y0, 1, H, C_LINE);
-    cv_rect(X0 + W, Y0, 1, H, C_LINE);
-    for (i = 0; i < S.eng.n_nodes && i < MAX_NODES; i++) {
-        const Node *nd = &S.eng.node[i];
-        int32_t x = X0 + (int32_t)(nd->x * (float)(W - 5)) + 1, y = Y0 + (int32_t)(nd->y * (float)(H - 5)) + 1;
-        float lv = nd->active ? fm_sqrtf(nd->level) * 40.0f : 0.0f;
-        uint16_t c = S.held[i] ? C_WHITE : lv > 0.5f ? C_HI : lv > 0.12f ? C_AMB : lv > 0.02f ? C_GRAY : C_DIM;
-        int32_t sz = lv > 0.5f || S.held[i] ? 5 : 3;
-        cv_rect(x - (sz - 3) / 2, y - (sz - 3) / 2, sz, sz, c);
-    }
-    {   /* the generators' points: layer 1 as crosses, layer 2 as dots, each brighter while its envelope is up */
-        int l, j;
-        for (l = 0; l < NUM_LAYERS; l++)
-            for (j = 0; j < S.layer[l].g.npts && j < MAX_PTS; j++) {
-                const GenSt *g = &S.layer[l].g;
-                int32_t x = X0 + (int32_t)(fm_clampf(g->qx[j], 0.0f, 1.0f) * (float)(W - 1));
-                int32_t y = Y0 + (int32_t)(fm_clampf(g->qy[j], 0.0f, 1.0f) * (float)(H - 1));
-                uint16_t c = g->e[j] > 0.3f ? C_WHITE : g->e[j] > 0.05f ? C_HI : C_GRAY;
-                if (l == 0) {
-                    cv_rect(x - 3, y, 7, 1, c);
-                    cv_rect(x, y - 3, 1, 7, c);
-                } else
-                    cv_rect(x - 1, y - 1, 3, 3, c);
-            }
-    }
-    /* the number of points in each layer */
-    {
-        char u[8], v[8];
-        text_cpy(t, "L1:", sizeof t);
-        int_text(S.layer[0].g.npts, u);
-        text_cat(t, u);
-        text_cat(t, " / L2:");
-        int_text(S.layer[1].g.npts, v);
-        text_cat(t, v);
-
-        if (text_w(&FONT_B, t) > 122) {
-            text_cpy(t, "L1:", sizeof t);
-            int_text(S.layer[0].g.npts, u);
-            text_cat(t, u);
-            text_cat(t, " / L2:");
-            int_text(S.layer[1].g.npts, v);
-            text_cat(t, v);
-
-        }
-    }
-    clip_text(116, 0, 122, &FONT_B, t, C_HI);
     /* the rhythm's engine */
     text_cpy(t, rh_engine_name(pint(&S, P_RH_ENGINE)), sizeof t);
     clip_text(116, 19, 122, &FONT_XS, t, C_GRAY);
