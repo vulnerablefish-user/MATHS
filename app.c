@@ -3317,61 +3317,15 @@ static void draw_home(void)
     int i;
     char t[48];
     cv_begin(240, 144, C_BLACK);
-    /* Uniform performance-key chips: latch, freeze, fill, rhythm lock, mutes. */
-    {
-        static const char *const CH[] = {
-            "LAT", "FRZ", "FILL", "LOCK", "L1", "L2", "GEN", "DRM"
-        };
-        int32_t x = 34;
-        if (scene_cur < NSCENE) {
-            char sc[8] = "SCN ";
-            sc[4] = (char)('1' + scene_cur);
-            sc[5] = 0;
-            cv_text(5, 103, &FONT_T, sc, C_HI);
-        }
-        for (i = 0; i < 8; i++) {
-            int off = 0;
-            int recording = 0;
-            int constrained = 0;
-            float fl = 0.0f;
-            uint16_t colour;
-            if (i == 0) off = !ui.latch;
-            else if (i == 1) off = S.target[P_RV_FREEZE] < 0.5f;
-            else if (i == 2) off = !ui.fill;
-            else if (i == 3) off = pint(&S, P_RH_ENGINE) != RH_LOCK;
-            else {
-                int m = i - 4;
-                off = m < 3 ? ui.mute[m] : !pint(&S, P_DR_ON);
-                if (m == 3) {
-                    int d;
-                    for (d = 0; d < NUM_DRUMS; d++)
-                        if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
-                }
-                recording = m < NUM_LAYERS && ui.vocab_recording &&
-                            (ui.vocab_targets & (1u << m));
-                constrained = m < NUM_LAYERS && !recording &&
-                              S.layer[m].vocab_on;
-            }
-            colour = off ? C_LINE :
-                     recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
-                     constrained ? C_WHITE :
-                     fl > 0.5f ? C_HI :
-                     i >= 4 ? C_AMB : C_HI;
-            cv_rect(x, 101, 24, 14, colour);
-            cv_text(x + (24 - text_w(&FONT_T, CH[i])) / 2, 102,
-                    &FONT_T, CH[i], C_BLACK);
-            x += 25;
-        }
-    }
-    /* The chromatic map is the scale reference; rotate the freed information into this slot. */
+
+    /* Rotating information stripe, centred above the performance-key chips. */
     if (home_info_index == 0) {
-        clip_text(6, 120, 228, &FONT_B, STYLE_N[S.style % NUM_STYLES], C_GRAY);
+        text_cpy(t, STYLE_N[S.style % NUM_STYLES], sizeof t);
     } else if (home_info_index == 1) {
         char u[12];
         text_cpy(t, "#", sizeof t);
         int_text((int32_t)S.seed, u);
         text_cat(t, u);
-        clip_text(6, 120, 228, &FONT_B, t, C_WHITE);
     } else if (home_info_index == 2) {
         /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
         int mi = gen_modulator(&S);
@@ -3385,11 +3339,83 @@ static void draw_home(void)
             text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
             text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
         }
-        clip_text(6, 120, 228, &FONT_B, t, ui.mute[2] ? C_DIM : C_AMB);
     } else {
-        char u[16];
-        value_text(P_SURFACE, S.base[P_SURFACE], u, sizeof u);
-        clip_text(6, 120, 228, &FONT_B, u, C_HI);
+        value_text(P_SURFACE, S.base[P_SURFACE], t, sizeof t);
+    }
+    {
+        int32_t tw = text_w(&FONT_B, t);
+        int32_t tx = (240 - tw) / 2;
+        if (tx < 0) tx = 0;
+        clip_text(tx, 101, 240 - tx, &FONT_B, t,
+                  home_info_index == 0 ? C_GRAY :
+                  home_info_index == 1 ? C_WHITE :
+                  home_info_index == 2 ? (ui.mute[2] ? C_DIM : C_AMB) : C_HI);
+    }
+
+    /* Nine uniform slots; the scene indicator occupies the centre position. */
+    {
+        static const char *const CH[] = {
+            "LAT", "FRZ", "FILL", "LOCK", "SCN", "L1", "L2", "GEN", "DRM"
+        };
+        int32_t x = 4;
+        for (i = 0; i < 9; i++) {
+            int off = 0;
+            int recording = 0;
+            int constrained = 0;
+            float fl = 0.0f;
+            uint16_t colour;
+            const char *label = CH[i];
+
+            if (i == 0) off = !ui.latch;
+            else if (i == 1) off = S.target[P_RV_FREEZE] < 0.5f;
+            else if (i == 2) off = !ui.fill;
+            else if (i == 3) off = pint(&S, P_RH_ENGINE) != RH_LOCK;
+            else if (i == 4) off = scene_cur >= NSCENE;
+            else {
+                int m = i - 5;
+                off = m < 3 ? ui.mute[m] : !pint(&S, P_DR_ON);
+                if (m == 3) {
+                    int d;
+                    for (d = 0; d < NUM_DRUMS; d++)
+                        if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
+                }
+                recording = m < NUM_LAYERS && ui.vocab_recording &&
+                            (ui.vocab_targets & (1u << m));
+                constrained = m < NUM_LAYERS && !recording &&
+                              S.layer[m].vocab_on;
+            }
+
+            if (i == 4 && scene_cur < NSCENE) {
+                static char scene_label[5];
+                scene_label[0] = 'S';
+                scene_label[1] = 'C';
+                scene_label[2] = 'N';
+                scene_label[3] = (char)('1' + scene_cur);
+                scene_label[4] = 0;
+                label = scene_label;
+            }
+
+            colour = recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
+                     constrained ? C_WHITE :
+                     fl > 0.5f ? C_HI :
+                     i >= 5 ? C_AMB : C_HI;
+
+            if (off) {
+                /* Inactive: black interior, inset grey outline, grey text. */
+                cv_rect(x, 120, 24, 14, C_BLACK);
+                cv_rect(x, 120, 24, 1, C_LINE);
+                cv_rect(x, 133, 24, 1, C_LINE);
+                cv_rect(x, 120, 1, 14, C_LINE);
+                cv_rect(x + 23, 120, 1, 14, C_LINE);
+                cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
+                        &FONT_T, label, C_GRAY);
+            } else {
+                cv_rect(x, 120, 24, 14, colour);
+                cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
+                        &FONT_T, label, C_BLACK);
+            }
+            x += 26;
+        }
     }
     cv_blit(0, 36);
 }
