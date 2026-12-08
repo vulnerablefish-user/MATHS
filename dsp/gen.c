@@ -7,8 +7,9 @@
  * with w a smooth bump of the point's distance to the node on the surface (the Tonnetz: neighbours are fifths, thirds,
  * sixths) and wt_n the note's tonal weight (engine.c). So pitch is where a point is, and loudness is
  * its envelope where it is: continuous motion, continuous envelopes, no grid. Polyphony is the number of points
- * (Points), spread along the same motion (Spread). Sequence is the exception: one point visits recorded notes in
- * their original order, advancing on rhythmic events at the nominal Rate. It uses the same spatial note activation.
+ * (Points), spread along the same motion (Spread). Sequence is the exception: it visits the recorded pitch phrase,
+ * or the chord tones derived from each phrase note. Arp chooses the playback order; the stored phrase is unchanged.
+ * Successive notes advance on rhythmic events, spaced by Rate.
  *
  * Motions: thirteen, each a different kind of behaviour (A and B are each one's two controls; Rate its speed, a
  * whole-number ratio to the bar, so a periodic motion repeats with the rhythm; Sequence advances on rhythmic events,
@@ -28,7 +29,7 @@
  *   Loops      independent swells on notes from the key, each with a different loop length; they rarely line up twice
  *   Erode      a six-note figure repeated in a loop, progressively wearing away until it is renewed
  *   Chords     points form a chord that changes through a four-chord progression; voicing controls its openness
- *   Sequence   one point visits the recorded pitch phrase in order, advancing on rhythmic events at the nominal Rate
+ *   Sequence   visits the recorded pitch phrase in its selected Arp order; each note may expand to chord tones
  *
  * Envelopes (each point's, Contour shapes them):
  *   Pulse      a periodic peak, at Env rate in exact ratio to the bar and locked to it
@@ -194,17 +195,21 @@ static void setup(GenSt *g, int func, int n) {
     }
 }
 
-/* Sequence: rhythmic events advance the ordered phrase, at most at the nominal Rate. */
-DSP_CTL static int sequence_clock(GenSt *g, const Layer *L, const Rhythm *m, float dt, float rate, float bar, float run) {
+/* Sequence: each accepted rhythm event advances one arpeggiated note.
+   Rate is the spacing between events (bar / rate), not the duration of a whole phrase. */
+static void sequence_clock(GenSt *g, const Layer *L, const Rhythm *m, float dt,
+                           float rate, float bar, float run, int phrase_steps, int tone_steps) {
     uint8_t count = L->vocab_count;
-    int advanced = 0;
     if (g->seq_revision != L->vocab_revision || g->seq_count != count) {
         g->seq_revision = L->vocab_revision; g->seq_count = count;
-        g->seq_pos = 0; g->seq_started = 0;
+        g->seq_pos = 0; g->arp_step = 0; g->seq_started = 0;
         g->seq_wait = 0.f; g->seq_strength = 0.f;
     }
-    if (count == 0 || run <= 0.f) return 0;
-    float interval = bar / ((float)count * (rate > 1e-6f ? rate : 1e-6f));
+    if (count == 0 || run <= 0.f) return;
+    if (phrase_steps < 1) phrase_steps = 1;
+    if (tone_steps < 1) tone_steps = 1;
+    if (g->seq_pos >= phrase_steps) g->seq_pos = 0;
+    float interval = bar / (rate > 1e-6f ? rate : 1e-6f);
     float prev = 0.f;
     for (int i = 0; i < m->seq_event_count; i++) {
         float at = (float)m->seq_events[i].sample * dt / (float)SUB;
@@ -215,12 +220,15 @@ DSP_CTL static int sequence_clock(GenSt *g, const Layer *L, const Rhythm *m, flo
         }
         prev = at;
         if (!g->seq_started) {
-            advanced = 1;
-            g->seq_started = 1; g->seq_pos = 0;
+            g->seq_started = 1; g->seq_pos = 0; g->arp_step = 0;
             g->seq_wait = interval; g->seq_strength = m->seq_events[i].strength;
         } else if (g->seq_wait <= 0.f) {
-            advanced = 1;
-            g->seq_pos = (uint8_t)((g->seq_pos + 1u) % count);
+            if (tone_steps > 1 && (int)g->arp_step + 1 < tone_steps) {
+                g->arp_step++;
+            } else {
+                g->arp_step = 0;
+                g->seq_pos = (uint8_t)((g->seq_pos + 1u) % phrase_steps);
+            }
             g->seq_wait = interval; g->seq_strength = m->seq_events[i].strength;
         }
     }
@@ -228,7 +236,7 @@ DSP_CTL static int sequence_clock(GenSt *g, const Layer *L, const Rhythm *m, flo
         g->seq_wait -= dt - prev;
         if (g->seq_wait < 0.f) g->seq_wait = 0.f;
     }
-    return advanced;
+    return;
 }
 
 /* a point in a box of half-width .45: a wall turns it back (position folded, heading mirrored) */
@@ -317,6 +325,56 @@ DSP_CTL static void prep(const Synth *s, int l, int j) {
 }
 DSP_INL void ncache(int l, int i, float *x, float *y) { *x = g_nx[l][i]; *y = g_ny[l][i]; }
 
+/* Sequence phrase traversal. The recorded notes remain untouched; this is a playback order. */
+DSP_INL int sequence_note_rank(int l, int note) {
+    for (int r = 0; r < g_nord[l]; r++) if (g_ord[l][r] == (uint8_t)note) return r;
+    return MAX_NODES + note;
+}
+static void sequence_phrase_order(const GenSt *g, const Layer *L, int l,
+                                  uint8_t mode, uint8_t order[16]) {
+    int count = L->vocab_count;
+    for (int i = 0; i < count; i++) order[i] = (uint8_t)i;
+    if (mode == 2u || mode == 3u || mode == 4u) {
+        for (int i = 1; i < count; i++) {
+            uint8_t v = order[i];
+            int vr = sequence_note_rank(l, L->vocab_notes[v]);
+            int j = i;
+            while (j > 0 && sequence_note_rank(l, L->vocab_notes[order[j - 1]]) > vr) {
+                order[j] = order[j - 1];
+                j--;
+            }
+            order[j] = v;
+        }
+    } else if (mode == 5u && count > 1) {
+        uint32_t seed = g->rng0 ^ (L->vocab_revision * 0x9E3779B9u);
+        for (int i = count - 1; i > 0; i--) {
+            float h = noise_hash(seed + (uint32_t)i * 0x27D4EB2Du);
+            int pick = (int)(h * (float)(i + 1));
+            if (pick > i) pick = i;
+            uint8_t tmp = order[i]; order[i] = order[pick]; order[pick] = tmp;
+        }
+    }
+}
+DSP_INL int sequence_phrase_steps(int count, uint8_t mode) {
+    return mode == 4u && count > 1 ? 2 * count - 2 : (count > 0 ? count : 1);
+}
+DSP_INL int sequence_phrase_note(const GenSt *g, const Layer *L, const uint8_t order[16], uint8_t mode) {
+    int count = L->vocab_count;
+    if (!count || !g->seq_started) return -1;
+    int pos = (int)g->seq_pos;
+    int steps = sequence_phrase_steps(count, mode);
+    if (pos >= steps) pos %= steps;
+    if (mode == 3u) pos = count - 1 - pos;
+    else if (mode == 4u && pos >= count) pos = (2 * count - 2) - pos;
+    if (pos < 0 || pos >= count) return -1;
+    return (int)L->vocab_notes[order[pos]];
+}
+DSP_INL int sequence_tone_steps(uint8_t mode, int formula, int count) {
+    if (formula == 0 || mode == 0u || count <= 1) return 1;
+    return mode == 4u ? 2 * count - 2 : count;
+}
+
+
 /* Sequence harmonisation: scale-degree offsets from the recorded note (0 = degree 1).
    Series scales use the same ascending pool; their octave span is four generator positions,
    matching the series voicing used by GEN_CHORDS. */
@@ -348,17 +406,18 @@ typedef struct {
     uint8_t count;
     uint8_t order[4];
     int rank[4];
+    int root_note;
 } SeqChord;
 
-/* Build once per control tick, after prep() has refreshed the pitch order.
-   Invalid chord tones are removed before the Arp subdivision count is set. */
+/* Build the current phrase note's playable chord, after prep() has refreshed pitch order.
+   Invalid chord tones are removed before the Arp tone traversal is counted. */
 DSP_CTL static void sequence_chord_build(const Synth *s, const GenSt *g, const Layer *L,
-                                         int l, uint8_t mode, SeqChord *chord) {
+                                         int l, int note, uint8_t mode, SeqChord *chord) {
     int formula = s->seq_chord_formula;
-    int note_ok = L->vocab_count && g->seq_started && g->seq_pos < L->vocab_count;
-    int note = note_ok ? L->vocab_notes[g->seq_pos] : -1;
+    chord->root_note = note;
     chord->count = 0;
-    if (formula == 0u || formula >= 13u || !note_ok || note < 0 || note >= g_nord[l]) return;
+    if (formula == 0u || formula >= 13u || !L->vocab_count || !g->seq_started ||
+        note < 0 || note >= g_nord[l]) return;
 
     int root_rank = -1;
     for (int r = 0; r < g_nord[l]; r++) {
@@ -420,29 +479,6 @@ DSP_CTL static void sequence_chord_build(const Synth *s, const GenSt *g, const L
     }
 }
 
-/* Select the subdivision index for the current Sequence note.
-   seq_wait remains owned by sequence_clock; this only observes its phase.
-   Random's order is supplied separately by sequence_chord_build(). */
-DSP_CTL static void sequence_arp_select(GenSt *g, uint8_t mode, int count, float phase, int new_note) {
-    if (mode > 7u) mode = 0u;
-    if (g->arp_mode_seen != mode || new_note) {
-        g->arp_mode_seen = mode;
-        g->arp_count = 255u;
-    }
-    if (mode == 0u || count <= 1) {
-        g->arp_step = 0u;
-        g->arp_count = 0u;
-        return;
-    }
-    int steps = mode == 4u ? 2 * count - 2 : count;
-    int bucket = (int)(phase * (float)steps);
-    if (bucket < 0) bucket = 0;
-    if (bucket >= steps) bucket = steps - 1;
-    if (g->arp_count != (uint8_t)bucket) {
-        g->arp_step = (uint8_t)bucket;
-        g->arp_count = (uint8_t)bucket;
-    }
-}
 
 
 /* ---------------- the motions ---------------- */
@@ -659,33 +695,40 @@ DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float 
         Layer *L = &s->layer[l];
         int mode = L->arp_mode & 7u;
         int formula = s->seq_chord_formula;
-        if (!L->vocab_count || !g->seq_started || g->seq_pos >= L->vocab_count) {
+        int note = seq_chord ? seq_chord->root_note : -1;
+        if (!L->vocab_count || !g->seq_started || note < 0 || note >= g_nord[l]) {
             *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
-        } else {
-            int note = L->vocab_notes[g->seq_pos];
-            if (note >= g_nord[l]) {
-                *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
-            } else if (formula == 0 || formula >= 13) {
-                /* No chord formula: every Arp mode collapses to the phrase note. */
-                ncache(l, note, x, y); *h = 1.f; g->mgn[j] = 1.f;
-            } else if (!seq_chord || j >= seq_chord->count) {
-                *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
-            } else {
-                int count = (int)seq_chord->count;
-                int pos = (int)g->arp_step;
-                if (mode == 4 && pos >= count) pos = (2 * count - 2) - pos;
-                if (pos < 0) pos = 0;
-                if (pos >= count) pos = count - 1;
-                int selected = mode == 0 || count == 1 || seq_chord->order[pos] == j;
-                int rank = seq_chord->rank[j];
-                if (!selected) {
+        } else if (formula == 0 || formula >= 13) {
+            if (mode == 6u || mode == 7u) {
+                int rank = sequence_note_rank(l, note);
+                int span = s->scale.series ? 4 : (s->scale.n > 0 ? s->scale.n : 5);
+                rank += mode == 6u ? span : -span;
+                if (rank < 0 || rank >= g_nord[l]) {
                     *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
                 } else {
                     ncache(l, g_ord[l][rank], x, y); *h = 1.f; g->mgn[j] = 1.f;
                 }
+            } else {
+                ncache(l, note, x, y); *h = 1.f; g->mgn[j] = 1.f;
+            }
+        } else if (!seq_chord || j >= seq_chord->count || !seq_chord->count) {
+            *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
+        } else {
+            int count = (int)seq_chord->count;
+            int pos = (int)g->arp_step;
+            if (mode == 4u && pos >= count) pos = (2 * count - 2) - pos;
+            if (pos < 0) pos = 0;
+            if (pos >= count) pos = count - 1;
+            int selected = mode == 0u || count == 1 || seq_chord->order[pos] == j;
+            int rank = seq_chord->rank[j];
+            if (!selected) {
+                *x = *y = 0.f; *h = 0.f; g->mgn[j] = 0.f;
+            } else {
+                ncache(l, g_ord[l][rank], x, y); *h = 1.f; g->mgn[j] = 1.f;
             }
         }
     } break;
+
     default: *x = *y = 0.f; *h = 0.f; break;
     }
 }
@@ -744,25 +787,39 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     SeqChord seq_chord;
     const SeqChord *seq_chord_ptr = 0;
     if (func == GEN_SEQUENCE) {
-        uint32_t old_revision = g->seq_revision;
         spread = 0.f;
-        int seq_advanced = sequence_clock(g, L, m, dt, rate, bar, snd);
-
-        /* Sequence selection and motion must read the same refreshed pitch order. */
         prep(s, l, 0);
         uint8_t arp_mode = L->arp_mode & 7u;
-        sequence_chord_build(s, g, L, l, arp_mode, &seq_chord);
-        seq_chord_ptr = &seq_chord;
-
+        if (g->arp_mode_seen != arp_mode) {
+            g->arp_mode_seen = arp_mode;
+            g->seq_pos = 0; g->arp_step = 0;
+            if (g->seq_started)
+                g->seq_wait = bar / (rate > 1e-6f ? rate : 1e-6f);
+        }
+        uint8_t phrase_order[16];
+        DSP_FAR(sequence_phrase_order)(g, L, l, arp_mode, phrase_order);
+        int phrase_steps = sequence_phrase_steps((int)L->vocab_count, arp_mode);
+        int phrase_note = sequence_phrase_note(g, L, phrase_order, arp_mode);
+        sequence_chord_build(s, g, L, l, phrase_note, arp_mode, &seq_chord);
         int formula = s->seq_chord_formula;
+        int tone_steps = sequence_tone_steps(arp_mode, formula, (int)seq_chord.count);
+        if (g->arp_count != (uint8_t)tone_steps) {
+            g->arp_count = (uint8_t)tone_steps;
+            g->arp_step = 0;
+            if (g->seq_started)
+                g->seq_wait = bar / (rate > 1e-6f ? rate : 1e-6f);
+        }
+        DSP_FAR(sequence_clock)(g, L, m, dt, rate, bar, snd, phrase_steps, tone_steps);
+
+        /* Re-read the phrase/chord after the rhythm event may have advanced either cursor. */
+        phrase_note = sequence_phrase_note(g, L, phrase_order, arp_mode);
+        sequence_chord_build(s, g, L, l, phrase_note, arp_mode, &seq_chord);
+        tone_steps = sequence_tone_steps(arp_mode, formula, (int)seq_chord.count);
+        if (g->arp_step >= tone_steps) g->arp_step = 0;
+        g->arp_count = (uint8_t)tone_steps;
+        seq_chord_ptr = &seq_chord;
         npts = (formula == 0u || formula >= 13u) ? 1
              : (seq_chord.count ? (int)seq_chord.count : 1);
-        float interval = bar / ((float)(L->vocab_count ? L->vocab_count : 1u) * (rate > 1e-6f ? rate : 1e-6f));
-        float phase = interval > 1e-6f ? 1.f - g->seq_wait / interval : 0.f;
-        phase = fclamp(phase, 0.f, .9999f);
-        int new_note = seq_advanced || (g->seq_revision != old_revision);
-        sequence_arp_select(g, arp_mode, (formula == 0u || formula >= 13u) ? 1 : (int)seq_chord.count,
-                            phase, new_note);
     }
     float lvl = .35f + .65f * energy;
     g->npts = npts;

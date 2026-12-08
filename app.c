@@ -4186,7 +4186,9 @@ static void draw_footer(void)
             for (i = 0; i < 4; i++) {
                 int32_t x = 5 + i * 60;
                 uint16_t bg = flash ? C_WHITE :
-                              (i == 0 ? C_HI : C_DIM);
+                              (set.keys_to == 0u ? C_HI :
+                               set.keys_to == 1u ? C_DIM :
+                               (i == 0 ? C_HI : C_DIM));
                 cv_rect(x, 40, 50, 14, bg);
                 cv_text(x + (50 - text_w(&FONT_T, labels[i])) / 2,
                         41, &FONT_T, labels[i], C_BLACK);
