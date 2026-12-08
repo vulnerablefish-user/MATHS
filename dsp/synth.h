@@ -443,6 +443,10 @@ typedef struct {
     uint8_t seq_pos, seq_count, seq_started;
     float seq_wait, seq_strength;
     uint32_t seq_revision;       /* phrase revision currently being played */
+    uint8_t arp_mode_seen;       /* last layer Arp mode observed by this generator */
+    uint8_t arp_step, arp_count; /* current tone and tone count in the arp cycle */
+    uint32_t arp_bar;            /* shared bar at the last arp phase boundary */
+    float arp_phase;             /* phase within the current shared-bar interval */
 } GenSt;
 const char *gen_name(int g);
 const char *env_name(int e);
@@ -529,6 +533,7 @@ typedef struct {
     uint8_t vocab_notes[16];       /* recorded pitch sequence, in original order */
     uint8_t vocab_count;           /* number of recorded notes */
     uint32_t vocab_revision;      /* increments whenever the phrase changes */
+    uint8_t arp_mode;             /* per-layer Sequence arpeggiator: 0 Off, 1..7 modes */
 } Layer;
 
 /* ------------------------------------------------------------------ */

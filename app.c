@@ -283,8 +283,14 @@ static void drain(void)                  /* audio interrupt, start of a block */
             memcpy(S.macro, pbuf.macro, sizeof S.macro);
             memcpy(S.locked, pbuf.locked, sizeof S.locked);
             if (c->a) {
-                S.seq_chord_formula = pbuf.rsv[0] < 13u ? pbuf.rsv[0] : 0u;
-                S.seq_voicing = pbuf.rsv[1] < 3u ? pbuf.rsv[1] : 0u;
+                {
+                    uint8_t formula = pbuf.rsv[0] & 0x0Fu;
+                    uint8_t voicing = pbuf.rsv[1] & 0x03u;
+                    S.seq_chord_formula = formula < 13u ? formula : 0u;
+                    S.seq_voicing = voicing < 3u ? voicing : 0u;
+                    S.layer[0].arp_mode = (pbuf.rsv[0] >> 4) & 0x07u;
+                    S.layer[1].arp_mode = (pbuf.rsv[1] >> 2) & 0x07u;
+                }
                 int l;
                 for (l = 0; l < NUM_LAYERS; l++) {
                     S.layer[l].vocab_mask = pbuf.vocab_mask[l];
@@ -850,8 +856,14 @@ void app_init(void)
         memcpy(S.kpath, pbuf.kpath, sizeof S.kpath);
         memcpy(S.macro, pbuf.macro, sizeof S.macro);
         memcpy(S.locked, pbuf.locked, sizeof S.locked);
-        seq_formula_ui = pbuf.rsv[0] < NUM_SEQ_CHORDS ? pbuf.rsv[0] : 0u;
-        seq_voicing_ui = pbuf.rsv[1] < NUM_SEQ_VOICINGS ? pbuf.rsv[1] : 0u;
+        {
+            uint8_t formula = pbuf.rsv[0] & 0x0Fu;
+            uint8_t voicing = pbuf.rsv[1] & 0x03u;
+            seq_formula_ui = formula < NUM_SEQ_CHORDS ? formula : 0u;
+            seq_voicing_ui = voicing < NUM_SEQ_VOICINGS ? voicing : 0u;
+            S.layer[0].arp_mode = (pbuf.rsv[0] >> 4) & 0x07u;
+            S.layer[1].arp_mode = (pbuf.rsv[1] >> 2) & 0x07u;
+        }
         S.seq_chord_formula = seq_formula_ui;
         S.seq_voicing = seq_voicing_ui;
         S.style = pbuf.style;
@@ -1510,6 +1522,9 @@ static struct {
     uint32_t rec_t, home_t, save_t, play_t, rec_tap;   /* rec_tap: a REC tap waiting to see if a second follows */
     uint8_t rec_used, home_used, save_used, play_used;
     uint8_t sel_pending, sel_used;
+    /* Shared Home Perform long-press mode: 0 none, 1 ENV, 2 SEQ. */
+    uint8_t envseq_pending, envseq_mode, envseq_long, envseq_moved;
+    uint32_t envseq_down_t, envseq_flash_t;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t oct_pending, oct_combo;     /* defer OCT +/- until release; both together form a gesture */
     uint8_t sel_oct_combo;              /* SEL + one OCT: scale navigation */
@@ -2191,8 +2206,8 @@ static void fill_patch(patch_t *p)
     p->nslots = MOD_SLOTS;
     p->seed = S.seed;
     p->style = (uint8_t)S.style;
-    p->rsv[0] = seq_formula_ui;
-    p->rsv[1] = seq_voicing_ui;
+    p->rsv[0] = (uint8_t)((seq_formula_ui & 0x0Fu) | ((S.layer[0].arp_mode & 0x07u) << 4));
+    p->rsv[1] = (uint8_t)((seq_voicing_ui & 0x03u) | ((S.layer[1].arp_mode & 0x07u) << 2));
     memcpy(p->p, S.target, sizeof p->p);    /* the values set (a glide in progress, at its end) */
     if (ui.pend_id >= 0)
         p->p[ui.pend_id] = ui.pend_v;
@@ -2223,8 +2238,10 @@ static int load_from(const patch_t *src, int whole)
         return 0;
     }
     if (whole) {
-        seq_formula_ui = pbuf.rsv[0] < NUM_SEQ_CHORDS ? pbuf.rsv[0] : 0u;
-        seq_voicing_ui = pbuf.rsv[1] < NUM_SEQ_VOICINGS ? pbuf.rsv[1] : 0u;
+        uint8_t formula = pbuf.rsv[0] & 0x0Fu;
+        uint8_t voicing = pbuf.rsv[1] & 0x03u;
+        seq_formula_ui = formula < NUM_SEQ_CHORDS ? formula : 0u;
+        seq_voicing_ui = voicing < NUM_SEQ_VOICINGS ? voicing : 0u;
     }
     return 1;
 }
@@ -2719,6 +2736,17 @@ static void buttons_in(uint32_t btn)
             pg = page_of_button(b);
             if (pg < 0)
                 break;
+            if (ui.page == PG_HOME && !ui.rec_t && !ui.save_t &&
+                !(btn & (1u << B_SAVE)) && (b == B_ENV || b == B_SEQ)) {
+                ui.envseq_pending = b == B_ENV ? 1u : 2u;
+                ui.envseq_mode = 0;
+                ui.envseq_long = 0;
+                ui.envseq_moved = 0;
+                ui.envseq_down_t = now;
+                ui.envseq_flash_t = 0;
+                ui.redraw = 1;
+                break;
+            }
             if (b == B_SEL && ui.sel_oct_combo)
                 break;                              /* consumed by SEL + OCT scale navigation */
             if (b == B_SEL && !ui.rec_t && !ui.save_t) {
@@ -2743,6 +2771,30 @@ static void buttons_in(uint32_t btn)
             break;
         }
     }
+    /* ENV / SEQ: a long press reveals contextual labels; a short press navigates. */
+    if (ui.envseq_pending) {
+        uint32_t bit = 1u << (ui.envseq_pending == 1u ? B_ENV : B_SEQ);
+        if ((btn & bit) && !ui.envseq_long && now - ui.envseq_down_t >= 450u) {
+            ui.envseq_long = 1;
+            ui.envseq_mode = ui.envseq_pending;
+            ui.envseq_moved = 0;
+            ui.envseq_flash_t = 0;
+            ui.redraw = 1;
+        }
+        if (up & bit) {
+            uint8_t which = ui.envseq_pending;
+            uint8_t was_long = ui.envseq_long;
+            ui.envseq_pending = 0;
+            ui.envseq_mode = 0;
+            ui.envseq_long = 0;
+            ui.envseq_moved = 0;
+            ui.envseq_flash_t = 0;
+            if (!was_long)
+                go_page(which == 1u ? PG_EXCITE : PG_SEQ);
+            ui.redraw = 1;
+        }
+    }
+
     /* REC: a tap rolls everything (on the Bluetooth page, it scans); held 0.7 s, a mutation */
     if (ui.rec_t && (btn >> B_REC & 1u) && !ui.rec_used && now - ui.rec_t >= 700u &&
         !(ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_BT)) {
@@ -2966,6 +3018,24 @@ static void encoders_in(void)
             }
         }
     }
+    /* ENV / SEQ contextual mode owns K1-K4 while its modifier is held.
+       This UI stage consumes movement; parameter editing is added in a later stage. */
+    if (ui.page == PG_HOME && ui.envseq_mode &&
+        (ui.btn & (1u << (ui.envseq_mode == 1u ? B_ENV : B_SEQ)))) {
+        int moved = 0;
+        for (k = 0; k < 4u; k++) {
+            if (e[EN_K1 + k]) {
+                moved = 1;
+                e[EN_K1 + k] = 0;
+            }
+        }
+        if (moved && !ui.envseq_moved) {
+            ui.envseq_moved = 1;
+            ui.envseq_flash_t = plat_ms();
+            ui.redraw = 1;
+        }
+    }
+
     /* PRESET (the style) and ALGO (the seed) show their choice at once and roll once the knob rests: a fast turn
        through five seeds is one roll, not five rebuilds */
     if (e[EN_PRESET]) {
@@ -3171,8 +3241,11 @@ static void draw_header(void)
             cv_rect(x - 9, 11, 9, 9, C_DIM);
         }
         rtext(x - 14, 7, &FONT_B, t, S.transport ? C_WHITE : C_GRAY);
-        if (ui.page == PG_HOME)
-            draw_battery(x - 14 - text_w(&FONT_B, t) - 8, plat_battery());
+        if (ui.page == PG_HOME) {
+            int32_t bx = x - 14 - text_w(&FONT_B, t) - 8;
+            draw_battery(bx, plat_battery());
+            rtext(bx - 7, 9, &FONT_T, KEYS_SHORT_N[set.keys_to & 3u], C_HI);
+        }
     }
     cv_blit(0, 0);
 }
@@ -4036,6 +4109,26 @@ static void draw_footer(void)
             int hot = plat_ms() - ui.edit_t[i] < 600u;
             draw_macro_knob(30 + i * 60, S.macro[i], S.kmod[i],
                             hot, knob_name(i));
+        }
+        if (ui.envseq_mode) {
+            static const char *const ENV_LABELS[4] = {
+                "Envelope", "Rate", "Contour", "Route"
+            };
+            static const char *const SEQ_LABELS[4] = {
+                "Chord", "Voicing", "Arp", "Rate"
+            };
+            const char *const *labels =
+                ui.envseq_mode == 1u ? ENV_LABELS : SEQ_LABELS;
+            int flash = ui.envseq_moved &&
+                        (uint32_t)(plat_ms() - ui.envseq_flash_t) < 120u;
+            for (i = 0; i < 4; i++) {
+                int32_t x = 5 + i * 60;
+                uint16_t bg = flash ? C_WHITE :
+                              (i == 0 ? C_HI : C_DIM);
+                cv_rect(x, 40, 50, 14, bg);
+                cv_text(x + (50 - text_w(&FONT_T, labels[i])) / 2,
+                        41, &FONT_T, labels[i], C_BLACK);
+            }
         }
     } else {
         /* the sub-pages as tabs; the one shown lit */
