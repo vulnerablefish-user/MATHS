@@ -1443,8 +1443,13 @@ void synth_randomize(Synth *s, uint32_t seed, float morph_seconds) {
 
 void synth_mutate(Synth *s, float amount) {
     uint32_t *r = &s->rng; float key[KEY_LOCK_N]; key_keep(s, key);
+    /* Mutation may evolve Sequence's sound and timing, but must not replace
+       the Sequence Motion itself while that layer is using it. */
+    const int seq1_identity = (int)(s->base[P_G1_FUNC] * (float)g_param_meta[P_G1_FUNC].hi) == GEN_SEQUENCE;
+    const int seq2_identity = (int)(s->base[P_G2_FUNC] * (float)g_param_meta[P_G2_FUNC].hi) == GEN_SEQUENCE;
     for (int i = 0; i < NUM_PARAMS; i++) {
         const ParamMeta *m = &g_param_meta[i];
+        if ((i == P_G1_FUNC && seq1_identity) || (i == P_G2_FUNC && seq2_identity)) continue;
         if (s->locked[m->section] || m->structural) continue;
         if (m->curve == CURVE_DISC) {
             if (frand(r) < amount * .15f && m->rhi > m->rlo) s->target[i] = roll_one(m, r);

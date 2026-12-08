@@ -18,11 +18,15 @@
 static Synth S __attribute__((section(".pool")));
 /* Main-loop mirror of the shared Sequence settings; Synth is updated through the command queue. */
 static uint8_t seq_formula_ui, seq_voicing_ui;
+static uint8_t seq_arp_ui[NUM_LAYERS];
 static const char *const SEQ_CHORD_N[] = {
     "None", "1-3-5", "1-4-5", "1-3-6", "1-4-6", "1-2-5", "1-3-4",
     "1-3-5-7", "1-3-5-6", "1-4-5-7", "1-3-6-8", "1-4-6-8", "1-3-5-8"
 };
 static const char *const SEQ_VOICING_N[] = {"Close", "Spread", "Open"};
+static const char *const SEQ_ARP_N[] = {
+    "Off", "As played", "Up", "Down", "Up-Down", "Random", "Oct up", "Oct down"
+};
 #define NUM_SEQ_CHORDS ((int)(sizeof SEQ_CHORD_N / sizeof SEQ_CHORD_N[0]))
 #define NUM_SEQ_VOICINGS ((int)(sizeof SEQ_VOICING_N / sizeof SEQ_VOICING_N[0]))
 
@@ -242,6 +246,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_SEQ_SETTING:
             if (c->a == 0u) S.seq_chord_formula = c->b < 13u ? (uint8_t)c->b : 0u;
             else if (c->a == 1u) S.seq_voicing = c->b < 3u ? (uint8_t)c->b : 0u;
+            else if (c->a == 2u && c->u < NUM_LAYERS) S.layer[c->u].arp_mode = c->b < 8u ? (uint8_t)c->b : 0u;
             break;
         case C_VOCAB:
             if (c->a < NUM_LAYERS) {
@@ -863,6 +868,8 @@ void app_init(void)
             seq_voicing_ui = voicing < NUM_SEQ_VOICINGS ? voicing : 0u;
             S.layer[0].arp_mode = (pbuf.rsv[0] >> 4) & 0x07u;
             S.layer[1].arp_mode = (pbuf.rsv[1] >> 2) & 0x07u;
+            seq_arp_ui[0] = S.layer[0].arp_mode;
+            seq_arp_ui[1] = S.layer[1].arp_mode;
         }
         S.seq_chord_formula = seq_formula_ui;
         S.seq_voicing = seq_voicing_ui;
@@ -2206,8 +2213,8 @@ static void fill_patch(patch_t *p)
     p->nslots = MOD_SLOTS;
     p->seed = S.seed;
     p->style = (uint8_t)S.style;
-    p->rsv[0] = (uint8_t)((seq_formula_ui & 0x0Fu) | ((S.layer[0].arp_mode & 0x07u) << 4));
-    p->rsv[1] = (uint8_t)((seq_voicing_ui & 0x03u) | ((S.layer[1].arp_mode & 0x07u) << 2));
+    p->rsv[0] = (uint8_t)((seq_formula_ui & 0x0Fu) | ((seq_arp_ui[0] & 0x07u) << 4));
+    p->rsv[1] = (uint8_t)((seq_voicing_ui & 0x03u) | ((seq_arp_ui[1] & 0x07u) << 2));
     memcpy(p->p, S.target, sizeof p->p);    /* the values set (a glide in progress, at its end) */
     if (ui.pend_id >= 0)
         p->p[ui.pend_id] = ui.pend_v;
@@ -2242,6 +2249,8 @@ static int load_from(const patch_t *src, int whole)
         uint8_t voicing = pbuf.rsv[1] & 0x03u;
         seq_formula_ui = formula < NUM_SEQ_CHORDS ? formula : 0u;
         seq_voicing_ui = voicing < NUM_SEQ_VOICINGS ? voicing : 0u;
+        seq_arp_ui[0] = (pbuf.rsv[0] >> 4) & 0x07u;
+        seq_arp_ui[1] = (pbuf.rsv[1] >> 2) & 0x07u;
     }
     return 1;
 }
@@ -3037,6 +3046,47 @@ static void encoders_in(void)
                 if (ui.envseq_mode == 1u && (dest == 0 || dest == 1)) {
                     edit_param(ids[k], d);
                     item_say(ids[k]);
+                } else if (ui.envseq_mode == 2u && (dest == 0 || dest == 1)) {
+                    int layer = dest & 1;
+                    int func_id = layer ? P_G2_FUNC : P_G1_FUNC;
+                    int rate_id = layer ? P_G2_RATE : P_G1_RATE;
+                    if (k == 0) {
+                        int current_func = (int)real_of(func_id, norm_of(func_id));
+                        int active = current_func == GEN_SEQUENCE;
+                        int pos = active ? (int)seq_formula_ui : -1;
+                        int next = pos + d;
+                        if (next < 0) {
+                            if (active) {
+                                edit_param(func_id, GEN_CHORDS - current_func);
+                                app_say("Sequence", "Off");
+                            }
+                        } else {
+                            if (next >= NUM_SEQ_CHORDS) next = NUM_SEQ_CHORDS - 1;
+                            if (cmd(C_SEQ_SETTING, 0, (uint32_t)next, 0.0f, 0u)) {
+                                seq_formula_ui = (uint8_t)next;
+                                if (!active)
+                                    edit_param(func_id, GEN_SEQUENCE - current_func);
+                                app_say("Sequence chord", SEQ_CHORD_N[next]);
+                            } else app_say("Sequence chord", "Queue busy");
+                        }
+                    } else if (k == 1) {
+                        int next = ((int)seq_voicing_ui + d) % NUM_SEQ_VOICINGS;
+                        if (next < 0) next += NUM_SEQ_VOICINGS;
+                        if (cmd(C_SEQ_SETTING, 1, (uint32_t)next, 0.0f, 0u)) {
+                            seq_voicing_ui = (uint8_t)next;
+                            app_say("Sequence voicing", SEQ_VOICING_N[next]);
+                        } else app_say("Sequence voicing", "Queue busy");
+                    } else if (k == 2) {
+                        int next = ((int)seq_arp_ui[layer] + d) % 8;
+                        if (next < 0) next += 8;
+                        if (cmd(C_SEQ_SETTING, 2, (uint32_t)next, 0.0f, (uint32_t)layer)) {
+                            seq_arp_ui[layer] = (uint8_t)next;
+                            app_say("Sequence Arp", SEQ_ARP_N[next]);
+                        } else app_say("Sequence Arp", "Queue busy");
+                    } else {
+                        edit_param(rate_id, d);
+                        item_say(rate_id);
+                    }
                 }
                 e[EN_K1 + k] = 0;
             }

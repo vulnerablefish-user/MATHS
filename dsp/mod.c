@@ -184,6 +184,12 @@ DSP_CTL void mod_apply(Synth *s) {
         src[SRC_MOT1 + l] = e > 1.f ? 1.f : e;
     }
 
+    /* Sequence owns its Motion identity, but not the musical evolution around it.
+       Test the unmodulated base values so a previous tick's modulation cannot
+       make Sequence lose its protection. */
+    const int seq1_identity = (int)(s->base[P_G1_FUNC] * (float)g_param_meta[P_G1_FUNC].hi) == GEN_SEQUENCE;
+    const int seq2_identity = (int)(s->base[P_G2_FUNC] * (float)g_param_meta[P_G2_FUNC].hi) == GEN_SEQUENCE;
+
     float km[NUM_MACRO];
     for (int m = 0; m < NUM_MACRO; m++) km[m] = s->macro[m];
     for (int i = 0; i < NUM_PARAMS; i++) s->mod[i] = s->base[i];
@@ -217,7 +223,10 @@ DSP_CTL void mod_apply(Synth *s) {
                 ko = kv * (k == 2 ? ksc2 : 1.f / 127.f);
             }
         }
-        float v = g_param_meta[i].moddable ? s->mod[i] + ko : s->base[i];
+        const int protected_motion =
+            (i == P_G1_FUNC && seq1_identity) ||
+            (i == P_G2_FUNC && seq2_identity);
+        float v = (!protected_motion && g_param_meta[i].moddable) ? s->mod[i] + ko : s->base[i];
         v = v < 0.f ? 0.f : v > 1.f ? 1.f : v;
         s->mod[i] = v;
         if (v != s->last_mod[i]) param_cache(s, i);   /* only what moved pays for its mapping */
