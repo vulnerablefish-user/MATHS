@@ -3019,13 +3019,25 @@ static void encoders_in(void)
         }
     }
     /* ENV / SEQ contextual mode owns K1-K4 while its modifier is held.
-       This UI stage consumes movement; parameter editing is added in a later stage. */
+       ENV edits the selected layer's Envelope page; Both / Drums safely consume
+       movement without changing either layer or the ordinary performance macros. */
     if (ui.page == PG_HOME && ui.envseq_mode &&
         (ui.btn & (1u << (ui.envseq_mode == 1u ? B_ENV : B_SEQ)))) {
         int moved = 0;
+        int dest = (int)set.keys_to;
+        int ids[4];
+        ids[0] = dest == 0 ? P_G1_ENV : P_G2_ENV;
+        ids[1] = dest == 0 ? P_G1_ERATE : P_G2_ERATE;
+        ids[2] = dest == 0 ? P_G1_CONTOUR : P_G2_CONTOUR;
+        ids[3] = dest == 0 ? P_G1_ROUTE : P_G2_ROUTE;
         for (k = 0; k < 4u; k++) {
-            if (e[EN_K1 + k]) {
+            int32_t d = e[EN_K1 + k];
+            if (d) {
                 moved = 1;
+                if (ui.envseq_mode == 1u && (dest == 0 || dest == 1)) {
+                    edit_param(ids[k], d);
+                    item_say(ids[k]);
+                }
                 e[EN_K1 + k] = 0;
             }
         }
@@ -3244,7 +3256,7 @@ static void draw_header(void)
         if (ui.page == PG_HOME) {
             int32_t bx = x - 14 - text_w(&FONT_B, t) - 8;
             draw_battery(bx, plat_battery());
-            rtext(bx - 7, 9, &FONT_T, KEYS_SHORT_N[set.keys_to & 3u], C_HI);
+            rtext(bx - 20, 9, &FONT_T, KEYS_SHORT_N[set.keys_to & 3u], C_HI);
         }
     }
     cv_blit(0, 0);
