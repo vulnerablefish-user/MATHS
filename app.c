@@ -4187,7 +4187,7 @@ static void draw_footer(void)
                 int32_t x = 5 + i * 60;
                 uint16_t bg = flash ? C_WHITE :
                               (set.keys_to == 0u ? C_HI :
-                               set.keys_to == 1u ? C_DIM :
+                               set.keys_to == 1u ? C_AMB :
                                (i == 0 ? C_HI : C_DIM));
                 cv_rect(x, 40, 50, 14, bg);
                 cv_text(x + (50 - text_w(&FONT_T, labels[i])) / 2,
@@ -4260,7 +4260,7 @@ static void lights(void)
     uint32_t dimb = ((1u << NB) - 1u) & ~(1u << B_PLAY);
     uint32_t dimk = (1u << NKEYS) - 1u;
     uint32_t midb = 0;
-    uint32_t midk = (1u << 0) | (1u << 7) | (1u << 14) | (1u << 20);
+    uint32_t midk = (1u << 0) | (1u << 14);
 
     if (ui.page >= PG_SCALE && ui.page <= PG_PAD)
         b |= 1u << PAGES[ui.page].btn;
