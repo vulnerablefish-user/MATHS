@@ -4260,7 +4260,7 @@ static void lights(void)
     uint32_t dimb = ((1u << NB) - 1u) & ~(1u << B_PLAY);
     uint32_t dimk = (1u << NKEYS) - 1u;
     uint32_t midb = 0;
-    uint32_t midk = (1u << 0) | (1u << 7) | (1u << 14) | (1u << 21);
+    uint32_t midk = (1u << 0) | (1u << 7) | (1u << 14) | (1u << 20);
 
     if (ui.page >= PG_SCALE && ui.page <= PG_PAD)
         b |= 1u << PAGES[ui.page].btn;
