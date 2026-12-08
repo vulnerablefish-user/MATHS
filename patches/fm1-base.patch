@@ -652,6 +652,11 @@ index 50aa17c..4306125 100644
      for (c = 0; c < FM1_NCOL; c++)
          fm1_led_mid[c] = (uint8_t)(ml[c] & ~fm1_led[c]);
  }
+@@ -319,3 +319,3 @@
+     fm1_an.drive = 1;
+-    fm1_an.probe = 1;
++    fm1_an.probe = 0;
+     fm1_an.con = (uint16_t)FM1_ADC_CON(7, 2);
 diff --git a/device/storage.c b/device/storage.c
 index 7e6e52a..2141d2c 100644
 --- a/device/storage.c
