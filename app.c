@@ -1030,6 +1030,8 @@ static void param_name(int id, char *b, int max)
     case P_RH_COUNT: n = "Kick every"; break;
     case P_RH_PULL: n = "Pull"; break;
     case P_RH_GRIP: n = "Grip"; break;
+    case P_V1_SERIES: case P_V2_SERIES: n = "Partials"; break;
+    case P_RH_PHRASE: n = "Phrase"; break;
     case P_V1_CENTER: case P_V2_CENTER: n = "Center"; break;
     case P_V1_BAND: case P_V2_BAND: n = "Band"; break;
     case P_V1_TILT: case P_V2_TILT: n = "Tilt"; break;
@@ -1191,6 +1193,11 @@ static void value_text(int id, float n, char *b, int max)
     t[0] = 0;
     if (m->curve == CURVE_DISC) {
         switch (id) {
+        case P_V1_SERIES: case P_V2_SERIES: {
+            static const char *const SERIES_N[NUM_SERIES] = {"Natural", "Genus", "Wide"};
+            text_cpy(t, SERIES_N[i >= 0 && i < NUM_SERIES ? i : 0], sizeof t);
+        } break;
+        case P_RH_PHRASE: text_cpy(t, phrase_name(i), sizeof t); break;
         case P_SCALE:
             scale_get(i, &scale_tmp);
             text_cpy(t, scale_tmp.name, sizeof t);
@@ -1412,6 +1419,7 @@ static const sub_t SUB_VOICE1[] = {
     {"Spectrum", {P_V1_CENTER, P_V1_BAND, P_V1_STRIDE, P_V1_PHASE}},
     {"Voice", {P_V1_BLOOM, P_V1_WIDTH, P_V1_REG, P_V1_LEVEL}},
     {"Colour", {P_V1_ODDEVEN, P_V1_PLUCK, P_V1_DEPTH, P_V1_CLARITY}},       /* (1.0.5) */
+    {"Partials", {P_V1_SERIES, _, _, _}},
 };
 static const sub_t SUB_GEN1[] = {
     {"Motion", {P_G1_FUNC, P_G1_A, P_G1_B, P_G1_RATE}},
@@ -1432,6 +1440,7 @@ static const sub_t SUB_METER[] = {           /* the rhythm and the drums it play
     {"Hat", {P_D3_VOICE, P_D3_ATTACK, P_D3_DECAY, P_D3_CURVE}},
     {"Tom", {P_D4_VOICE, P_D4_ATTACK, P_D4_DECAY, P_D4_CURVE}},
     {"Rhythm", {P_TEMPO, P_RH_ENGINE, P_RH_FORM, P_RH_TURN}},
+    {"Phrase", {P_RH_PHRASE, _, _, _}},
     {"Drum choice", {P_RH_ASSIGN, P_RH_SELRATE, P_RH_FEED, P_RH_COUNT}},
     {"Lock & motion", {P_RH_PULL, P_RH_MOTION, P_EVOLVE, P_RH_GRIP}},
     {"Hold", {P_D1_HOLD, P_D2_HOLD, P_D3_HOLD, P_D4_HOLD}},
@@ -1477,6 +1486,7 @@ static const sub_t SUB_VOICE2[] = {
     {"Spectrum", {P_V2_CENTER, P_V2_BAND, P_V2_STRIDE, P_V2_PHASE}},
     {"Voice", {P_V2_BLOOM, P_V2_WIDTH, P_V2_REG, P_V2_LEVEL}},
     {"Colour", {P_V2_ODDEVEN, P_V2_PLUCK, P_V2_DEPTH, P_V2_CLARITY}},       /* (1.0.5) */
+    {"Partials", {P_V2_SERIES, _, _, _}},
 };
 enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS, SS_EQ = 9 };
 static const sub_t SUB_SETUP[] = {
