@@ -639,6 +639,7 @@ void synth_build_now(Synth *s);
 void synth_silence(Synth *s);               /* everything silent at once (panic) */
 
 /* voices (voice.c) */
+typedef struct { float fc, gb, gm, ga; } VoiceEq;  /* Master EQ state used by the 1.0.14 voice renderer. */
 void voices_init(void);
 void voices_eq(const Synth *s);             /* refresh per-partial master EQ gains */
 void voices_build(Synth *s);                /* the bank's function, at once (a rebuild) */
@@ -674,12 +675,15 @@ DSP_INL uint32_t xs32(uint32_t *st) {
 }
 DSP_INL float frand(uint32_t *st) { return (float)(xs32(st) >> 8) * (1.0f / 16777216.0f); }
 /* fast math, inline in every unit (the DSP files are separate units on the device: no cross-file inlining) */
-extern float g_sin_tab[1025];
+/* One sine table for the engine and oscillators: OSC_N + 1 entries;
+   every fourth entry is an exact 1024-step sine sample. */
+extern float g_sin_tab[OSC_N + 1];
+void sin_tab_init(void);
 DSP_INL float fsin(float t) {                    /* t in turns */
     t -= (float)(int)t; if (t < 0) t += 1.f;
     float f = t * 1024.f; int i = (int)f; if (i > 1023) i = 1023;
-    float fr = f - (float)i;
-    return g_sin_tab[i] + (g_sin_tab[i + 1] - g_sin_tab[i]) * fr;
+    float fr = f - (float)i; const float *T = g_sin_tab + 4 * i;
+    return T[0] + (T[4] - T[0]) * fr;
 }
 DSP_INL float ftanh(float x) {
     if (x > 3.f) return 1.f;

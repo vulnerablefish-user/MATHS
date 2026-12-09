@@ -5,9 +5,6 @@
 #include "synth.h"
 #include "mstring.h"
 
-/* ---------------- fast math table ---------------- */
-float g_sin_tab[1025];
-
 /* ---------------- parameter table ---------------- */
 #define M(id,nm,sec,cv,md,st,lo,hi,df,rl,rh,tr) [id] = {nm,sec,cv,md,st,lo,hi,df,rl,rh,tr}
 ParamMeta g_param_meta[NUM_PARAMS] = {
@@ -175,7 +172,7 @@ ParamMeta g_param_meta[NUM_PARAMS] = {
 };
 
 void params_init_meta(void) {
-    for (int i = 0; i <= 1024; i++) g_sin_tab[i] = sinf(TWO_PI * (float)i / 1024.f);
+    sin_tab_init();
     g_param_meta[P_SCALE].hi = (float)scale_count();
     for (int d = 0; d < NUM_DRUMS; d++) g_param_meta[P_D1_PAT + d].hi = (float)PAT_CNT[d] + 1.f;   /* linear, then the lines */
 }
