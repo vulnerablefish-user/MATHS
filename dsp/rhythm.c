@@ -47,6 +47,11 @@
 #include "mstring.h"
 
 static const uint8_t RH_K[RH_NH] = {1, 2, 4, 8, 16, 32, 3, 6, 12, 24, 18, 4};
+/* (1.0.14) the phrases: their length and each bar's kind (0 A, 1 A', 2 B, 3 C) */
+static const uint8_t PH_LEN[NUM_PHRASES] = {1, 2, 3, 4, 4, 4, 4};
+static const uint8_t PH_T[NUM_PHRASES][4] = {{0}, {0, 2}, {0, 1, 2}, {0, 1, 0, 2}, {0, 2, 0, 2}, {0, 1, 2, 0}, {0, 2, 0, 3}};
+static const char *const PH_N[NUM_PHRASES] = {"1 bar", "2: AB", "3: AAB", "4: AAAB", "4: ABAB", "4: AABA", "4: ABAC"};
+const char *phrase_name(int p) { return p >= 0 && p < NUM_PHRASES ? PH_N[p] : "?"; }
 static const float SELRATE_V[NUM_SELRATES] = {.5f, 1.f, 1.5f, 2.f, 3.f};
 static const char *const SELRATE_N[NUM_SELRATES] = {"1 per 2 bars", "1 a bar", "3 per 2 bars", "2 a bar", "3 a bar"};
 const char *selrate_name(int r) { return r >= 0 && r < NUM_SELRATES ? SELRATE_N[r] : "?"; }
@@ -64,6 +69,41 @@ const PatLine *pat_line(const Synth *s, int d) {
     i = pat_clamp(d, i, ib);                      /* (1.0.11: stay in the base line's meter) */
     return i > 0 ? &PAT_LIB[PAT_OFF[d] + i - 1] : 0;
 }
+
+/* (1.0.14) a bar's kind in the phrase, and whether it is the phrase's last
+   (1 bar: every fourth, so existing one-bar fills retain their cadence). */
+static __attribute__((noinline)) int rh_bar(const Synth *s, uint32_t bar, int *last) {
+    int p = pint(s, P_RH_PHRASE);
+    if (p < 0 || p >= NUM_PHRASES) p = 0;
+    uint32_t n = PH_LEN[p], q = bar % n;
+    *last = n == 1 ? (bar & 3u) == 3u : q == n - 1u;
+    return PH_T[p][q];
+}
+
+/* A B or C bar uses the nearest related pattern line: same meter and length,
+   no more than five changed steps. B takes the first relative, C the second. */
+static __attribute__((noinline)) int pat_rel(int d, int pi, int bk) {
+    const PatLine *P = &PAT_LIB[PAT_OFF[d] + pi - 1];
+    int li = pi, got = 0;
+    for (int q = 1; q <= 8 && got < bk - 1; q++) {
+        int k = pi + (q & 1 ? (q + 1) / 2 : -(q / 2));
+        if (k < 1 || k > PAT_CNT[d]) continue;
+        const PatLine *Q = &PAT_LIB[PAT_OFF[d] + k - 1];
+        uint32_t x = (P->hit ^ Q->hit) & 0xFFFFu;
+        int n = 0;
+        while (x) { x &= x - 1u; n++; }
+        if (pat_meter(Q) == pat_meter(P) && Q->len == P->len && n <= 5) {
+            li = k;
+            got++;
+        }
+    }
+    return li;
+}
+#if defined(PLAT_HOST) || !defined(MANIFOLD_FW)
+int rh_bar_test(const Synth *s, uint32_t bar, int *last) {
+    return rh_bar(s, bar, last);
+}
+#endif
 
 #include "ctl_on.h"
 /* this tick's hits, the patterns' and the linear layer's, before the mutes */
@@ -134,8 +174,13 @@ DSP_CTL float rhythm_R(const Synth *s, float tau) {
 DSP_CTL static void weights(Synth *s) {
     Rhythm *m = &s->meter;
     float T = pval(s, P_RH_THREES), F = pval(s, P_RH_FINE), Fm = pval(s, P_RH_FORM), sw = sm01(pval(s, P_RH_SWING) * 3.f);
+    if (pint(s, P_RH_PHRASE)) Fm *= .4f;
     float g1 = sm01(F / .3f), g2 = sm01((F - .25f) / .4f), g3 = sm01((F - .6f) / .4f);
     float a = sm01((1.f - T) * 1.6f), b = sm01(T * 1.6f), turn = pval(s, P_RH_TURN);
+    int last, bk = DSP_FAR(rh_bar)(s, m->bar, &last);
+    m->bk = (uint8_t)bk;
+    float fill = last && m->tau >= .5f && pint(s, P_RH_PHRASE) ? pval(s, P_RH_FILL) : 0.f;
+    if (bk == 3) turn += .25f;
     float *w = m->w;
     w[0] = .5f; w[1] = .45f; w[2] = .4f;
     w[3] = .45f * a * g1 * (1.f - sw);
@@ -147,6 +192,12 @@ DSP_CTL static void weights(Synth *s) {
     w[9] = .13f * b * g3 + .12f * a * sw * g3;
     w[10] = .18f * b * g3 * (.5f + .5f * rhythm_slow(s, 4, .8f));
     w[11] = .34f * a * g1 * sw;
+    if (fill > 0.f) {
+        float fu = 1.f + .5f * fill;
+        w[3] *= fu;
+        w[4] = w[4] * fu + .06f * fill * a;
+        w[8] = w[8] * fu + .06f * fill * b;
+    }
     for (int i = 0; i < RH_NH; i++) m->ph[i] = 0.f;
     for (int i = 6; i <= 10; i++) m->ph[i] = (float)RH_K[i] * turn * (1.f / 3.f);
     m->ph[11] = .5f + .25f * pval(s, P_RH_SWING);
@@ -164,11 +215,13 @@ DSP_CTL static void weights(Synth *s) {
     float d = 1.f - pval(s, P_RH_DENS), th = .03f + .6f * d * d;
     th += Fm * (-.043f * rhythm_slow(s, 4, .9f) - .026f * rhythm_slow(s, 16, .95f) + .03f * rhythm_slow(s, 64, 0.f) + .017f * rhythm_slow(s, 3, 0.f));
     th -= pval(s, P_RH_MOTION) * .07f * fclamp(2.2f * s->layer[0].g.pxs, -1.f, 1.f);
+    th += (bk == 1 ? .02f : 0.f) - .06f * fill;
     m->th = fclamp(th, .01f, .95f) * top;
     /* the selector, and the tom's lean */
     float r = SELRATE_V[pint(s, P_RH_SELRATE)];
     float z = ((float)(m->bar % 2u) + m->tau) * r - Fm * .08f * rhythm_slow(s, 16, .25f);
     m->sel = fsin(z + .25f) + Fm * .35f * rhythm_slow(s, 2, 0.f);
+    if (bk >= 2) m->sel = -.7f * m->sel;
     m->tomb = .25f * fsin(m->tau) + Fm * .15f * rhythm_slow(s, 7, 0.f);
 }
 
@@ -200,7 +253,7 @@ DSP_CTL static void assign_count(Synth *s, float st, int delay) {
     Rhythm *m = &s->meter; float acc = pval(s, P_DR_ACCENT), vel = (1.f - acc) + acc * st;
     int n = 2 + pint(s, P_RH_COUNT);
     if (st > .9f) m->count = 0;                              /* the strongest event: the count starts again */
-    uint32_t c = m->count++;
+    uint32_t c = m->count++ + (m->bk >= 2 ? (uint32_t)n : 0u);
     float gh = pval(s, P_RH_GHOST);
     #define IN(d) (pint(s, DP(d, P_D1_SRC)) == DSRC_STREAM && pval(s, DP(d, P_D1_DENS)) >= .01f && (!pat_idx(s, d) || gh >= .01f))
     #define GV(d) (pat_idx(s, d) ? gh * .6f : 1.f)
@@ -221,11 +274,14 @@ DSP_CTL static void lock_tick(Synth *s, float dx, int run) {
     float hat = (three > .5f ? 6.f : 8.f) * (fine > .66f ? 2.f : fine < .33f ? .5f : 1.f) * (dens < .25f ? .5f : 1.f);
     float rate[NUM_DRUMS] = {2.f, 2.f, hat, dens < .33f ? 1.5f : 3.f};
     float K = pval(s, P_RH_PULL) * .4f * (1.f + Fm * .5f * rhythm_slow(s, 8, 0.f));
+    int last, bk = DSP_FAR(rh_bar)(s, m->bar, &last);
+    if (bk == 3) K *= 1.5f;
     K += pval(s, P_RH_MOTION) * .1f * fclamp(2.2f * s->layer[0].g.pxs, -1.f, 1.f);
     if (K < 0.f) K = 0.f;
     float acc = pval(s, P_DR_ACCENT), loose = .5f + pval(s, P_EVOLVE);
     for (int d = 0; d < NUM_DRUMS; d++) {
-        float r = rate[d], z = r * (((float)(m->bar % 2u)) + m->tau) - PH0[d];
+        float r = rate[d], z = r * (((float)(m->bar % 2u)) + m->tau) - PH0[d]
+                    - (bk >= 2 && (d & 1) ? .25f : 0.f);
         float err = z - m->lk[d]; err -= floorf(err + .5f);
         float q = fsin(err + .25f);
         m->lkq[d] += .05f * (q - m->lkq[d]);
@@ -271,14 +327,15 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
             float pos = (float)bo + pat_pos(n, f, lv);
             if (!(pos > t0 && pos <= t1)) continue;
             int32_t bar = (int32_t)m->bar + bo; if (bar < 0) continue;
-            int li = pi;
-            if (n >= 8 && fill > .01f && (bar & 3) == 3) {      /* a phrase's last half-bar: sometimes a busier relative */
+            int li = pi, last, bk = DSP_FAR(rh_bar)(s, (uint32_t)bar, &last);
+            if (bk >= 2) li = DSP_FAR(pat_rel)(d, pi, bk);
+            if (n >= 8 && fill > .01f && last) {      /* a phrase's last half-bar: sometimes a busier relative */
                 uint32_t h = ((uint32_t)(bar >> 2) * 2654435761u) ^ ((uint32_t)d * 40503u) ^ ((uint32_t)pi * 97u);
                 h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
                 float u = (float)(h & 0xFFFF) * (1.f / 65536.f);
                 if (u < fill * (d == 0 ? .4f : 1.f)) {       /* the first busier relative within five steps' change */
-                    const PatLine *P = &PAT_LIB[PAT_OFF[d] + pi - 1];
-                    for (int k = pi + 1 + (int)(h >> 16 & 1u); k <= pi + 4 && k <= PAT_CNT[d]; k++) {
+                    const PatLine *P = &PAT_LIB[PAT_OFF[d] + li - 1];
+                    for (int k = li + 1 + (int)(h >> 16 & 1u); k <= li + 4 && k <= PAT_CNT[d]; k++) {
                         const PatLine *Q = &PAT_LIB[PAT_OFF[d] + k - 1];
                         if (pat_meter(Q) == pat_meter(P)
                             && bits((P->hit ^ Q->hit) & 0xFFFFu) <= 5

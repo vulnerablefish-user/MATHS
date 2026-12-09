@@ -323,6 +323,7 @@ typedef struct {
     float lkq[4];                  /* ... and how well it is locked, 0..1 (the screen) */
     RhEvent seq_events[RH_MAX_EVENTS];
     uint8_t seq_event_count;
+    uint8_t bk;                  /* (1.0.14) current phrase bar: A, A', B or C */
 } Rhythm;
 
 /* MIDI clock in: 24 pulses per beat, 96 per bar; a DLL estimates tempo and follows bar phase. */
@@ -340,6 +341,7 @@ typedef struct {
 const char *rh_engine_name(int e);
 const char *rh_assign_name(int a);
 const char *selrate_name(int r);
+const char *phrase_name(int p);
 struct Synth;
 void  rhythm_tick(struct Synth *s, float dt);              /* the clock, the weights, the stream, the events */
 void  clock_in(struct Synth *s, uint32_t st, int port, int lossy);
