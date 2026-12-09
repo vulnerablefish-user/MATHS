@@ -60,24 +60,6 @@ jobs:
               s = s.replace(old, new, 1)
               p.write_text(s)
 
-          # Emit a linker map for every successful firmware build.
-          p = Path("fm1-base/tools/build.py")
-          s = p.read_text()
-          # The app linker call spans multiple lines in this pinned fm1-base revision.
-          # Find its first line and add the map output after the linker script argument.
-          lines = s.splitlines(True)
-          hits = [i for i, line in enumerate(lines) if line.startswith('    tc("pi32v2/bin/ld",')]
-          if len(hits) != 1:
-              raise SystemExit("Expected one app linker invocation; refusing to patch build.py")
-          i = hits[0]
-          if '"-Map"' not in lines[i]:
-              marker = '"-T", ld,'
-              if lines[i].count(marker) != 1:
-                  raise SystemExit("Linker-script argument not found uniquely; refusing to patch build.py")
-              lines[i] = lines[i].replace(marker, marker + ' "-Map", OUT / (NAME + ".map"),', 1)
-              s = ''.join(lines)
-              p.write_text(s)
-
           # Animate the MATHS wordmark in Sunset colours in the fresh CI clone.
           p = Path("fm1-base/device/main_fm1.c")
           s = p.read_text()
@@ -153,7 +135,6 @@ jobs:
       - name: Verify firmware package
         run: |
           test -s build/manifold-1.0.8-pitch1.fwsc
-          test -s build/manifold.map
 
           sha256sum build/manifold-1.0.8-pitch1.fwsc \
             > build/SHA256SUMS
@@ -169,6 +150,5 @@ jobs:
             build/manifold-1.0.8-pitch1.fwsc
             build/SHA256SUMS
             build/manifold.ram.dis
-            build/manifold.map
           if-no-files-found: error
           retention-days: 14
