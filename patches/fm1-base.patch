@@ -539,8 +539,8 @@ index 06002a2..b3c1c5f 100644
                                                         * boot_pack packs it; build.py checks the slot */
 -    RAMTEXT (rwx): ORIGIN = 0x01C00000, LENGTH = 0x8000
 -    RAM    (rwx) : ORIGIN = 0x01C08000, LENGTH = 96K
-+    RAMTEXT (rwx): ORIGIN = 0x01C00000, LENGTH = 0xF800   /* (was 0x8000: MANIFOLD's control tick runs from RAM too) */
-+    RAM    (rwx) : ORIGIN = 0x01C0F800, LENGTH = 66K      /* (was 0x01C08000, 96K) */
++    RAMTEXT (rwx): ORIGIN = 0x01C00000, LENGTH = 0x10000  /* (was 0x8000: MANIFOLD's control tick runs from RAM too) */
++    RAM    (rwx) : ORIGIN = 0x01C10000, LENGTH = 64K      /* (was 0x01C08000, 96K) */
      POOL   (rw)  : ORIGIN = 0x01C20000, LENGTH = 0x54000
      NOINIT (rw)  : ORIGIN = 0x01C7C000, LENGTH = 0x3D50
  }
