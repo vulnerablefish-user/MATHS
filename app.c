@@ -996,6 +996,48 @@ static const char *const STYLE_N[] = {
     "Drum Kit"
 };
 typedef char style_n_all[sizeof STYLE_N / sizeof STYLE_N[0] == NUM_STYLES ? 1 : -1];
+/* Home-only style presentation: show the parent genre and its family.
+   Keep STYLE_N itself unchanged for menus, saved style IDs and engine descriptions. */
+static void home_style_text(int style, char *buf, int max)
+{
+    const char *parent = 0;
+    const char *name = STYLE_N[style % NUM_STYLES];
+
+    if (style == STYLE_HOUSE || (style >= STYLE_CHICAGO_HOUSE && style <= STYLE_DISCO))
+        parent = "House";
+    else if (style == STYLE_BREAKS || (style >= STYLE_CLASSIC_BREAKS && style <= STYLE_NUSKOOL_ELECTRO_BREAKS))
+        parent = "Breakbeat";
+    else if (style == STYLE_HIPHOP || (style >= STYLE_BOOM_BAP && style <= STYLE_SOUTHERN))
+        parent = "Hip-Hop";
+    else if (style == STYLE_FUNK || (style >= STYLE_JAMES_BROWN && style <= STYLE_MODERN_FUNK))
+        parent = "Funk";
+    else if (style == STYLE_INDIE || (style >= STYLE_MOTORIK && style <= STYLE_PUNK))
+        parent = "Indie";
+    else if (style == STYLE_DUB)
+        parent = "Dub";
+    else if (style == STYLE_AFROBEAT)
+        parent = "Afrobeat";
+    else if (style == STYLE_GAMELAN)
+        parent = "Gamelan";
+    else if (style == STYLE_IQA)
+        parent = "Iqa";
+
+    if (!parent) {
+        text_cpy(buf, name, max);
+    } else {
+        text_cpy(buf, parent, max);
+        text_cat(buf, " / ");
+        if (style == STYLE_HOUSE || style == STYLE_BREAKS || style == STYLE_HIPHOP ||
+            style == STYLE_FUNK || style == STYLE_INDIE || style == STYLE_DUB ||
+            style == STYLE_AFROBEAT || style == STYLE_GAMELAN || style == STYLE_IQA) {
+            text_cat(buf, name);
+            text_cat(buf, " other");
+        } else {
+            text_cat(buf, name);
+        }
+    }
+}
+
 static const char *const KEYS_N[] = {"Layer 1", "Layer 2", "Both layers", "Drums"};
 static const char *const KEYS_SHORT_N[] = {"L1", "L2", "Both", "Drum"};
 static const char *const REG_N[] = {"Octave down", "As tuned", "Octave up"};
@@ -3300,11 +3342,7 @@ static void draw_header(void)
             x = cv_text(x + 8, 7, &FONT_S, BANK_N[bank], C_HI);
         if (pg->secs && pg->secs != SEC_ALL && S.locked[__builtin_ctz(pg->secs)])
             cv_text(x + 8, 10, &FONT_T, "LOCKED", C_AMB);
-        if (ui.page == PG_HOME && overloads) {               /* the audio ran out of time: how often (Setup > Load has the rest) */
-            char o[16] = "OVER ";
-            int_text((int32_t)(overloads > 9999u ? 9999u : overloads), o + 5);
-            cv_text(x + 8, 10, &FONT_T, o, C_AMB);
-        }
+
         /* right: tempo, the transport, Bluetooth */
         value_text(P_TEMPO, norm_of(P_TEMPO), t, sizeof t);
         t[3] = 0;                        /* the number alone */
@@ -3326,7 +3364,15 @@ static void draw_header(void)
         if (ui.page == PG_HOME) {
             int32_t bx = x - 14 - text_w(&FONT_B, t) - 8;
             draw_battery(bx, plat_battery());
-            rtext(bx - 20, 9, &FONT_T, KEYS_SHORT_N[set.keys_to & 3u], C_HI);
+            {
+                const char *keys = KEYS_SHORT_N[set.keys_to & 3u];
+                int32_t keys_right = bx - 20;
+                int32_t keys_left = keys_right - text_w(&FONT_T, keys);
+                rtext(keys_right, 9, &FONT_T, keys, C_HI);
+                char cpu[8];
+                int_text((int32_t)ui.pf_cpu, cpu);
+                rtext(keys_left - 5, 9, &FONT_T, cpu, C_HI);
+            }
         }
     }
     cv_blit(0, 0);
@@ -3686,7 +3732,7 @@ static void draw_home(void)
 
     /* Rotating information stripe, centred above the performance-key chips. */
     if (home_info_index == 0) {
-        text_cpy(t, STYLE_N[S.style % NUM_STYLES], sizeof t);
+        home_style_text(S.style, t, sizeof t);
     } else if (home_info_index == 1) {
         char u[12];
         text_cpy(t, "#", sizeof t);
@@ -3801,6 +3847,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
     static uint8_t trail_started;
     uint32_t trail_now = plat_ms();
     int sample_trail = 0;
+    ui.pf_cpu = plat_cpu_pct();
 
     /* If the full-screen map was hidden, start with a clean history. */
     if (!trail_started || (uint32_t)(trail_now - trail_last_ms) > 300u) {
@@ -4046,6 +4093,14 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 /* Current performance-key destination, aligned with the chromatic note row. */
                 cv_text(238 - text_w(&FONT_S, KEYS_SHORT_N[S.keys_to]),
                         chromatic_y, &FONT_S, KEYS_SHORT_N[S.keys_to], C_WHITE);
+
+                /* CPU load appears above the key destination only when it is high. */
+                if (ui.pf_cpu >= 75u) {
+                    char cpu[8];
+                    int_text((int32_t)ui.pf_cpu, cpu);
+                    cv_text(238 - text_w(&FONT_B, cpu), chromatic_y - 17,
+                            &FONT_B, cpu, C_WHITE);
+                }
             }
         }
 
@@ -4405,6 +4460,17 @@ void app_frame(void)
     }
     input();
     ann_tick(now);
+    if (ui.page == PG_HOME && !ui.map_view) {
+        static uint32_t cpu_display_t;
+        if ((uint32_t)(now - cpu_display_t) >= 250u) {
+            uint32_t cpu = plat_cpu_pct();
+            cpu_display_t = now;
+            if (cpu != ui.pf_cpu) {
+                ui.pf_cpu = cpu;
+                ui.redraw = 1;
+            }
+        }
+    }
     if (ui.page == PG_SETUP)
         prof_refresh();
     if (ui.msg_until && now >= ui.msg_until) {
