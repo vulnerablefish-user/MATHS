@@ -861,6 +861,15 @@ void app_init(void)
         memcpy(S.kpath, pbuf.kpath, sizeof S.kpath);
         memcpy(S.macro, pbuf.macro, sizeof S.macro);
         memcpy(S.locked, pbuf.locked, sizeof S.locked);
+        /* Restore the saved Vocabulary / Sequence phrase on cold boot too. */
+        for (k = 0; k < NUM_LAYERS; k++) {
+            S.layer[k].vocab_mask = pbuf.vocab_mask[k];
+            S.layer[k].vocab_count = pbuf.vocab_count[k];
+            memcpy(S.layer[k].vocab_notes, pbuf.vocab_notes[k], sizeof S.layer[k].vocab_notes);
+            S.layer[k].vocab_on = S.layer[k].vocab_count != 0;
+            S.layer[k].vocab_revision++;
+        }
+        S.vocab_generation++;
         {
             uint8_t formula = pbuf.rsv[0] & 0x0Fu;
             uint8_t voicing = pbuf.rsv[1] & 0x03u;
