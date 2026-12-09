@@ -226,7 +226,9 @@ typedef struct {
 
 int  scale_count(void);
 int  scale_find(const char *name);           /* a scale by its name, or -1 */
-int  scale_group_start(int g);                /* the first scale of group 0..3 (harmonic, pentatonic, modes, other); 4: the count */
+int  scale_group_start(int g);                /* legacy contiguous scale-list boundaries */
+int  scale_group_n(int g);                    /* number of scales in 1.0.14 roll group 0..5 */
+int  scale_group_pick(int g, float u);        /* a scale selected by membership in roll group 0..5 */
 void scale_get(int index, Scale *out);        /* rotation 0 */
 void scale_get_rot(int index, int rot, Scale *out);
 void scale_series_n(Scale *sc, int n);        /* a series scale's partials, n of them */

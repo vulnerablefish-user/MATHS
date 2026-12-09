@@ -650,12 +650,30 @@ static const GenreSound GS[11] = {
         .05f, {.08f, .2f}, {9000.f, 18000.f}, {0.f, .12f}, {.15f, .32f}, {.5f, .8f}, {1.2f, 3.f}, {.05f, .18f}, {.2f, .35f},
         {1.8f, 3.f}, {8.f, 20.f}, {0.f, .1f} },
 };
+/* (1.0.14) the extra scales every genre may take: bright and dark pools */
+static const char *const SC_BRIGHT[11] = {"Golden Gate", "Sabye", "Major hexatonic", "Mixolydian hexatonic", "Hexany major 7",
+                                         "Major 9th", "Aegean", "Yo", "Hexany 1-3-5-9", "Major pentatonic", "Harmonic hexatonic"};
+static const float SCW_BRIGHT[11] = {3, 3, 2, 2, 2, 2, 2, 2, 2, 1, 1};
+static const char *const SC_DARK[11] = {"Celtic minor (Amara)", "Pygmy", "Integral", "Akebono", "Man Gong", "Kumoi",
+                                       "Hexany 1-3-5-9", "Hexany pentatonic", "Minor pentatonic", "Suspended", "Egyptian"};
+static const float SCW_DARK[11] = {3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1};
+
 static void genre_sound(Synth *s, int gi) {
     const GenreSound *g = &GS[gi]; uint32_t *r = &s->rng;
     if (!s->locked[SEC_SCALE]) {
         float w[8]; int ix[8], n = 0;
         for (int i = 0; i < 8; i++) if (g->sc[i]) { int k = scale_find(g->sc[i]); if (k >= 0) { ix[n] = k; w[n] = g->scw[i]; n++; } }
         if (n) s->target[P_SCALE] = ((float)ix[pickw(r, w, n)] + .5f) / g_param_meta[P_SCALE].hi;
+        uint32_t r2 = s->rng * 2246822519u + 0x27D4EB2Fu; /* independent draws: preserve the rest of the roll */
+        float pp = gi >= 9 ? .15f : .4f;
+        if (frand(&r2) < pp) {
+            int dark = gi == 1 || gi == 2 || gi == 3 || gi == 7 || (gi >= 9 && frand(&r2) < .5f);
+            int k = scale_find((dark ? SC_DARK : SC_BRIGHT)[pickw(&r2, dark ? SCW_DARK : SCW_BRIGHT, 11)]);
+            if (k >= 0) {
+                s->target[P_SCALE] = ((float)k + .5f) / g_param_meta[P_SCALE].hi;
+                TD(s, P_ROTATE, 0);
+            }
+        }
     }
     if (!s->locked[SEC_VOICE1]) {
         TR(s, P_V1_CENTER, g->cen[0], g->cen[1]); TR(s, P_V1_BAND, g->band[0], g->band[1]); TR(s, P_V1_TILT, g->tilt[0], g->tilt[1]);
@@ -1000,10 +1018,9 @@ static void apply_style(Synth *s) {
         /* the groups: harmonic (0..), pentatonic, modes, other. Tongue: the series and the pentatonics; groove: the
            pentatonics and modes; ambient: the series, pentatonics, the gentler modes; cosmic: anything */
         const float wg[4][5] = {{3, 6, 3, 1, 0}, {2, 3, 3, 4, 1.5f}, {5, 4, 3, 2, .3f}, {4, 2, 2, 3, 2}};
-        int g = pickw(r, wg[st - 1], 5), lo = scale_group_start(g), hi = scale_group_start(g + 1);
-        int pick = lo + (int)(frand(r) * (float)(hi - lo)); if (pick >= hi) pick = hi - 1;
-        if (g == 0 && frand(r) < .45f) pick = 0;                 /* the harmonic series itself, often */
-        if (g == 4 && pick == hi - 1 && frand(r) < .8f) pick = lo;   /* (chromatic: rarely) */
+        int g = pickw(r, wg[st - 1], 5), pick = scale_group_pick(g, frand(r));
+        if (g == 0 && frand(r) < .45f) pick = scale_find("Harmonic series"); /* the harmonic series itself, often */
+        if (pick == scale_find("Chromatic") && frand(r) < .8f) pick = scale_find("Blues"); /* chromatic: rarely */
         s->target[P_SCALE] = ((float)pick + .5f) / g_param_meta[P_SCALE].hi;
         TD(s, P_ROTATE, 0);
         /* four to six octaves (1.0.5: six often), or as many as 32 notes allow (a scale of 7 notes: four) */

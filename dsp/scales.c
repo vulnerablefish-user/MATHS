@@ -104,9 +104,28 @@ static const Def SC[] = {
     {"Slendro", 0, 5, {0, 4, 33, 12, 17}},
     {"Pelog", 0, 7, {0, 24, 5, 9, 12, 34, 26}},
     {"Selisir", 0, 5, {0, 24, 5, 12, 13}},
+    /* (1.0.14) additions; appended to preserve every existing scale index */
+    {"Yo", 0, 5, {0, 3, 8, 12, 15}},                  /* 1 9/8 4/3 3/2 5/3 */
+    {"Man Gong", 0, 5, {0, 6, 8, 13, 19}},            /* 1 6/5 4/3 8/5 9/5 */
+    {"Major 9th", 0, 5, {0, 3, 7, 12, 20}},           /* 1 9/8 5/4 3/2 15/8 */
+    {"Mixolydian hexatonic", 0, 6, {0, 3, 7, 8, 12, 18}}, /* 1 9/8 5/4 4/3 3/2 16/9 */
+    {"Utonal pentatonic", 0, 5, {0, 4, 8, 13, 18}},    /* 1 8/7 4/3 8/5 16/9 */
 };
 #define SC_COUNT ((int)(sizeof SC / sizeof SC[0]))
-static const int GROUP[7] = {0, 7, 23, 31, 42, 47, SC_COUNT};   /* harmonic, tongue drum, pentatonic, modes, other, maqam, gamelan */
+/* 1.0.14 roll groups by membership: 0 harmonic, 1 tongue/hexany, 2 pentatonic,
+   3 modes, 4 other, 5 maqam and gamelan. Existing catalogue indices are preserved. */
+static const uint8_t SC_GRP[] = {
+    0,0,0,0,0,0,0,  /* 0..6: harmonic family */
+    1,1,1,3,1,1,1,1,1,3,1,1,1,1,1,1, /* 7..22: tongue/hexany; Kurd and Hijaz are modes */
+    2,2,2,2,2,2,2,2, /* 23..30: pentatonic */
+    3,3,3,3,3,3,3,3,3,3,3, /* 31..41: modes */
+    4,4,4,4,4,       /* 42..46: other */
+    5,5,5,5,5,5,5,5, /* 47..54: maqam and gamelan */
+    2,2,2,1,0        /* 55..59: Yo, Man Gong, Major 9th, Mixolydian hexatonic, Utonal pentatonic */
+};
+#define SC_GRP_COUNT ((int)(sizeof SC_GRP / sizeof SC_GRP[0]))
+_Static_assert(SC_GRP_COUNT == SC_COUNT, "scale group map must match the scale catalogue");
+static const int GROUP[7] = {0, 7, 23, 31, 42, 47, 55};   /* legacy boundaries; 1.0.14 additions follow */
 
 int scale_count(void) { return SC_COUNT; }
 int scale_find(const char *name) {   /* (1.0.8) a scale by its name, or -1: the genres' rolls name theirs */
@@ -114,6 +133,21 @@ int scale_find(const char *name) {   /* (1.0.8) a scale by its name, or -1: the 
     return -1;
 }
 int scale_group_start(int g) { return g < 0 ? 0 : g > 6 ? SC_COUNT : GROUP[g]; }
+int scale_group_n(int g) {
+    if (g < 0 || g > 5) return 0;
+    int n = 0;
+    for (int i = 0; i < SC_COUNT; i++) n += SC_GRP[i] == g;
+    return n;
+}
+int scale_group_pick(int g, float u) {
+    int n = scale_group_n(g);
+    if (!n) return 0;
+    int k = (int)(u * (float)n);
+    if (k < 0) k = 0;
+    if (k >= n) k = n - 1;
+    for (int i = 0; i < SC_COUNT; i++) if (SC_GRP[i] == g && k-- == 0) return i;
+    return 0;
+}
 
 static int gcd_i(int a, int b) { while (b) { int t = a % b; a = b; b = t; } return a; }
 static float weight_of(int num, int den) {
