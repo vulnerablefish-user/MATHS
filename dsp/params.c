@@ -1651,8 +1651,9 @@ static void roll_part(Synth *s, int part, uint32_t seed, int kit) {
         if (!s->locked[SEC_KNOBS]) kpath_fit(s);
         /* Wild: a quarter of the rolls take patterns too, from any genre's tree */
         if (s->style == STYLE_WILD && !s->locked[SEC_DRUMS] && frand(r) < .25f) {
-            static const uint8_t GG[6] = {PG_HOUSE, PG_BREAKS, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE};
-            roll_patterns(s, GG[(int)(frand(r) * 6.f) % 6], 0, 1, 0);
+            static const uint8_t GG[10] = {PG_HOUSE, PG_BREAKS, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE,
+                                           PG_DUB, PG_AFROBEAT, PG_GAMELAN, PG_IQA};
+            roll_patterns(s, GG[(int)(frand(r) * 10.f) % 10], 0, 1, 0);
         }
         roll_finish(s);
         return;
