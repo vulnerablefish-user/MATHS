@@ -737,6 +737,24 @@ static int style_pattern_family(int style) {
     }
 }
 
+/* Map the expanded MATHS style list to upstream 1.0.14's sixteen genre profiles.
+   Existing style IDs remain untouched; substyles share their parent genre profile. */
+#define NUM_STYLE_PROFILES 16
+static int style_profile(int style) {
+    if (style < 0 || style >= NUM_STYLES) return 0;
+    if (style <= STYLE_INDIE) return style;
+    if (style_is_house(style)) return 5;
+    if (style_is_hiphop(style)) return 1;
+    if (style_is_breaks(style) || style_is_dnb(style)) return 7;
+    if (style_is_funk(style)) return 8;
+    if (style_is_indie(style)) return 10;
+    if (style_is_dub(style)) return 11;
+    if (style_is_afrobeat(style)) return 12;
+    if (style_is_gamelan(style)) return 13;
+    if (style_is_iqa(style)) return 14;
+    return 0;
+}
+
 /* (1.0.9) the envelopes by character: each style's rolls keep how often a layer is struck, held, swells, follows the
    stream or the motion, and within each character every envelope of it is as likely (the new ones among them). A layer
    that plays Loops or Erode (they shape their own notes) keeps the one it has; so do Speed, Pass, Height and Drums */
@@ -748,6 +766,40 @@ static const uint8_t ENV_FAM[NUM_ENVS] = {
 /* the new shapes' Contour (their times: soft long, sharp short) */
 static const float ENV_CT[NUM_ENVS - ENV_STRIKE][2] = {
     {.3f, .65f}, {.3f, .6f}, {.3f, .6f}, {.4f, .6f}, {.35f, .65f}, {.3f, .65f}, {.1f, .45f}, {.3f, .6f}, {.4f, .75f}};
+/* (1.0.14) formant and Weight distribution; use direct base-style checks because
+   the MATHS style enum has additional substyles beyond upstream's sixteen styles. */
+static void voice_fw(Synth *s) {
+    uint32_t *r = &s->rng;
+    int W = s->style == STYLE_WILD;
+    int A = s->style == STYLE_AMBIENT || s->style == STYLE_COSMIC;
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        if (s->locked[l ? SEC_VOICE2 : SEC_VOICE1]) continue;
+        int V = l * LAYER_STRIDE;
+        float *t = s->target;
+        int bass = (int)(t[P_V1_REG + V] * 3.f) == 0 || l == 1;
+        float u = frand(r), o, db;
+        if (W) {
+            o = -2.f + 5.5f * frand(r);
+            db = -12.f + 18.f * frand(r);
+        } else if (bass) {
+            if (u < .55f) { o = -.5f + 1.f * frand(r); db = 3.f + 6.f * frand(r); }
+            else if (u < .7f) { o = -.5f + 1.f * frand(r); db = -(4.f + 10.f * frand(r)); }
+            else if (u < .85f) { o = 1.5f + 1.5f * frand(r); db = -6.f + 10.f * frand(r); }
+            else { o = 1.f; db = 0.f; }
+        } else {
+            if (u < .35f) { o = 1.5f + 1.5f * frand(r); db = 1.f + 4.f * frand(r); }
+            else if (u < .55f) { o = 1.5f + 1.5f * frand(r); db = -(2.f + 6.f * frand(r)); }
+            else if (u < .75f) { o = -.5f + 1.f * frand(r); db = 2.f + 4.f * frand(r); }
+            else { o = 1.f; db = 0.f; }
+        }
+        t[P_V1_CENTER + V] = fclamp((o + 2.f) * (1.f / 5.585f), 0.f, 1.f);
+        t[P_V1_BAND + V] = fclamp(db < 0.f ? .5f + db / 36.f : .5f + db / 18.f, 0.f, 1.f);
+        float lo = W ? 0.f : bass ? (A ? .3f : .45f) : (A ? .2f : .15f);
+        float hi = W ? 1.f : bass ? 1.f : (A ? .65f : .7f);
+        t[P_V1_WEIGHT + l] = lo + (hi - lo) * frand(r);
+    }
+}
+
 static void env_spread(Synth *s) {
     uint32_t r2 = s->rng * 2654435761u + 0x9E3779B9u, *r = &r2; float *t = s->target;   /* (its own draws: the rest of the
                                                                      roll as it was) */
@@ -784,6 +836,124 @@ static void env_spread(Synth *s) {
         }
     }
 }
+enum { CK_CEN, CK_BAND, CK_TILT, CK_STRIDE, CK_WAVE, CK_PHASE, CK_DET, CK_TONE, CK_BLOOM, CK_WIDTH, CK_OE, CK_PLUCK,
+       CK_DEPTH, CK_WEIGHT, CK_CONT, NCK };   /* (Contour: the layer's notes' attack, its Envelope's) */
+#define NCAT 17
+typedef struct { const char *name; uint8_t fam, role; int8_t lo[NCK], hi[NCK]; } SoundCat;   /* hundredths, real
+                                                                     units; -128: the roll's own */
+static const SoundCat CAT[NCAT] = {
+    {"Pure",    0, 1, {34, 85, 0, 0, 0, 45, 3, 48, 15, -128, 45, -10, 0, 20, -128}, {40, 100, 10, 0, 5, 55, 12, 58, 30, -128, 55, 0, 10, 40, -128}},
+    {"Hollow",  0, 0, {50, 45, 35, 33, 0, 45, 8, 50, -128, -128, 15, -15, -128, -128, -128}, {60, 55, 45, 33, 10, 60, 20, 62, -128, -128, 30, 0, -128, -128, -128}},
+    {"Nasal",   0, 2, {80, 95, 45, 0, 20, 30, 5, 68, -128, -128, 30, -20, -128, -128, -128}, {86, 100, 55, 0, 35, 45, 15, 80, -128, -128, 40, 0, -128, -128, -128}},
+    {"Brass",   3, 0, {60, 95, 60, 0, 30, 0, 10, 70, 90, -128, 45, -55, -128, -128, -128}, {68, 100, 68, 0, 45, 10, 20, 85, 100, -128, 55, -35, -128, -128, -128}},
+    {"Bowed",   4, 1, {55, 60, 55, 0, 10, 48, 35, 72, 40, 65, 40, -85, -128, -128, 10}, {62, 72, 60, 0, 25, 56, 45, 80, 60, 85, 50, -60, -128, -128, 30}},
+    {"Saw",     0, 2, {50, 48, 55, 0, 50, 0, 55, 80, 50, -128, 45, 0, -128, -128, -128}, {60, 52, 62, 0, 70, 5, 75, 95, 70, -128, 55, 10, -128, -128, -128}},
+    {"Square",  0, 2, {50, 48, 60, 33, 30, 0, 25, 80, -128, -128, 0, 0, -128, -128, -128}, {60, 52, 70, 33, 50, 5, 45, 95, -128, -128, 10, 10, -128, -128, -128}},
+    {"Organ",   3, 1, {40, 48, 20, 0, 0, 25, 0, 55, 0, -128, 85, 0, -128, -128, -128}, {50, 52, 30, 0, 10, 35, 3, 62, 10, -128, 100, 0, -128, -128, -128}},
+    {"Mallet",  1, 2, {36, 90, 0, 66, 0, 45, 0, 50, 30, -128, 45, 85, -128, -128, 60}, {42, 100, 10, 67, 10, 55, 10, 60, 50, -128, 55, 98, -128, -128, 80}},
+    {"Pluck",   1, 2, {68, 68, 60, 0, 15, 30, 10, 85, 60, -128, 40, 55, -128, -128, 55}, {75, 78, 70, 0, 30, 45, 25, 95, 80, -128, 60, 75, -128, -128, 75}},
+    {"Glass",   1, 2, {88, 85, 78, 66, 0, 48, 30, 82, 30, -128, 45, 30, -128, -128, 50}, {100, 100, 95, 100, 10, 60, 45, 95, 50, -128, 55, 45, -128, -128, 70}},
+    {"Metal",   1, 0, {65, 60, 70, 45, 90, 80, 30, 75, -128, -128, 40, 20, -128, -128, -128}, {80, 80, 90, 55, 100, 100, 50, 90, -128, -128, 60, 40, -128, -128, -128}},
+    {"Pad",     4, 1, {66, 92, 18, 0, 10, 45, 85, 52, 20, 80, 40, -95, -128, -128, 5}, {72, 100, 30, 0, 20, 60, 100, 62, 40, 100, 55, -70, -128, -128, 25}},
+    {"Sub",     0, 1, {30, 70, 0, 0, 0, 40, 0, 30, -128, -128, 45, 0, 60, 70, -128}, {38, 85, 10, 0, 15, 60, 8, 40, -128, -128, 55, 20, 90, 90, -128}},
+    {"Whistle", 0, 2, {93, 95, 15, 0, 0, 45, 0, 85, 20, -128, 45, -15, -128, -128, -128}, {100, 100, 30, 0, 5, 55, 12, 95, 40, -128, 55, 0, -128, -128, -128}},
+    {"Air",     4, 0, {95, 85, 85, 0, 0, 60, 80, 90, 5, 75, 45, -50, -128, -128, 10}, {100, 100, 100, 0, 10, 80, 95, 100, 20, 95, 55, -25, -128, -128, 30}},
+    {"Buzz",    0, 2, {34, 15, 95, 0, 85, 0, 10, 70, -128, -128, 45, 0, -128, -128, -128}, {38, 25, 100, 0, 100, 5, 25, 80, -128, -128, 60, 15, -128, -128, -128}},
+};
+static const float CAT_W[NUM_STYLE_PROFILES][NCAT] = {   /* Pure Hollow Nasal Brass Bowed Saw Square Organ Mallet Pluck Glass
+                                                    Metal Pad Sub Whistle Air Buzz */
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},                          /* wild */
+    {2, 1, .5f, 1, 1, .5f, .5f, 2, 2, 2, 1, .5f, 2, 3, .5f, 1, .5f},              /* hip-hop */
+    {1, 1, 1, 2, 1, 1, 1, 2, 1, 2, 1, .5f, 1, 2, .5f, .5f, 1},                    /* groove */
+    {2, 1, .5f, .3f, 2, .3f, .3f, 1, 1, 1, 2, .5f, 3, 1, 1, 3, .2f},              /* ambient */
+    {2, 1, 1, .5f, 1, 1, 1, 1, 1, 1, 3, 2, 3, 1, 2, 3, .5f},                      /* cosmic */
+    {1, 1, 1, 1, 1, 2, 2, 3, 1, 2, 1, .5f, 2, 2, .5f, 1, 1},                      /* house */
+    {.5f, 2, 1, .3f, .5f, 1, 2, .5f, 2, 1, 3, 3, 1, 1, 1, 1, 2},                  /* machine */
+    {.5f, 1, 1, 1, .5f, 3, 2, 1, 1, 1, 1, 1, 1, 2, .5f, .5f, 3},                  /* breakbeat */
+    {.5f, 2, 2, 2, .5f, 1, 2, 2, 1, 3, .5f, .5f, .5f, 2, .3f, .3f, 2},            /* funk */
+    {1, 1, 1, 3, 1, .5f, .5f, 2, 3, 3, 1, .3f, 1, 2, 1, .5f, .5f},                /* latin */
+    {1, 1, 1, 1, 2, 2, 1, 2, 1, 3, 1, .5f, 2, 1, 1, 1, 1},                        /* indie */
+    {1, 2, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 2, 3, 1, 1, 1},                          /* dub */
+    {1, 1, 2, 3, .5f, .5f, 1, 2, 3, 3, 1, .5f, .5f, 2, 1, .5f, 1},                /* afrobeat */
+    {1, .5f, .5f, .3f, .5f, .3f, .3f, .5f, 3, 2, 3, 3, 1, 1, 1, .5f, .3f},        /* gamelan */
+    {2, 2, 3, 1, 2, .3f, .3f, 1, 1, 3, .5f, .5f, 1, 1, 2, 1, .5f},                /* iqa */
+    {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};                         /* (drum kit: rolls as its genre) */
+#if defined(PLAT_HOST) || !defined(MANIFOLD_FW)
+int g_cat_force = -1, g_cat_last[NUM_LAYERS] = {-1, -1};   /* (the measurements: a category forced, the last ones taken) */
+#endif
+static int ck_id(int l, int k) {
+    static const int16_t B[NCK] = {P_V1_CENTER, P_V1_BAND, P_V1_TILT, P_V1_STRIDE, P_V1_WAVE, P_V1_PHASE, P_V1_SPIN,
+                                   P_V1_TONE, P_V1_BLOOM, P_V1_WIDTH, P_V1_ODDEVEN, P_V1_PLUCK, P_V1_DEPTH, P_V1_WEIGHT,
+                                   P_G1_CONTOUR};
+    return k == CK_CONT ? LP(l, B[k]) : k < CK_OE ? LP(l, B[k]) : B[k] + l;               /* (Odd/even, Pluck, Depth, Weight: the two side by side) */
+}
+static uint8_t g_cat_pick[NUM_LAYERS];   /* (this roll's categories: Partials leans on them; 255 none) */
+static void cat_roll(Synth *s) {
+    uint32_t r2 = s->rng * 2891336453u + 0x6A09E667u, *r = &r2; float *t = s->target;
+    g_cat_pick[0] = g_cat_pick[1] = 255;
+#if defined(PLAT_HOST) || !defined(MANIFOLD_FW)
+    g_cat_last[0] = g_cat_last[1] = -1;
+    {   int coin = frand(r) < .5f;                       /* (-1: as the device; -2 always, -3 never; 0..: that one) */
+        if (g_cat_force == -3 || (g_cat_force == -1 && !coin)) return; }
+#else
+    if (frand(r) >= .5f) return;
+#endif
+    int prev = -1;
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        if (s->locked[l ? SEC_VOICE2 : SEC_VOICE1]) continue;
+        int reg = (int)(t[LP(l, P_V1_REG)] * 3.f), low = reg < 1 || (reg == 1 && l == 1);
+        float w[NCAT];
+        for (int c = 0; c < NCAT; c++) {
+            float m = CAT[c].role == 0 ? 1.f : (CAT[c].role == 1) == low ? 2.f : .4f;
+            w[c] = c == prev ? 0.f : CAT_W[style_profile(s->style)][c] * m;
+        }
+        int c = pickw(r, w, NCAT);
+#if defined(PLAT_HOST) || !defined(MANIFOLD_FW)
+        if (g_cat_force >= 0) c = g_cat_force;
+        g_cat_last[l] = c;
+#endif
+        prev = c; g_cat_pick[l] = (uint8_t)c;
+        const SoundCat *k = &CAT[c];
+        int fl = (int)(t[LP(l, P_G1_FUNC)] * NUM_GENS);
+        if (k->fam && !s->locked[l ? SEC_GEN2 : SEC_GEN1] && fl != GEN_LOOPS && fl != GEN_ERODE && fl < GEN_SEQUENCE
+            && (int)(t[LP(l, P_G1_ROUTE)] * NUM_ROUTES) == ROUTE_PLAY) {   /* (struck, held or swelling notes: the
+                                                                     Envelope's family; not where Loops or Erode shape
+                                                                     their own notes, nor on a modulator) */
+            int e = (int)(t[LP(l, P_G1_ENV)] * NUM_ENVS);
+            if (e >= 0 && e < NUM_ENVS && ENV_FAM[e] && ENV_FAM[e] != k->fam && ENV_FAM[e] != 2) {
+                float we[NUM_ENVS];
+                for (int q = 0; q < NUM_ENVS; q++) we[q] = ENV_FAM[q] == k->fam ? 1.f : 0.f;
+                int ne = pickw(r, we, NUM_ENVS);
+                TD(s, LP(l, P_G1_ENV), ne);
+                if (ne >= ENV_STRIKE && ne <= ENV_SSTRIKE)
+                    t[LP(l, P_G1_CONTOUR)] = ENV_CT[ne - ENV_STRIKE][0] + (ENV_CT[ne - ENV_STRIKE][1] - ENV_CT[ne - ENV_STRIKE][0]) * frand(r);
+            }
+        }
+        int en = (int)(t[LP(l, P_G1_ENV)] * NUM_ENVS), cfam = en >= 0 && en < NUM_ENVS ? ENV_FAM[en] : 0;
+        for (int q = 0; q < NCK; q++) {   /* (Contour only on a struck, held or swelling Envelope: the stream's, the
+                                             motion's and the hits' read it otherwise) */
+            if (k->lo[q] == -128 || (q == CK_CONT && (s->locked[l ? SEC_GEN2 : SEC_GEN1] || !cfam || cfam == 2))) continue;
+            float v = ((float)k->lo[q] + (float)(k->hi[q] - k->lo[q]) * frand(r)) * .01f;
+            int id = ck_id(l, q); float nv = to_norm(id, v); t[id] = nv < 0.f ? 0.f : nv > 1.f ? 1.f : nv;
+        }
+    }
+}
+/* (1.0.14) Partials in the rolls: Natural most often (55 %), Genus 35, Wide 10; a category leans it (the
+   bright and the metallic toward Wide, the plain and the struck toward the scale's own). Its own draws */
+static void series_roll(Synth *s) {
+    uint32_t r2 = s->rng * 1597334677u + 0x3C6EF372u, *r = &r2;
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        if (s->locked[l ? SEC_VOICE2 : SEC_VOICE1]) continue;
+        float w[NUM_SERIES] = {5.5f, 3.5f, 1.f};
+        int c = g_cat_pick[l];
+        static const uint8_t LEAN[NCAT] = {1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 2, 2, 1, 0, 2, 2, 2};   /* (1: the scale's own;
+                                                                     2: Wide: Glass, Metal, Whistle, Air, Buzz) */
+        if (c < NCAT && LEAN[c] == 2) w[SER_WIDE] = 4.f;
+        if (c < NCAT && LEAN[c] == 1) w[SER_GENUS] = 6.f;   /* (Pure, Organ, Mallet, Pad) */
+        TD(s, P_V1_SERIES + l, pickw(r, w, NUM_SERIES));
+    }
+}
+
 static void apply_style(Synth *s) {
     uint32_t *r = &s->rng; int st0 = s->style;
     if (st0 == STYLE_WILD || st0 >= NUM_STYLES) return;
@@ -1338,8 +1508,11 @@ void params_roll_part(Synth *s, int part, uint32_t seed) {
     uint32_t *r = &s->rng;
     if (part == 3) {
         apply_style(s);
+        voice_fw(s);                     /* (1.0.14) formant and Weight */
         env_spread(s);                   /* (1.0.9) envelopes by character */
         style_mod(s);
+        cat_roll(s);                     /* (1.0.14) sound categories */
+        series_roll(s);                  /* (1.0.14) Partials, biased by category */
         /* Wild: a quarter of the rolls take patterns too, from any genre's tree */
         if (s->style == STYLE_WILD && !s->locked[SEC_DRUMS] && frand(r) < .25f) {
             static const uint8_t GG[6] = {PG_HOUSE, PG_BREAKS, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE};
