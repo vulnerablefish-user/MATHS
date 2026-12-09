@@ -60,6 +60,17 @@ jobs:
               s = s.replace(old, new, 1)
               p.write_text(s)
 
+          # Emit a linker map for every successful firmware build.
+          p = Path("fm1-base/tools/build.py")
+          s = p.read_text()
+          old = '    tc("pi32v2/bin/ld", *lto, "--gc-sections", "-e", "_start", "-T", ld, *objs, *b_objs,\n       *b_libs, "-o", elf)\n'
+          new = '    tc("pi32v2/bin/ld", *lto, "--gc-sections", "-e", "_start", "-T", ld, "-Map", OUT / (NAME + ".map"), *objs, *b_objs,\n       *b_libs, "-o", elf)\n'
+          if new not in s:
+              if old not in s:
+                  raise SystemExit("App linker command not found; refusing to patch build.py")
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+
           # Animate the MATHS wordmark in Sunset colours in the fresh CI clone.
           p = Path("fm1-base/device/main_fm1.c")
           s = p.read_text()
@@ -135,6 +146,7 @@ jobs:
       - name: Verify firmware package
         run: |
           test -s build/manifold-1.0.8-pitch1.fwsc
+          test -s build/manifold.map
 
           sha256sum build/manifold-1.0.8-pitch1.fwsc \
             > build/SHA256SUMS
@@ -150,5 +162,6 @@ jobs:
             build/manifold-1.0.8-pitch1.fwsc
             build/SHA256SUMS
             build/manifold.ram.dis
+            build/manifold.map
           if-no-files-found: error
           retention-days: 14
