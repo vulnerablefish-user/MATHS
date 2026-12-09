@@ -263,6 +263,21 @@ void params_roll_mod(Synth *s) {
     }
 }
 
+/* (1.0.14) Keep a knob path useful when its far endpoint would run into a parameter boundary:
+   turn the path around so both ends can still move the sound. */
+static void kpath_fit(Synth *s) {
+    for (int i = 0; i < NUM_PARAMS; i++) {
+        int8_t *w = s->kpath[i]; float b = s->target[i];
+        for (int side = 0; side < 2; side++) {
+            int fi = side ? 3 : 0, ni = side ? 2 : 1;
+            float far = (float)w[fi] * (1.f / 127.f), room = far > 0.f ? 1.f - b : b;
+            if (far != 0.f && room < .5f * (far > 0.f ? far : -far) && (far > 0.f ? b : 1.f - b) > room) {
+                w[fi] = (int8_t)-w[fi]; w[ni] = (int8_t)-w[ni];
+            }
+        }
+    }
+}
+
 /* the knobs' paths: most parameters of each knob's part ride it (four in five), each with its own way to go: how far
    at the ends (either direction, in proportion to the parameter's own musical range) and somewhere else on the way
    (the half-way point may overshoot the end or lean the other way), so the turn is not one straight morph */
@@ -294,7 +309,10 @@ void params_roll_knobs_part(Synth *s, int i0, int i1) {    /* (the knobs' paths 
             w[side ? 2 : 1] = (int8_t)(fclamp(near, -1.f, 1.f) * 127.f);
         }
     }
-    if (i1 >= NUM_PARAMS) for (int m = 0; m < NUM_MACRO; m++) s->macro[m] = 0.f;
+    if (i1 >= NUM_PARAMS) {
+        for (int m = 0; m < NUM_MACRO; m++) s->macro[m] = 0.f;
+        kpath_fit(s);
+    }
 }
 
 /* ---------------- curated styles ---------------- */
@@ -1613,6 +1631,7 @@ static void roll_part(Synth *s, int part, uint32_t seed, int kit) {
         cat_roll(s);                     /* (1.0.14) sound categories */
         series_roll(s);                  /* (1.0.14) Partials, biased by category */
         phrase_roll(s);                  /* (1.0.14) phrase arrangement, by style */
+        if (!s->locked[SEC_KNOBS]) kpath_fit(s);
         /* Wild: a quarter of the rolls take patterns too, from any genre's tree */
         if (s->style == STYLE_WILD && !s->locked[SEC_DRUMS] && frand(r) < .25f) {
             static const uint8_t GG[6] = {PG_HOUSE, PG_BREAKS, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE};
