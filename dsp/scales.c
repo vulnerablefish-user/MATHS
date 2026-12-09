@@ -128,8 +128,30 @@ _Static_assert(SC_GRP_COUNT == SC_COUNT, "scale group map must match the scale c
 static const int GROUP[7] = {0, 7, 23, 31, 42, 47, 55};   /* legacy boundaries; 1.0.14 additions follow */
 
 int scale_count(void) { return SC_COUNT; }
-int scale_find(const char *name) {   /* (1.0.8) a scale by its name, or -1: the genres' rolls name theirs */
-    for (int i = 0; i < SC_COUNT; i++) { const char *a = SC[i].name, *b = name; while (*a && *a == *b) a++, b++; if (!*a && !*b) return i; }
+/* (1.0.14) accept a scale's short name before " (…)", and known alternate names. */
+static int scale_name_hit(const char *a, const char *b, int prefix) {
+    while (*a && *a != '|' && *a == *b) a++, b++;
+    return !*b && (!*a || *a == '|' || (prefix && a[0] == ' ' && a[1] == '('));
+}
+
+typedef struct { const char *name; uint8_t index; uint8_t prefix; } ScaleAlias;
+static const ScaleAlias SC_ALIAS[] = {
+    {"Ritusen", 55, 0},             /* Yo */
+    {"Dorian pentatonic", 30, 0},   /* Kumoi */
+    {"Minor (Kurd)", 36, 1},        /* Minor */
+    {"Phrygian dom (Hijaz)", 40, 1} /* Phrygian dominant */
+};
+
+int scale_find(const char *name) {   /* (1.0.8/1.0.14) a scale by its name, or -1 */
+    /* Preserve every exact name and index already used by this fork. */
+    for (int i = 0; i < SC_COUNT; i++)
+        if (scale_name_hit(SC[i].name, name, 0)) return i;
+    /* Upstream also accepts the part before a parenthetical qualifier. */
+    for (int i = 0; i < SC_COUNT; i++)
+        if (scale_name_hit(SC[i].name, name, 1)) return i;
+    /* Alternate/upstream spellings, translated to this fork's stable indices. */
+    for (int i = 0; i < (int)(sizeof SC_ALIAS / sizeof SC_ALIAS[0]); i++)
+        if (scale_name_hit(SC_ALIAS[i].name, name, SC_ALIAS[i].prefix)) return SC_ALIAS[i].index;
     return -1;
 }
 int scale_group_start(int g) { return g < 0 ? 0 : g > 6 ? SC_COUNT : GROUP[g]; }
