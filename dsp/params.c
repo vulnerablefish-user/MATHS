@@ -954,6 +954,20 @@ static void series_roll(Synth *s) {
     }
 }
 
+/* (1.0.14) Phrase in the rolls, by style: four-bar plans for the dance styles, call and answer in two for hip-hop,
+   dub, Latin and afrobeat (the clave's two halves), three and four gently for ambient and cosmic, the gong's cycle for
+   gamelan. MATHS substyles use their upstream parent genre profile. Its own draws */
+static const float PH_W[NUM_STYLE_PROFILES][NUM_PHRASES] = {   /* 1 bar, AB, AAB, AAAB, ABAB, AABA, ABAC */
+    {1, 1, 1, 1, 1, 1, 1}, {1, 4, 0, 0, 2, 0, 1}, {4, 3, 1, 2, 1, 1, 0}, {2, 0, 3, 1, 0, 2, 0}, {2, 0, 3, 1, 0, 2, 0},
+    {1, 0, 0, 4, 0, 1, 3}, {1, 0, 0, 4, 0, 1, 3}, {1, 3, 0, 0, 1, 0, 3}, {1, 3, 0, 0, 1, 0, 3}, {1, 5, 0, 0, 2, 0, 1},
+    {1, 0, 0, 4, 0, 1, 3}, {1, 4, 0, 0, 2, 0, 1}, {1, 5, 0, 0, 2, 0, 1}, {1, 0, 0, 3, 0, 3, 0}, {1, 3, 0, 1, 1, 1, 1},
+    {1, 1, 1, 1, 1, 1, 1}};   /* Drum Kit: uniform profile; its roll is otherwise genre-led */
+static void phrase_roll(Synth *s) {
+    if (s->locked[SEC_METER]) return;
+    uint32_t r2 = s->rng * 3266489917u + 0x165667B1u;
+    TD(s, P_RH_PHRASE, pickw(&r2, PH_W[style_profile(s->style)], NUM_PHRASES));
+}
+
 static void apply_style(Synth *s) {
     uint32_t *r = &s->rng; int st0 = s->style;
     if (st0 == STYLE_WILD || st0 >= NUM_STYLES) return;
@@ -1513,6 +1527,7 @@ void params_roll_part(Synth *s, int part, uint32_t seed) {
         style_mod(s);
         cat_roll(s);                     /* (1.0.14) sound categories */
         series_roll(s);                  /* (1.0.14) Partials, biased by category */
+        phrase_roll(s);                  /* (1.0.14) phrase arrangement, by style */
         /* Wild: a quarter of the rolls take patterns too, from any genre's tree */
         if (s->style == STYLE_WILD && !s->locked[SEC_DRUMS] && frand(r) < .25f) {
             static const uint8_t GG[6] = {PG_HOUSE, PG_BREAKS, PG_HIPHOP, PG_FUNK, PG_LATIN, PG_INDIE};
