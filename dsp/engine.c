@@ -333,7 +333,8 @@ DSP_CTL void engine_update(Synth *s) {
     Engine *e = &s->eng;
     { float t = pval(s, P_TEMPER) - e->temper; if (t > .002f || t < -.002f) DSP_FAR(tune)(s); }   /* Temper moved: retune (no rebuild) */
     /* the path point on the surface (layer 1's projection), and each node's level for the screen */
-    DSP_FAR(path_view)(s, s->layer[0].g.pxs, s->layer[0].g.pys, &s->px, &s->py);
+    gen_view_make(s);
+    gen_view(s->layer[0].g.pxs, s->layer[0].g.pys, &s->px, &s->py);
     int act = 0;
     for (int i = 0; i < e->n_nodes; i++) {
         float a = s->layer[0].g.a[i] > s->layer[1].g.a[i] ? s->layer[0].g.a[i] : s->layer[1].g.a[i];

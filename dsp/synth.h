@@ -746,6 +746,34 @@ DSP_INL float surf_d2(int surf, const SurfPt *p, const Node *nd) {
 int   node_near(const Synth *s, float ratio);            /* the node nearest a pitch (MIDI) */
 int   node_midi(const Synth *s, float ratio);            /* nearest playable node, rejecting gaps/out-of-range pitches */
 void path_unview(const Synth *s, float dX, float dY, float *px, float *py);
+/* The path transform, calculated once and reused by the generator tick and engine update. */
+typedef struct { float c, sn, k, ox, oy, cx, cy; int surf; } PathV;
+DSP_INL void pv_make(const Synth *s, PathV *v) {
+    float sc = pval(s, P_PATH_SCALE), rot = pnorm(s, P_PATH_ROT);
+    const Engine *e = &s->eng;
+    v->c = fsin(rot + .25f); v->sn = fsin(rot); v->k = e->fext / .45f * sc;
+    v->ox = (pval(s, P_PATH_X) - .5f) * 2.f * e->fext; v->oy = (pval(s, P_PATH_Y) - .5f) * 2.f * e->fext;
+    v->cx = e->fcx; v->cy = e->fcy; v->surf = e->surface;
+}
+DSP_INL void pv_view(const PathV *v, float px, float py, float *x, float *y) {
+    float rx = px * v->c - py * v->sn, ry = px * v->sn + py * v->c;
+    float X = v->cx + v->ox + rx * v->k, Y = v->cy + v->oy + ry * v->k;
+    if (v->surf == SURF_PLANE) {
+        X -= 2.f * fm_floorf(X * .5f); if (X > 1.f) X = 2.f - X;
+        Y -= 2.f * fm_floorf(Y * .5f); if (Y > 1.f) Y = 2.f - Y;
+    } else if (v->surf == SURF_TORUS) { X -= fm_floorf(X); Y -= fm_floorf(Y); }
+    else {
+        Y -= 2.f * fm_floorf(Y * .5f); if (Y > 1.f) { Y = 2.f - Y; X += .5f; }
+        X -= fm_floorf(X);
+    }
+    *x = X; *y = Y;
+}
+void gen_view(float px, float py, float *x, float *y);
+void gen_view_make(const Synth *s);
+DSP_INL void pv_unview(const PathV *v, float dX, float dY, float *px, float *py) {
+    float rx = dX / v->k, ry = dY / v->k;
+    *px = rx * v->c + ry * v->sn; *py = -rx * v->sn + ry * v->c;
+}
 int  gen_modulator(const Synth *s);
 int  gen_modulator_r(const Synth *s);   /* (the same, in RAM: the tick's) */   /* the layer that modulates the other, or -1 */
 const char *route_name(int r);
