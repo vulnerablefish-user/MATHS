@@ -28,7 +28,8 @@
 #include "synth.h"
 #include "mstring.h"
 
-static float T_SIN[OSC_N] DSP_POOL;      /* sin */
+float g_sin_tab[OSC_N + 1] DSP_POOL;     /* sin (synth.h's fsin reads every 4th) */
+#define T_SIN g_sin_tab
 static float T_D1[OSC_N] DSP_POOL;       /* Wave's addition with room for a 3rd harmonic: 0.5 sin 2x + 0.33 sin 3x */
 static float T_D2[OSC_N] DSP_POOL;
 #define OSC_SH 20                           /* a 32-bit phase to a 4096-entry table */
@@ -43,6 +44,12 @@ static float LOG2K[MAX_HARM + 1];          /* flog2(k): the bank's tilt, k^-p, w
 static const uint32_t PM[MAX_HARM] = {8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 4, 2, 1};
 static float LOG2R[MAX_HARM];
 static const float PR[MAX_HARM] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, .5f, .25f, .125f};
+/* (1.0.14) Partials: each layer's oscillators on whole-number harmonics from a map (voices_map), not always 1..13: its
+   multipliers (PM's), ratios (PR's), their log2, and the 7th's, 11th's and 13th's softening (1 for the rest; 0: a slot
+   the map leaves empty) */
+static float g_pr[NUM_LAYERS][MAX_HARM] DSP_POOL, g_lr[NUM_LAYERS][MAX_HARM] DSP_POOL;
+static uint32_t g_pm[NUM_LAYERS][MAX_HARM] DSP_POOL;
+static uint8_t g_st[NUM_LAYERS][NH] DSP_POOL;   /* (the harmonics from each slot to the next: Bloom's and Pluck's steps) */
 /* the last inputs each layer's bank was worked out for (its levels, its phases): a tick whose controls did not move
    reuses them */
 static float g_lv_key[NUM_LAYERS][6], g_ph_key[NUM_LAYERS], g_ph_t[NUM_LAYERS][MAX_HARM];
@@ -50,11 +57,12 @@ static float g_lv_key[NUM_LAYERS][6], g_ph_key[NUM_LAYERS], g_ph_t[NUM_LAYERS][M
    oscillators than the cap and falls back to -44 dB (6e-3, where it always was) when it has fewer: in a dense moment
    the quietest partials go first, faded over a knee (an octave of level above the floor), never whole notes */
 #ifndef DR_OUT
-#define DR_OUT    0.5f        /* 1.0.13: drum hit level at the layer's output */
+#define DR_OUT    .5f         /* a drum hit's level at the layer's output, at full Level: its own, not the layer's
+                                 (1.0.13: 1.1 put the drums 7-8 LU over the synth, they set the mix's loudness; .5: about 3) */
 #endif
-#define OSC_FLOOR 6e-3f
-#define FADE_MIN 1e-3f
-#define FADE_MAX 8
+#define OSC_FLOOR 8e-3f
+#define FADE_MIN 1e-3f                   /* (1.0.9) a stopping oscillator under this (-60 dB of its note) just stops */
+#define FADE_MAX 8                        /* (1.0.9) and at most this many go out over a block, a layer (the rest stop) */
 #define OSC_CAP   64          /* oscillators a layer (detuned copies and tails count) */
 
 /* (1.0.7) The oscillators. Each writes straight into the layer's left and right, its level ramped sample by sample
@@ -75,62 +83,90 @@ static uint32_t PK[NUM_LAYERS][MAX_NODES][19] DSP_POOL;  /* (1.0.7) the step eac
                                                           at the same pitch takes e (and e/2) as they are */
 /* (1.0.7) a note's Tone weights, kept until its pitch or Tone moves: 1 / (1 + r^4) each partial (and the two tails'),
    Wave's share at its 2nd and 3rd, and the register's level. Worked out again only when they change */
-typedef struct { float f, ifc2, reg, ra, rb, tn[MAX_HARM], wr[MAX_HARM], tt[2]; uint8_t pk[MAX_HARM], fz[MAX_HARM]; } ToneC;
-/* (1.0.8) how much of the stereo each partial takes, by its own frequency (0..255): the bass stays in the middle. */
+typedef struct { float f, ifc2, reg, ra, rb, tn[MAX_HARM], wr[MAX_HARM], tt[2]; uint8_t pk[MAX_HARM], fz[MAX_HARM]; } ToneC;   /* (1.0.9: fz,
+                                                          each partial's fusion weight, x 255: note_keys; ra, rb: its level
+                                                          by Weight, log2 of it = ra + Weight rb: reg_ab) */
+/* (1.0.8) how much of the stereo each partial takes, by its own frequency (0..255): the bass stays in the middle. Under
+   PAN_LO Hz none (the note's place and Width's spread both left out), over PAN_HI all of it as before, a smooth step
+   between (on a log scale). With the note's pitch only, kept until it moves; in the flash (a new pitch only) */
 #define PAN_LO 110.f
 #define PAN_HI 330.f
-static float sstep(float u) { u = u < 0.f ? 0.f : u > 1.f ? 1.f : u; return u * u * (3.f - 2.f * u); }
-
-/* 1.0.13 packs the frequency shaping and fusion weight into fz, calculated only when a note's pitch or EQ changes. */
-#define FUSE_CUT .645f
+DSP_INL float sstep(float u) { u = u < 0.f ? 0.f : u > 1.f ? 1.f : u; return u * u * (3.f - 2.f * u); }
+/* (1.0.9) Fusion: a partial is heard as the note's colour when it shares a critical band of the ear with its neighbours
+   (unresolved: a low note's upper partials, a few to an ERB), and as a tone of its own when it stands alone in one
+   (resolved: a high note's partials, an ERB or more apart), most of all where the ear is keenest (2-6 kHz). There a
+   partial over the 2nd is eased down, by up to 9 dB, as it is resolved and in that range; the octave by half that, the
+   fundamental never. A low or middle note keeps its upper partials (fused: its character); a high note's that would
+   pierce step back, its timbre carried by the ones under them. By the pitch alone: worked out with the note's place in
+   the stereo, when its pitch moves (in the flash), kept as a byte a partial */
+#define FUSE_CUT .645f                        /* (the most it takes: -9 dB) */
+/* (1.0.13) fz also carries each partial's level by its frequency, so none of this costs a sample: worked out only when
+   a note's pitch moves (or the EQ), kept in the same byte, at FZ_TOP for 255 (to +12 dB):
+   - the depths: every partial under about 38 Hz rolled away (4th order): under 40 Hz the ear takes a note's pitch from
+     its harmonics, not its fundamental, and on a big system the energy there is boom (room modes) and headroom the
+     limiter pays for. What a low note's fundamental loses goes to its 2nd, 3rd and 4th harmonics (the "missing
+     fundamental": the pitch is heard as deep, from them);
+   - the undertones (Depth) only where they give weight: 45 to 160 Hz (4th order each side), not rumble under it nor,
+     from a middle note, mud over it;
+   - the master EQ (Setup, EQ: the device's, for the room): Low cut, Bass (a shelf about 100 Hz), Mud (a cut about
+     280 Hz), Air (a shelf about 8 kHz). On the voices' partials, so the effects take it from them */
 #define FZ_TOP 4.f
-typedef struct { float fc, gb, gm, ga; } VoiceEq;
-static VoiceEq g_eq DSP_POOL;
-
-static __attribute__((noinline)) void note_keys(float f, uint8_t *pk, uint8_t *fz) {
+static VoiceEq g_eq DSP_POOL;                        /* (voices_eq; zeros: flat) */
+static __attribute__((noinline)) void note_keys(float f, uint8_t *pk, uint8_t *fz, const float *PRl) {
     float lv[MAX_HARM];
     for (int j = 0; j < MAX_HARM; j++) {
-        float fk = f * PR[j], q = fk * (1.f / 38.f), q4 = q * q * q * q;
-        float g = q4 / (1.f + q4);
-        if (j >= NH) {
-            float h = fk * (1.f / 45.f), h4 = h * h * h * h;
-            float m = fk * (1.f / 160.f), m4 = m * m * m * m;
-            g *= h4 / (1.f + h4) / (1.f + m4);
-        }
-        if (g_eq.fc > 0.f) {
-            float c = fk / g_eq.fc, c4 = c * c * c * c;
-            g *= c4 / (1.f + c4);
-        }
-        { float x = fk * (1.f / 100.f), x2 = x * x; g *= 1.f + g_eq.gb / (1.f + x2); }
-        { float d = fk * (1.f / 280.f) - 280.f / fk; g *= 1.f + g_eq.gm / (1.f + d * d); }
-        { float x = fk * (1.f / 8000.f), x2 = x * x; g *= 1.f + g_eq.ga * x2 / (1.f + x2); }
+        float fk = f * PRl[j], q = fk * (1.f / 38.f), q4 = q * q * q * q, g = q4 / (1.f + q4);   /* (the depths) */
+        if (j >= NH) { float h = fk * (1.f / 45.f), h4 = h * h * h * h, m = fk * (1.f / 160.f), m4 = m * m * m * m;
+                       g *= h4 / (1.f + h4) / (1.f + m4); }  /* (the undertones' window) */
+        if (g_eq.fc > 0.f) { float c = fk / g_eq.fc, c4 = c * c * c * c; g *= c4 / (1.f + c4); }
+        { float x = fk * (1.f / 100.f), x2 = x * x; g *= 1.f + g_eq.gb / (1.f + x2); }      /* (Bass: under 100 Hz) */
+        { float d = fk * (1.f / 280.f) - 280.f / fk; g *= 1.f + g_eq.gm / (1.f + d * d); }  /* (Mud: about 280 Hz) */
+        { float x = fk * (1.f / 8000.f), x2 = x * x; g *= 1.f + g_eq.ga * x2 / (1.f + x2); } /* (Air: over 8 kHz) */
         lv[j] = g;
     }
-    {
-        float lost = 1.f - lv[0] * lv[0];
-        if (lost > 0.f) {
-            float a = 1.f + 1.5f * lost, b = 1.f + lost, c = 1.f + .5f * lost;
-            lv[1] *= a * frsqrt(a);
-            lv[2] *= b * frsqrt(b);
-            lv[3] *= c * frsqrt(c);
-        }
-    }
+    {   float lost = 1.f - lv[0] * lv[0];             /* (the fundamental's energy lost to the depths: to its 2nd-4th) */
+        if (lost > 0.f) { float a = 1.f + 1.5f * lost, b = 1.f + lost, c = 1.f + .5f * lost;
+                          lv[1] *= a * frsqrt(a); lv[2] *= b * frsqrt(b); lv[3] *= c * frsqrt(c); } }
     for (int j = 0; j < MAX_HARM; j++) {
-        float fk = f * PR[j];
-        float u = flog2(fk * (1.f / PAN_LO)) * (1.f / 1.5849625f);
+        float fk = f * PRl[j];
+        float u = flog2(fk * (1.f / PAN_LO)) * (1.f / 1.5849625f);   /* (log2(PAN_HI / PAN_LO)) */
         pk[j] = (uint8_t)(sstep(u) * 255.f + .5f);
         float w = 1.f;
         if (j >= 1 && j < NH) {
-            float erb = 24.7f * (4.37f * fk * .001f + 1.f), r = f / erb;
-            float res = sstep((r - .6f) * (1.f / .8f));
-            float keen = sstep(flog2(fk * (1.f / 800.f)) * (1.f / 1.3f))
-                       * (1.f - sstep(flog2(fk * (1.f / 8000.f))));
+            float erb = 24.7f * (4.37f * fk * .001f + 1.f), r = f / erb;             /* (its neighbours' spacing, in ERBs) */
+            float res = sstep((r - .6f) * (1.f / .8f));                              /* (0 fused .. 1 resolved) */
+            float keen = sstep(flog2(fk * (1.f / 800.f)) * (1.f / 1.3f)) * (1.f - sstep(flog2(fk * (1.f / 8000.f))));
             w = 1.f - FUSE_CUT * res * keen * (j == 1 ? .5f : 1.f);
         }
         { float z = w * lv[j] * (255.f / FZ_TOP); fz[j] = (uint8_t)(z > 255.f ? 255.f : z + .5f); }
     }
 }
-static ToneC TC[NUM_LAYERS][MAX_NODES] DSP_POOL;
+/* (1.0.9) Weight: a note's level by its pitch; 1.0.8's turn-down at 0 (1.5 dB an octave over 350 Hz), 9 dB an octave at
+   1, and the notes under 120 Hz up to 9 dB more at 1 (a shelf over 1.2 octaves) */
+static __attribute__((noinline)) void reg_ab(float f, float *ra, float *rb) {
+    float o = flog2(f * (1.f / 350.f)), b = flog2(120.f / f) * (1.f / 1.2f);
+    *ra = o > 0.f ? -.25f * o : 0.f;                          /* (1.0.8's) */
+    *rb = (o > 0.f ? -.625f * o : 0.f) + .75f * (b < 0.f ? 0.f : b > 1.f ? 1.f : b);   /* (Weight's: to -4.5 dB an octave, +4.5 dB under
+                                                                    120 Hz: 1.0.13, half 1.0.9's; at a big system's level the
+                                                                    ear's equal-loudness curves are flatter: +9 dB was boom) */
+}static ToneC TC[NUM_LAYERS][MAX_NODES] DSP_POOL;
+static float g_wkey[NUM_LAYERS] = {-1.f, -1.f};          /* (1.0.9) the Weight the notes' levels are for */
+/* (1.0.7) a note's weights, when its pitch or Tone moves (1.0.9: in the flash, with its fusion and Weight's terms) */
+static __attribute__((noinline)) void tone_refresh(ToneC *tc, float f, float ifc2, float w) {
+    int ix = (int)(tc - &TC[0][0]), l = ix / MAX_NODES;   /* (1.0.14: its layer's map, its note's fit) */
+    const float *PRl = g_pr[l];
+    if (tc->f != f) { reg_ab(f, &tc->ra, &tc->rb); tc->reg = fexp2(tc->ra + w * tc->rb); note_keys(f, tc->pk, tc->fz, PRl); }
+    tc->f = f; tc->ifc2 = ifc2;
+    for (int j = 0; j < MAX_HARM; j++) {
+        float fk = f * PRl[j], r2 = fk * fk * ifc2;
+        tc->tn[j] = (float)tc->fz[j] * (FZ_TOP / 255.f) / (1.f + r2); tc->wr[j] = (1.f + r2) / (1.f + 6.25f * r2);   /* (and its fusion;
+                                                    1.0.13: Tone falls 12 dB an octave over its corner, not 24: the air
+                                                    open, 2-5 kHz (the ear's keenest, where the fusion works) as before) */
+    }
+    for (int z = 0; z < 2; z++) { float mid = f * (z ? 46.f : 23.f), r2 = mid * mid * ifc2; tc->tt[z] = 1.f / (1.f + r2); }
+}
+#define PL_NEW -1e9f                          /* (test11) a level not yet set (a note starting: no ramp from it) */
+#define PL_NEW_T -1e8f
 static float PL[NUM_LAYERS][MAX_NODES][21] DSP_POOL;   /* each oscillator's level last block (slots: 16 partials, 3 copies,
                                                           2 tails): this block ramps from it; -1 a voice starting */
 #ifdef OSC_SHADOW
@@ -233,42 +269,21 @@ DSP_RAM static __attribute__((noinline)) void o_tail(const OSeg *g, uint32_t ph,
     }
 }
 static float g_thr[NUM_LAYERS] = {OSC_FLOOR, OSC_FLOOR};
-static float g_wkey[NUM_LAYERS] = {-1.f, -1.f};
 
-static __attribute__((noinline)) void reg_ab(float f, float *ra, float *rb) {
-    float o = flog2(f * (1.f / 350.f)), b = flog2(120.f / f) * (1.f / 1.2f);
-    *ra = o > 0.f ? -.25f * o : 0.f;
-    *rb = (o > 0.f ? -.625f * o : 0.f)
-        + .75f * (b < 0.f ? 0.f : b > 1.f ? 1.f : b);
+void sin_tab_init(void) {
+    for (int i = 0; i <= 1024; i++) T_SIN[4 * i] = sinf(TWO_PI * (float)i / 1024.f);
+    for (int i = 0; i < OSC_N; i++) if (i & 3) T_SIN[i] = fsin((float)i / (float)OSC_N);
 }
 
-static __attribute__((noinline)) void tone_refresh(ToneC *tc, float f, float ifc2, float w) {
-    if (tc->f != f) {
-        reg_ab(f, &tc->ra, &tc->rb);
-        tc->reg = fexp2(tc->ra + w * tc->rb);
-        note_keys(f, tc->pk, tc->fz);
-    }
-    tc->f = f; tc->ifc2 = ifc2;
-    for (int j = 0; j < MAX_HARM; j++) {
-        float fk = f * PR[j], r2 = fk * fk * ifc2;
-        tc->tn[j] = (float)tc->fz[j] * (FZ_TOP / 255.f) / (1.f + r2);
-        tc->wr[j] = (1.f + r2) / (1.f + 6.25f * r2);
-    }
-    for (int z = 0; z < 2; z++) {
-        float mid = f * (z ? 46.f : 23.f), r2 = mid * mid * ifc2;
-        tc->tt[z] = 1.f / (1.f + r2);
-    }
-}
-
+static void map_set(int l, const uint8_t *hk);   /* (1.0.14) */
 void voices_init(void) {
     for (int k = 1; k <= MAX_HARM; k++) LOG2K[k] = flog2((float)k);
     for (int j = 0; j < MAX_HARM; j++) LOG2R[j] = flog2(PR[j]);
-    for (int l = 0; l < NUM_LAYERS; l++) {
-        g_lv_key[l][0] = -1.f; g_ph_key[l] = -1.f; g_wkey[l] = -1.f;
-    }
+    {   static const uint8_t NAT[NH] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};   /* (1.0.14: Natural until a build) */
+        for (int l = 0; l < NUM_LAYERS; l++) map_set(l, NAT); }
+    for (int l = 0; l < NUM_LAYERS; l++) { g_lv_key[l][0] = -1.f; g_ph_key[l] = -1.f; }
     for (int i = 0; i < OSC_N; i++) {
         float x = (float)i / (float)OSC_N;
-        T_SIN[i] = fsin(x);
         T_D1[i] = .5f * fsin(2.f * x - (float)(int)(2.f * x)) + .33f * fsin(3.f * x - (float)(int)(3.f * x));
         T_D2[i] = .5f * fsin(2.f * x - (float)(int)(2.f * x));
     }
@@ -282,26 +297,26 @@ void voices_init(void) {
 /* Odd/even on a bank's partials (a): out, blended toward a square's or the even series by how far o is from the middle.
    The target has the bank's own energy above the fundamental, at least 15 % of the note's; the fundamental is kept.
    (Inline: the render runs from RAM and calls nothing) */
-DSP_INL void colour(const float *a, float o, float *am) {
+DSP_INL void colour(const float *a, float o, float *am, const float *K) {   /* (1.0.14: K, the slots' harmonics) */
     float x = o < .5f ? 1.f - 2.f * o : 2.f * o - 1.f;
     for (int k = 0; k < MAX_HARM; k++) am[k] = a[k];
     if (x <= .02f) return;
     if (x > 1.f) x = 1.f;
     int sq = o < .5f;
     float ea = 0.f, et = 0.f, e1 = am[0] * am[0];
-    for (int k = 2; k <= NH; k++) { float t = ((k & 1) == sq) ? 1.f / (float)k : 0.f; ea += am[k - 1] * am[k - 1]; et += t * t; }
+    for (int k = 2; k <= NH; k++) { float h = K[k - 1]; float t = h > .5f && (((int)h & 1) == sq) ? 1.f / h : 0.f; ea += am[k - 1] * am[k - 1]; et += t * t; }
     float want = ea > .15f * (e1 + ea) ? ea : .15f * (e1 + ea);
     if (want < 1e-12f) return;                            /* (a silent bank: nothing to colour, and no 0 x inf) */
     float sc = want / et; sc *= frsqrt(sc);
     for (int k = 2; k <= NH; k++) {               /* (the harmonics: the undertones keep their own) */
-        float t = ((k & 1) == sq) ? sc / (float)k : 0.f;
+        float h = K[k - 1], t = h > .5f && (((int)h & 1) == sq) ? sc / h : 0.f;
         am[k - 1] += x * (t - am[k - 1]);
     }
 }
-/* Shared RAM copy: the voice tick and, in a later drum pass, hit colouring can use it. */
+/* (1.0.11: from RAM, with the rest of a hit, and one copy of colour for them and the layer's tick) */
 #include "ctl_on.h"
-DSP_CTL static __attribute__((noinline)) void colour_c(const float *a, float o, float *am) { colour(a, o, am); }
-DSP_CTL void hit_colour(const Synth *s, int l, float o, float *out) { colour_c(s->layer[l].amp, o, out); }
+DSP_CTL static __attribute__((noinline)) void colour_c(const float *a, float o, float *am, const float *K) { colour(a, o, am, K); }
+DSP_CTL void hit_colour(const Synth *s, int l, float o, float *out) { colour_c(s->layer[l].amp, o, out, g_pr[l]); }
 /* (1.0.6) Fixed drums: each drum's own spectrum on its note while its hit settles, after the 808's (its kick and toms
    round sine-like bodies, its snare two tones and a crack, its hats six square waves high-passed: all sizzle).
      Kick  Body:   the fundamental, its 2nd and 3rd falling away fast, and an undertone (the weight under it)
@@ -311,14 +326,17 @@ DSP_CTL void hit_colour(const Synth *s, int l, float o, float *out) { colour_c(s
                    (the clash is the metal), the rest near gone
    Set as heard: Tone's slope (24 dB an octave over its corner) is undone here partial by partial, to 24 dB at most,
    and the whole is set to the energy the note's own bank has under Tone, so a hit is no louder for its profile.
-   Odd/even still colours it. Worked out once a hit, in the flash */
-DSP_CTL void hit_profile(const Synth *s, int d, int l, int node, float o, float *out) {
+   Odd/even still colours it. Worked out once a hit (1.0.14: in the flash again, for the RAM window; a hit
+   waits for it a few microseconds) */
+#include "ctl_off.h"
+void hit_profile(const Synth *s, int d, int l, int node, float o, float *out) {
     float p[MAX_HARM], f = s->eng.node[node].freq * fexp2((float)(pint(s, LP(l, P_V1_REG)) - 1));
     float fc = 250.f * fexp2(6.f * pval(s, LP(l, P_V1_TONE))), ifc2 = 1.f / (fc * fc), e = 0.f, ea = 0.f;
     const float *am = s->layer[l].amp;
     for (int j = 0; j < MAX_HARM; j++) {
-        float K = PR[j], v;
-        if (j >= NH) v = d == 0 ? (j == NH ? .35f : j == NH + 1 ? .12f : 0.f) : d == 3 ? (j == NH ? .15f : 0.f) : 0.f;
+        float K = g_pr[l][j], v;
+        if (j < NH && K < .5f) v = 0.f;                                          /* (1.0.14: a slot the map left empty) */
+        else if (j >= NH) v = d == 0 ? (j == NH ? .35f : j == NH + 1 ? .12f : 0.f) : d == 3 ? (j == NH ? .15f : 0.f) : 0.f;
         else if (d == 0) v = fexp2(-1.6f * (K - 1.f));                         /* kick: 1, .33, .11 .. */
         else if (d == 3) v = fexp2(-1.0f * (K - 1.f));                         /* tom: 1, .5, .25 .. */
         else if (d == 1) v = K < 2.5f ? (K < 1.5f ? .5f : .75f) : K <= 9.5f ? 1.f / (1.f + .08f * (K - 3.f)) : .3f;   /* snare */
@@ -326,19 +344,18 @@ DSP_CTL void hit_profile(const Synth *s, int d, int l, int node, float o, float 
                                                                                  the 10th to the 13th, a low note's) */
         p[j] = v;
     }
-    colour_c(p, o, out);
+    DSP_FAR(colour_c)(p, o, out, g_pr[l]);
     for (int j = 0; j < MAX_HARM; j++) {                      /* (as heard: under Tone) */
-        float fk = f * PR[j], r2 = fk * fk * ifc2, tn = 1.f / (1.f + r2);
+        float fk = f * g_pr[l][j], r2 = fk * fk * ifc2, tn = 1.f / (1.f + r2);   /* (1.0.13: 12 dB an octave) */
         e += out[j] * out[j]; ea += am[j] * am[j] * tn * tn;
     }
     float sc = e > 1e-12f ? sqrtf(ea / e) : 0.f;
     for (int j = 0; j < MAX_HARM; j++) {
-        float fk = f * PR[j], r2 = fk * fk * ifc2, un = 1.f + r2;
+        float fk = f * g_pr[l][j], r2 = fk * fk * ifc2, un = 1.f + r2;
         out[j] *= sc * (un > 251.2f ? 251.2f : un);           /* (Tone undone, to 24 dB at most) */
     }
 }
-#include "ctl_off.h"
-static void clarity_mask(Synth *s, int l, const float *key);
+static void clarity_mask(Synth *s, int l, const float *key);   /* (1.0.14: in the flash: it runs when the notes move) */
 static float pw(float x, float e) { return x <= 0.f ? 0.f : fexp2(e * flog2(x)); }
 
 /* the bank's function itself: a bell over the partials (centre c, width w), a tilt k^te, a comb of stride st; unit
@@ -356,55 +373,117 @@ void bank_fn(float c, float w, float te, float st, int kmax, float *a) {
     for (int k = 0; k < MAX_HARM; k++) a[k] *= e;
 }
 /* A voice's spectrum. It falls with the partial number, as every warm source's does (k^-1.6 at Tilt 0; k^-1 in the
-   middle, a saw's slope; k^-0.4 at Tilt 1), the fundamental always the strongest; Center and Band
-   lift a region of it (a formant, up to +9.5 dB once it is above the 5th partial; nothing at the bottom), they do not cut the rest away; Stride thins it to every n-th partial.
-   Partials 7, 11 and 13 (no note of any scale but the series') are held back. Under it, Depth: its undertones, an
-   octave, two and three below (in tune: octaves of the note), at 1.2 D, 1.2 D^2, 1.2 D^3 of the fundamental (before
-   the whole is set to unit energy: the deeper, the more of the note's energy is down there). Unit energy. */
+   middle, a saw's slope; k^-0.4 at 3/4 and on to k^-0.2 at 1 (1.0.9: further than 1.0.8's top: the notes' fusion,
+   below, keeps it from piercing)), the fundamental always the strongest; Stride thins it to every n-th partial.
+   The formant (1.0.9: both ways): a bell over the partials on a scale of octaves, centred anywhere from two octaves
+   under the note (its undertones) to its 12th partial (Center), a lift of up to 9 dB or a cut of up to 18 dB (Band:
+   cut under the middle, lift over it), 0.6 of an octave wide, never narrower: low down it fattens (the
+   fundamental and the octaves under it lifted, the rest of the voice stepping back) or thins (the reverse); higher up
+   it colours (nasal, brass, a vowel). Partials 7, 11 and 13 (no note of any scale but the series') held back a
+   little (1.0.9: lighter; the fusion takes the rest). Under it, Depth: its undertones, an octave, two and three below
+   (in tune: octaves of the note), at 1.2 D, 1.2 D^2, 1.2 D^3 of the fundamental. Then the whole at unit energy
+   (a lift takes from the rest, a cut gives to it). 1.0.11: from RAM, with the layer's tick */
 #include "ctl_on.h"
 DSP_CTL static void bank_levels(const Synth *s, int l, float *a) {
     float tl = pval(s, LP(l, P_V1_TILT)), p = 1.6f - 1.2f * tl - (tl > .75f ? .8f * (tl - .75f) : 0.f);
     float ist = 1.f / (1.f + 3.f * pval(s, LP(l, P_V1_STRIDE)));
     int kmax = s->cap_harm < 4 ? 4 : s->cap_harm > MAX_HARM ? MAX_HARM : s->cap_harm;
-    float lc = FORMANT_OCT(pval(s, LP(l, P_V1_CENTER))), fdb = FORMANT_DB(pval(s, LP(l, P_V1_BAND)));
-    float fa = fdb * .16610f;
+    float lc = FORMANT_OCT(pval(s, LP(l, P_V1_CENTER))), fdb = FORMANT_DB(pval(s, LP(l, P_V1_BAND)));   /* (log2 of its centre; dB) */
+    float fa = fdb * .16610f;                                     /* (dB to log2 of amplitude) */
+    const float *PRl = g_pr[l], *LRl = g_lr[l];   /* (1.0.14: the layer's map) */
     for (int k = 1; k <= NH; k++) {
-        float K = (float)k, z = (K - 1.f) * ist;
+        float K = PRl[k - 1], z = (K - 1.f) * ist;
         float cb = .5f + .5f * fsin(z - (float)(int)z + .25f);
-        a[k - 1] = k > kmax ? 0.f : fexp2(-p * LOG2K[k]) * cb * cb;
+        float at = K < .5f ? 0.f : K == 7.f ? .55f : (K == 11.f || K == 13.f) ? .4f : 1.f;   /* (the 7th .55, the 11th and 13th .4) */
+        a[k - 1] = k > kmax ? 0.f : fexp2(-p * LRl[k - 1]) * cb * cb * at;
     }
-    a[6] *= .55f; a[10] *= .4f; a[12] *= .4f;
     {   float D = pval(s, P_V1_DEPTH + l), u = 1.2f * a[0];
         a[13] = u * D; a[14] = u * D * D; a[15] = u * D * D * D; }
-    if (fdb != 0.f) for (int j = 0; j < MAX_HARM; j++) {
-        float d = (LOG2R[j] - lc) * (1.f / .6f);
+    if (fdb != 0.f) for (int j = 0; j < MAX_HARM; j++) {        /* the formant: over every partial, the undertones too */
+        float d = (LRl[j] - lc) * (1.f / .6f);
         a[j] *= fexp2(fa * fexp2(-.72135f * d * d));
     }
     float e = 0.f; for (int k = 0; k < MAX_HARM; k++) e += a[k] * a[k];
     e = frsqrt(e > 1e-8f ? e : 1e-8f);
     for (int k = 0; k < MAX_HARM; k++) a[k] *= e;
 }
-DSP_CTL static void bank_phases(const Synth *s, int l, float *p) {
+static __attribute__((noinline)) void bank_phases(const Synth *s, int l, float *p) {
     float D = pval(s, LP(l, P_V1_PHASE)) * .125f;            /* Schroeder phase at Phase = 1/2 */
     for (int k = 0; k < MAX_HARM; k++) {
-        float K = (float)(k + 1), x = k < NH ? .5f * D * K * K : 0.f;   /* (the undertones: in phase with the note) */
+        float K = g_pr[l][k], x = k < NH ? .5f * D * K * K : 0.f;   /* (the undertones: in phase with the note; 1.0.14: the
+                                                                     map's harmonic, so Schroeder's law holds) */
         p[k] = x - floorf(x);
     }
 }
 #include "ctl_off.h"
 
+/* (1.0.13) the master EQ from the Synth's settings (dB), and every note's levels worked out again (note_keys) */
 void voices_eq(const Synth *s) {
     static const float CUT[5] = {0.f, 25.f, 30.f, 40.f, 60.f};
     g_eq.fc = CUT[s->eq_cut < 5 ? s->eq_cut : 0];
     g_eq.gb = fexp2((float)s->eq_bass * .16610f) - 1.f;
     g_eq.gm = fexp2(-(float)s->eq_mud * .16610f) - 1.f;
     g_eq.ga = fexp2((float)s->eq_air * .16610f) - 1.f;
-    for (int l = 0; l < NUM_LAYERS; l++)
-        for (int i = 0; i < MAX_NODES; i++) TC[l][i].f = -1.f;
+    for (int l = 0; l < NUM_LAYERS; l++) for (int i = 0; i < MAX_NODES; i++) TC[l][i].f = -1.f;
+}
+
+/* (1.0.14) Partials: which whole-number harmonics a layer's thirteen oscillators play.
+     Natural  1 .. 13, the series (and the two tails over it, on low notes)
+     Genus    the harmonics that land on the scale seen from its ding: k, brought into the octave, is one of its notes.
+              Every note carries the scale's own shape (Major: 1 2 3 4 5 6 8 9 10 12 15 16 18; no 7th, 11th, 13th), up
+              to the 24th (Minor pentatonic: 1 2 3 4 6 8 12 16 24, the rest silent)
+     Wide     1 2 3 4 5 6 8 10 12 16 18 20 24: up to four and a half octaves over the note, only 5-limit harmonics, the top
+              ones close together (a band the ear hears as brightness; spread apart, each would stand out as a whistle)
+   Worked out at a rebuild (the scale, its rotation, the notes or Partials changed: Partials is structural, its change
+   under the rebuild's duck); the render reads the multipliers, the bank its levels. (test9: In key, each degree its own
+   partials, gone: notes of one scale with a timbre each, 5 partials to 13) */
+static void map_set(int l, const uint8_t *hk) {
+    for (int j = 0; j < NH; j++) {
+        int k = hk[j];
+        g_pr[l][j] = (float)k; g_lr[l][j] = k ? flog2((float)k) : 0.f; g_pm[l][j] = k ? 8u * (uint32_t)k : 8u;
+    }
+    for (int j = NH; j < MAX_HARM; j++) { g_pr[l][j] = PR[j]; g_lr[l][j] = LOG2R[j]; g_pm[l][j] = PM[j]; }
+    for (int j = 0; j < NH; j++) { int a = hk[j], b = j + 1 < NH ? hk[j + 1] : 0; g_st[l][j] = (uint8_t)(b > a ? b - a : 1); }   /* (the
+                                                                     harmonics to the next slot: Bloom and Pluck fall by
+                                                                     the harmonic, not by the slot) */
+}
+static void rat_red(uint32_t *a, uint32_t *b) {             /* a/b into [1, 2), lowest terms */
+    uint32_t x = *a, y = *b, t; while (y) { t = x % y; x = y; y = t; } *a /= x; *b /= x;
+    while (*a >= 2u * *b) { if (!(*a & 1u)) *a >>= 1; else *b <<= 1; }
+    while (*a < *b) { if (!(*b & 1u)) *b >>= 1; else *a <<= 1; }
+}
+/* k times degree d's ratio, against the scale: 2 a note of it, 0 out */
+static uint32_t g_snum[MAX_DEGREES] DSP_POOL, g_sden[MAX_DEGREES] DSP_POOL;   /* (the scale's notes, reduced: voices_map, once) */
+static int map_fit(const Scale *sc, uint32_t num, uint32_t den, int k) {
+    uint32_t a = num * (uint32_t)k, b = den; rat_red(&a, &b);
+    for (int i = 0; i < sc->n && i < MAX_DEGREES; i++) if (g_snum[i] == a && g_sden[i] == b) return 2;
+    return 0;
+}
+static void voices_map(Synth *s, int l) {
+    static const uint8_t NAT[NH] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    static const uint8_t WIDE[NH] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 18, 20, 24};   /* (test6: the top in a band, not lone
+                                                                     partials far apart: alone, one stands out as a whistle) */
+    const Scale *sc = &s->scale;
+    int ser = pint(s, P_V1_SERIES + l), n = 0;
+    uint8_t hk[NH];
+    if (ser == SER_WIDE) memcpy(hk, WIDE, NH);
+    else if (ser == 0 || sc->n < 1 || sc->series) memcpy(hk, NAT, NH);   /* (a series scale: all its harmonics are its own) */
+    else {
+        for (int i = 0; i < sc->n && i < MAX_DEGREES; i++) {
+            g_snum[i] = (uint32_t)sc->num[i]; g_sden[i] = (uint32_t)sc->den[i]; rat_red(&g_snum[i], &g_sden[i]);
+        }
+        for (int k = 1; k <= 24 && n < NH; k++) if (map_fit(sc, 1, 1, k) == 2) hk[n++] = (uint8_t)k;   /* (test9: to the 24th,
+                                                                     as Wide: a scale with no third (2s and 3s only) went
+                                                                     on to the 32nd, 48th, 64th, lone partials that whistle) */
+        for (int j = n; j < NH; j++) hk[j] = 0;              /* (fewer than thirteen: the rest stay silent) */
+    }
+    map_set(l, hk);
+    for (int i = 0; i < MAX_NODES; i++) TC[l][i].f = -1.f;  /* (every note's levels again) */
 }
 
 void voices_build(Synth *s) {
     for (int l = 0; l < NUM_LAYERS; l++) {
+        voices_map(s, l);                                    /* (1.0.14) its partials */
         g_lv_key[l][0] = -1.f; g_ph_key[l] = -1.f;
         Layer *L = &s->layer[l];
         DSP_FAR(bank_levels)(s, l, L->amp_t);
@@ -427,18 +506,20 @@ void voices_build(Synth *s) {
    the low notes have the low octaves, the chord above does not crowd under them. Nothing under 20 Hz is ever played.
    Worked out when the notes, the register or Clarity change; the render reads a bit a partial */
 #include "ctl_on.h"
-DSP_CTL static void clarity_mask(Synth *s, int l, const float *key) {
+static void clarity_mask(Synth *s, int l, const float *key) {
     static const uint8_t ORD[MAX_HARM - 1] = {13, 1, 14, 2, 3, 15, 4, 5, 6, 7, 8, 9, 10, 11, 12};   /* (slots by nearness) */
-    static const float BASE[11] = {1.f, 2.f, 2.f, 3.5f, 6.f, 13.f, 21.f, 34.f, 55.f, 89.f, 144.f};
+    static const float BASE[11] = {1.f, 2.f, 2.f, 3.5f, 6.f, 13.f, 21.f, 34.f, 55.f, 89.f, 144.f};   /* (1.0.13: 80-640 Hz
+                                     tighter: there one of the ear's critical bands holds several semitones, so partials
+                                     crowding it beat and mask each other: mud) */
     Layer *L = &s->layer[l]; Engine *e = &s->eng;
     int N = e->n_nodes < MAX_NODES ? e->n_nodes : MAX_NODES;
     float cl = key[0], oct = key[1];
     for (int i = 0; i < 4; i++) L->mkey[i] = key[i];
     float m = 1.f + 15.f * (1.f - cl) * (1.f - cl);
-    int cnt[11] = {0};
-    int NG = e->n_gen < N ? e->n_gen : N;
-    for (int ps = 0; ps < 2; ps++) {
-        int i0 = ps ? NG : 0, i1 = ps ? N : NG;
+    int cnt[11] = {0}, NG = e->n_gen < N ? e->n_gen : N;
+    for (int ps = 0; ps < 2; ps++) {   /* (1.0.12) the generators' notes, then the keys' own with the room left (theirs
+                                          never take the patch's) */
+    int i0 = ps ? NG : 0, i1 = ps ? N : NG;
     for (int i = i0; i < i1; i++) {
         float f = e->node[i].freq * oct; L->pmask[i] = 0;
         if (f >= 20.f && f < .45f * SR) {
@@ -449,7 +530,7 @@ DSP_CTL static void clarity_mask(Synth *s, int l, const float *key) {
     for (int i = i0; i < i1; i++) {
         float f = e->node[i].freq * oct;
         for (int q = 0; q < MAX_HARM - 1; q++) {
-            int j = ORD[q]; float fj = f * PR[j];
+            int j = ORD[q]; float fj = f * g_pr[l][j];
             if (fj < 20.f || fj >= .45f * SR) continue;
             int o = 0; for (float b = 40.f; fj >= b && o < 10; b *= 2.f) o++;   /* (its octave from 20 Hz) */
             if (cl > .001f && (float)cnt[o] >= BASE[o] * m) continue;
@@ -459,9 +540,8 @@ DSP_CTL static void clarity_mask(Synth *s, int l, const float *key) {
     }
     for (int i = N; i < MAX_NODES; i++) L->pmask[i] = 0;
 }
-#include "ctl_off.h"
-/* The bank is updated once per layer tick; keep the oscillator work in the RAM path too. */
-#include "ctl_on.h"
+/* (1.0.7: in the flash, with the bank's functions: once a tick a layer, and the oscillators needed the RAM; 1.0.11:
+   back in RAM, out of the cache the screen shares) */
 DSP_CTL void voices_tick(Synth *s, int l) {
     Layer *L = &s->layer[l];
     float key[6] = {pval(s, LP(l, P_V1_CENTER)), pval(s, LP(l, P_V1_BAND)), pval(s, LP(l, P_V1_TILT)), pval(s, LP(l, P_V1_STRIDE)), (float)s->cap_harm, pval(s, P_V1_DEPTH + l)};
@@ -470,27 +550,27 @@ DSP_CTL void voices_tick(Synth *s, int l) {
         bank_levels(s, l, L->amp_t);
         for (int i = 0; i < 6; i++) lk[i] = key[i];
     }
-    {   /* Clarity's mask: again only when what it depends on moved (a call into the flash, rare) */
+    {   /* Clarity's mask: again only when what it depends on moved */
         Engine *e = &s->eng; int N = e->n_nodes < MAX_NODES ? e->n_nodes : MAX_NODES;
         float k[4] = {pval(s, P_V1_CLARITY + l), fexp2((float)(pint(s, LP(l, P_V1_REG)) - 1)), (float)N,
                       N > 0 ? e->node[0].freq + 7.f * e->node[N - 1].freq : 0.f};
         if (k[0] != L->mkey[0] || k[1] != L->mkey[1] || k[2] != L->mkey[2] || k[3] != L->mkey[3]) DSP_FAR(clarity_mask)(s, l, k);
     }
-    float w = pval(s, P_V1_WEIGHT + l);
-    if (w != g_wkey[l]) {
-        for (int i = 0; i < MAX_NODES; i++)
-            if (TC[l][i].f > 0.f) TC[l][i].reg = fexp2(TC[l][i].ra + w * TC[l][i].rb);
-        g_wkey[l] = w;
-    }
     float *tgt = g_ph_t[l];
-    if (pval(s, LP(l, P_V1_PHASE)) != g_ph_key[l]) { bank_phases(s, l, tgt); g_ph_key[l] = pval(s, LP(l, P_V1_PHASE)); }
+    if (pval(s, LP(l, P_V1_PHASE)) != g_ph_key[l]) { DSP_FAR(bank_phases)(s, l, tgt); g_ph_key[l] = pval(s, LP(l, P_V1_PHASE)); }
     for (int k = 0; k < MAX_HARM; k++) {
         L->amp[k] += (L->amp_t[k] - L->amp[k]) * .12f;      /* glide: 12 ms */
         float d = tgt[k] - L->pho[k]; d -= floorf(d + .5f);  /* the short way round, a little a tick: no jumps */
         d = fclamp(d, -.012f, .012f);
         L->pho[k] += d; L->pho[k] -= floorf(L->pho[k]);
     }
-    colour_c(L->amp, pval(s, P_V1_ODDEVEN + l), L->amc);  /* the layer's Odd/even, once a tick (the notes take it) */
+    colour_c(L->amp, pval(s, P_V1_ODDEVEN + l), L->amc, g_pr[l]);    /* the layer's Odd/even, once a tick (the notes take it) */
+    {   float w = pval(s, P_V1_WEIGHT + l);                   /* (1.0.9) Weight moved: the notes' levels again (a pitch's own: */
+        if (w != g_wkey[l]) {                                 /*  the render, when it moves) */
+            for (int i = 0; i < MAX_NODES; i++) if (TC[l][i].f > 0.f) TC[l][i].reg = fexp2(TC[l][i].ra + w * TC[l][i].rb);
+            g_wkey[l] = w;
+        }
+    }
 }
 #include "ctl_off.h"
 
@@ -508,7 +588,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     float L0_[SUB], R0_[SUB]; for (int t = 0; t < n; t++) { L0_[t] = Lo[t]; R0_[t] = Ro[t]; }
 #endif
     Layer *L = &s->layer[l]; GenSt *g = &L->g; Engine *e = &s->eng;
-    int N = e->n_nodes < MAX_NODES ? e->n_nodes : MAX_NODES;
+    const float *PRl = g_pr[l], *LRl = g_lr[l]; const uint32_t *PMl = g_pm[l]; const uint8_t *STl = g_st[l];   /* (1.0.14: the layer's partials) */
+    int N = e->n_nodes < MAX_NODES ? e->n_nodes : MAX_NODES;   /* (1.0.12: the keys' own notes too; g->n is the
+                                                                    generators', and gen_harmony keeps every a past N at 0) */
     float oct = fexp2((float)(pint(s, LP(l, P_V1_REG)) - 1));
     float width = pval(s, LP(l, P_V1_WIDTH)), bloom = pval(s, LP(l, P_V1_BLOOM));
     float wave = pval(s, LP(l, P_V1_WAVE)), tone = pval(s, LP(l, P_V1_TONE)), det = pval(s, LP(l, P_V1_SPIN));
@@ -518,8 +600,12 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
        note's (a near-sine still takes the colour); the fundamental is left as it is. Pluck: a partial k fades as
        exp(-(k - 1) t / T) after the note's level last rose, T from 1.5 s down to 25 ms: the top goes first, as a
        plucked or struck string's does (and a drum hit on it strikes it again) */
+    /* (1.0.9) under 0, Bow: the partials above the fundamental come in after the note starts and leave as it falls,
+       following its level against its peak (squared), slowed by a glide of 25 ms to 1.5 s (more Bow: slower); held,
+       they stay. A layer's glide worked out once a block; a note's, a few multiplies */
     float plk = pval(s, P_V1_PLUCK + l);
-    if ((s->base[P_V1_PLUCK + l] >= .5f) != (plk >= 0.f)) plk = 0.f;
+    if ((s->base[P_V1_PLUCK + l] >= .5f) != (plk >= 0.f)) plk = 0.f;   /* (a knob or a route moves it toward off, never across:
+                                                                   a Pluck does not turn into a Bow, nor off into one) */
     float bw = plk < 0.f ? -plk : 0.f; if (plk < 0.f) plk = 0.f;
     float kb = bw > 0.f ? 1.f - fexp2(-(float)n * (1.f / SR) / (1.5f * fexp2(-6.f * (1.f - bw))) * 1.4427f) : 0.f;
     /* the drums' hits on this layer (drums.c: a slot each, and one fading out): which voices they ride */
@@ -556,18 +642,40 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     /* The oscillators are floating point throughout: 32-bit table reads and FPU multiplies. (They were 16-bit table
        reads beside integer multiplies, the pattern fm1-base's bsp/docs/CPU.md reports as leaving a register a bit off
        on this chip; in an accumulator that is a click.) */
+    /* (1.0.9) Phase moving: a partial does not jump to its new phase (a click a block); it gets there across the block,
+       a little faster or slower for those 64 samples */
     uint32_t phm = 0; int32_t dph[MAX_HARM];
     NOUNROLL for (int j = 0; j < MAX_HARM; j++) if (L->pho[j] != g_phop[l][j]) {
-        phm |= 1u << j;
-        dph[j] = (int32_t)((uint32_t)(L->pho[j] * 4294967296.f) -
-                           (uint32_t)(g_phop[l][j] * 4294967296.f));
+        phm |= 1u << j; dph[j] = (int32_t)((uint32_t)(L->pho[j] * 4294967296.f) - (uint32_t)(g_phop[l][j] * 4294967296.f));
         g_phop[l][j] = L->pho[j];
     }
     uint32_t blk = g_blk[l]++;
     int nv = 0, nosc = 0, nf = 0;
     const int capo = OSC_CAP, hard = capo + capo / 8;   /* (every oscillator counts against it: copies and tails too) */
     float thr = g_thr[l];
+    float kw = thr > 2.f * OSC_FLOOR ? 1.f : (thr - OSC_FLOOR) * (1.f / OSC_FLOOR);   /* (the knee deepens as the floor rises) */
     float fc = 250.f * fexp2(6.f * tone), ifc2 = 1.f / (fc * fc);   /* (Tone's corner: the layer's, worked out once) */
+    /* (test12) a struck body (Percussion, gen.c rh_tick): each note's strike restarts its partials together (one
+       impulse into the body: they start in phase, the phase law aside on this layer), and each partial is a
+       resonance of the body from then: its level times e^(-a t), a its damping (below: test13), t since the strike:
+       a band a / pi wide round its tuned frequency, the exact signal of a struck resonance of that width (no copies,
+       no noise: one oscillator a partial). Low Q: a few cycles each over 400 Hz, too few for a pitch; high Q: a ring. And the
+       drum that struck it excites its own region of the partials: R(f) = .3 + .7 / (1 + (f/fc - fc/f)^2 / w^2), fc
+       the kick's 70 Hz, the snare's 1.5 kHz, the hat's 7 kHz, the tom's 180 Hz (5: the stream's, or none: all) */
+    static const float RG_FC[5] = {70.f, 1500.f, 7000.f, 180.f, 1.f}, RG_IW[5] = {1.f, .44f, .69f, .69f, 0.f};
+    static const float RG_IC[5] = {1.f / 70.f, 1.f / 1500.f, 1.f / 7000.f, 1.f / 180.f, 1.f};
+    int sbody = g->func == GEN_PERC; float sbQ = g->rt.q > 1.f ? g->rt.q : 1.f;
+    /* (test13) the damping: sigma0 + pi f^2 / (Q 400 Hz) a second, not pi f / Q: losses grow with the square of the
+       frequency (a membrane's, a string's: sigma0 + sigma2 f^2), so at 400 Hz as a constant Q, under it a ring that
+       holds (the kick's body: 50 Hz at Q 2.6 rings some 80 ms, not 16), over it a snap (the snare's wires, the hat: under
+       a millisecond). sigma0 = 1 / (0.08 Q): the lowest body's longest ring, 0.2 s at a thud, seconds by Q 40 */
+    float sbq = sbody ? 3.14159265f * 1.442695f / (sbQ * (g->rt.fb > 50.f ? g->rt.fb : 400.f)) : 0.f, sb0 = sbody ? 1.442695f / (.08f * sbQ) : 0.f;   /* (test14:
+                                                                     the crossover is Body, Percussion's Rate) */
+    float sipr[MAX_HARM];                                  /* (test12: 1 / each slot's multiple: the regions without a division) */
+    if (sbody) { phm = 0; for (int j = 0; j < MAX_HARM; j++) sipr[j] = PRl[j] > .01f ? 1.f / PRl[j] : 0.f; }
+    float sbg = sbody ? fclamp(fexp2(.12f * flog2(60.f / (g->rt.q > 1.f ? g->rt.q : 1.f))), 1.f, 1.6f) : 1.f;   /* (a short resonance
+                                                                     holds less energy: low Q about as loud, +3.4 dB at Q 2; test13:
+                                                                     half test12's, the body ringing longer now) */
     for (int i = 0; i < N; i++) {
         VoiceSt *v = &L->vs[i]; Node *nd = &e->node[i];
         float g0 = v->gv, g1 = in[i] ? fclamp(g0 + gstep, 0.f, 1.f) : fclamp(g0 - gstep, 0.f, 1.f);
@@ -592,9 +700,10 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             float sh = hw > 1e-9f ? 1.f / hw : 0.f;           /* the hits' own character (their mean), not their share of */
             tilt *= sh; snap *= sh; oe *= sh;     /* the note's level. Timbre only: the pitch is never touched */
         }
-        if (((g0 <= 0.f && g1 <= 0.f) || (a0 < 1e-6f && a1 < 1e-6f)) && H0 < 1e-6f && H1 < 1e-6f) { v->on = 0; continue; }
+        if (((g0 <= 0.f && g1 <= 0.f) || (a0 < 1e-6f && a1 < 1e-6f)) && H0 < 1e-6f && H1 < 1e-6f) { v->on = 0; g->rt.sfr[i] = 0; continue; }   /* (test12:
+                                                                     silent, struck or not: a start starts it anyway) */
         if (f > .45f * SR) { v->on = 0; continue; }
-        if (!v->on) { v->ph = 0; v->ph2 = (uint32_t)i * 0x9E3779B9u; v->on = 1; v->age = 0.f; v->pk = 0.f; v->hp = 0.f; v->hq = 0.f; v->pq = 1.f - .999f * bw; v->oe = 0.f; v->hd = -1; for (int z = 0; z < 21; z++) PL[l][i][z] = -1.f; }   /* a note starting: its oscillators from the phase law */
+        if (!v->on) { v->ph = 0; v->ph2 = (uint32_t)i * 0x9E3779B9u; v->on = 1; v->age = 0.f; v->pk = 0.f; v->hp = 0.f; v->hq = 0.f; v->pq = 1.f - .999f * bw; v->oe = 0.f; v->hd = -1; for (int z = 0; z < 21; z++) PL[l][i][z] = PL_NEW; }   /* a note starting: its oscillators from the phase law */
         float plv = plk, bt = 1.f;
         {   /* Pluck's clock: back to 0 while the note's level (and its hits) rises past where it was. A drum's Pluck
                holds on the note after its hit: until the note rises by itself, or, 2 s without a plucking hit, let go
@@ -602,7 +711,8 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             float lv = a1 * g1 + H1, dt = (float)n * (1.f / SR);
             int rise = lv > v->pk * 1.05f + 1e-4f;
             if (rise) v->age = 0.f; else v->age += dt;
-            v->pk = lv > v->pk ? lv : v->pk * (1.f - dt * (bw > 0.f ? .25f : 2.f));   /* (let down over ~0.5 s) */
+            v->pk = lv > v->pk ? lv : v->pk * (1.f - dt * (bw > 0.f ? .25f : 2.f));   /* (let down over ~0.5 s; Bow: 4 s, its
+                                                                 measure of how far the note has fallen) */
             if (hpl > 0.f) { if (rise || hpl > v->hp) v->hp = hpl; v->hq = 0.f; }
             else {
                 v->hq += dt;
@@ -610,7 +720,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                 else if (v->hq > 2.f && v->hp > 0.f) { v->hp -= dt; if (v->hp < 0.f) v->hp = 0.f; }
             }
             if (v->hp > plv) plv = v->hp;
-            if (bw > 0.f) { float r = v->pk > 1e-6f ? lv / v->pk : 1.f; if (r > 1.f) r = 1.f; bt = 1.f - bw * (1.f - r * r); }
+            if (bw > 0.f) { float r = v->pk > 1e-6f ? lv / v->pk : 1.f; if (r > 1.f) r = 1.f; bt = 1.f - bw * (1.f - r * r); }   /* (Bow) */
         }
         /* a hit's Odd/even: this note's own colour, pushed (else the layer's, worked out once) */
         /* (both glide toward where they are going, about 4 ms: a partial's level is set once a block, and a step of
@@ -641,22 +751,23 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         float pl_r = pluck_rate(plv);
         float pq = pl_r > 0.f ? fexp2(-pl_r * v->age * 1.4427f) : bt, pm = 1.f;   /* Pluck: each partial step this much lower */
         if (pq < 1e-3f) pq = 1e-3f;
-        if (pl_r <= 0.f && bw > 0.f) pq = v->pq + kb * (pq - v->pq);
-        else if (pq > v->pq) pq = v->pq + .35f * (pq - v->pq);         /* (opening: a glide; closing is slow already) */
+        if (pl_r <= 0.f && bw > 0.f) pq = v->pq + kb * (pq - v->pq);   /* (Bow: its glide, both ways) */
+        else if (pq > v->pq) pq = v->pq + .35f * (pq - v->pq);    /* (opening: a glide; closing is slow already) */
         v->pq = pq;
         float wq = wave, wnorm = wn0;
         if (snap > 0.f) { wq = fclamp(wave + snap, 0.f, 2.5f); wnorm = frsqrt(1.f + .359f * wq * wq); }   /* and its Snap: a push on Wave, past its top */
         /* Tone: where the note's partials stop, in Hz (250 Hz to 16 kHz), falling 24 dB an octave above it. Not a
            filter: each oscillator's level is set by its own frequency, so nothing rings and nothing is smeared; a high
-           note under a low Tone is just its fundamental, then nothing. Higher notes are a little quieter too
-           (1.5 dB an octave above 350 Hz): the ear is keener there. */
+           note under a low Tone is just its fundamental, then nothing. Higher notes are quieter (Weight: 1.5 dB an
+           octave over 350 Hz at its least, 6 at its most, and the low notes up then): the ear is keener there. Each
+           partial's fusion (note_keys) under it. */
         ToneC *tc = &TC[l][i];
-        if (tc->f != f || tc->ifc2 != ifc2)
-            DSP_FAR(tone_refresh)(tc, f, ifc2, pval(s, P_V1_WEIGHT + l));
+        if (tc->f != f || tc->ifc2 != ifc2) DSP_FAR(tone_refresh)(tc, f, ifc2, pval(s, P_V1_WEIGHT + l));   /* (a new pitch or
+                                                                 Tone: its weights again, in the flash) */
         float reg = tc->reg;
-        float thn = reg > 1.f ? thr * reg : thr;
-        float kwn = thn > 2.f * OSC_FLOOR ? 1.f : (thn - OSC_FLOOR) * (1.f / OSC_FLOOR);
-        float tfl = reg > 1.f ? 4e-3f * reg : 4e-3f;
+        /* (1.0.9) the floor is the note's own, before Weight's lift: Weight moves levels, not how many oscillators play
+           (the lift only for the layer's level staging to take back: past it, partials no one hears) */
+        const float thn = reg > 1.f ? thr * reg : thr, tfl = reg > 1.f ? 4e-3f * reg : 4e-3f;
         /* Nothing low is cut: a note's partials reach down to its undertones (Depth), and only Clarity's mask and the
            20 Hz floor (in the mask) keep them out */
         /* a hit's Bright (a tilt per octave, settling: drums.c): a weight for each partial, then all of them together at
@@ -672,7 +783,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             NOUNROLL for (int j = 0; j < MAX_HARM; j++) {
                 float tn = (j < NH ? b : 1.f) * tc->tn[j];
                 ab[j] = av[j] + (j >= NH ? dk * (float)(8 >> (j - NH)) * .125f : 0.f);   /* (1, 1/2, 1/4 of it) */
-                float w = fexp2(tilt * LOG2R[j]);
+                float w = fexp2(tilt * LRl[j]);
                 wk[j] = w;
                 if (pmk & (1u << j)) { float a = av[j] * tn, a2 = ab[j] * tn; e0 += a * a; e1 += a2 * a2 * w * w; }
                 if (j < NH) b *= dm;
@@ -702,11 +813,23 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
            mid's). Each oscillator's left gain is gl (1 + side), its right gr (1 - side) */
         float swo = .6f * width, w23 = dup ? swo * (1.f / .8125f) : swo, wd = !dup ? 0.f : (i & 1) ? .8f * width : -.8f * width;
         float *pl = PL[l][i];
+        int sdr = 5; float sage = 0.f, sif = 0.f;
+        if (sbody) {
+            sdr = g->rt.sdr[i]; sage = g->rt.sag[i]; sif = f > 1.f ? 1.f / f : 0.f;
+            if (g->rt.sfr[i]) {                               /* (test12) struck: from here its Q's fall (sage) */
+                g->rt.sfr[i] = 0;                             /* (test16: a note still ringing, struck again, keeps its
+                                                                     phase and its level ramps from where the ring had fallen
+                                                                     to: the strike adds to the ring, as on a drum's head. Cut
+                                                                     (test14) or restarted out of step with its oscillators
+                                                                     (test15), it clicked. A note from silence starts its
+                                                                     partials together, as any note does) */
+            }
+        }
         /* (while a hit sounds on the note, or its own level rises fast, the partials take this block's levels at once,
            as they always did: the drums' bite is partly that step, block to block (ramped, a snare lost about 7 dB above
            1.6 kHz), and an attack's crack comes with it. Elsewhere they ramp: no steps in a note's Bloom, Pluck or
            colour as it moves) */
-        int jump = hl[i] > 0.f || K1 > 1.25f * K0 + 1e-6f;
+        int jump = !sbody && (hl[i] > 0.f || K1 > 1.25f * K0 + 1e-6f);   /* (test15: a struck body ramps) */
         int vsync = ((blk + (uint32_t)i * 7u) & 63u) == 0u;   /* (this voice's resync, a block in 64) */
         /* an oscillator's level line: from its last level pa (times K0) to its new one ai (times K1), through Km at n1 */
         /* (a hit landing inside the block: the old levels up to the sample it lands on, its own from there, so a
@@ -719,42 +842,41 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         for (int j = 0; j < MAX_HARM; j++) {
             int hm = j < NH;
             float sb = hm ? bm * pm : 1.f;
-            if (hm) { bm *= dm; pm *= pq; }
-            int on = (int)((pmk >> j) & 1u), fade = 0;
-            float fk = f * PR[j], ak = on ? ap[j] * sb * reg * tc->tn[j] : 0.f;
-            if (wo) ak *= wk[j];
-            if (!on || ak < thn || (nosc >= hard && j > 0)) {
-                if (pl[j] > FADE_MIN && !jump && nf < FADE_MAX) {
-                    fade = 1;
-                    nf++;
-                    ak = 0.f;
-                } else {
-                    pl[j] = 0.f;
-                    if (j < 3) pl[16 + j] = 0.f;
-                    continue;
-                }
+            if (hm) for (int q = STl[j]; q > 0; q--) { bm *= dm; pm *= pq; }   /* (1.0.14: by the harmonic) */
+            int on = (int)((pmk >> j) & 1u), fade = 0;        /* (Clarity's mask, and the 20 Hz floor) */
+            float fk = f * PRl[j], ak = 0.f;
+            if (on) { ak = ap[j] * sb * reg * tc->tn[j]; if (wo) ak *= wk[j];
+                      if (sdr < 5) { float x = (fk * fk * sbq + sb0) * sage;   /* (test12) the body's Q, the drum's region */
+                                     if (x >= 20.f) ak = 0.f;           /* (gone: under -120 dB) */
+                                     else { float rq = 1.f;
+                                            if (sdr < 4) { float c = RG_FC[sdr], d = (fk * RG_IC[sdr] - c * sif * sipr[j]) * RG_IW[sdr]; rq = .3f + .7f / (1.f + d * d); }
+                                            ak *= sbg * rq * fexp2(-x); } } }
+            if (!on || ak < thn || (nosc >= hard && j > 0)) {   /* (under -42 dB of the note, or the cap's floor; or a burst past the cap) */
+                /* (1.0.9) an oscillator that was sounding goes out over this block, not in a step (a click: Tone, Shape,
+                   Spin, a note crowding the cap). A few a block, past the cap: one block each */
+                if (pl[j] > PL_NEW_T && (pl[j] < 0.f ? -pl[j] : pl[j]) > FADE_MIN && !jump && nf < FADE_MAX) { fade = 1; nf++; ak = 0.f; }
+                else { pl[j] = 0.f; if (j < 3) pl[16 + j] = 0.f; continue; }
             } else nosc++;
             float ai = ak;
-            if (!fade && kwn > 0.f && ak < 2.f * thn) ai *= 1.f - kwn * (1.f - (ak - thn) / thn);   /* the cap's knee */
-            int k = j + 1;
+            if (!fade && kw > 0.f && ak < 2.f * thn) ai *= 1.f - kw * (1.f - (ak - thn) / thn);   /* the cap's knee */
+            int k = (int)(PMl[j] >> 3);                    /* (1.0.14: its harmonic, from the map; 0 an undertone) */
             float sd = !hm || k == 1 ? 0.f : k == 2 ? -w23 : k == 3 ? w23 : (k & 1) ? swo : -swo;   /* (undertones: the centre) */
             float kp = (float)tc->pk[j] * (1.f / 255.f);  /* (its share of the stereo, by its frequency) */
             float glp = gc + dgl * kp, grp = gc + dgr * kp; sd *= kp;
             float glk = glp * (1.f + sd), grk = grp * (1.f - sd);
-            uint32_t ph = ph8 * PM[j] + (uint32_t)(L->pho[j] * 4294967296.f), ik = inc8 * PM[j];
-            if ((phm >> j) & 1u) {
-                ph -= (uint32_t)dph[j];
-                ik += (uint32_t)(int32_t)((float)dph[j] * inv_n);
-            }
+            uint32_t ph = ph8 * PMl[j] + (sbody ? 0u : (uint32_t)(L->pho[j] * 4294967296.f)), ik = inc8 * PMl[j];   /* (a struck
+                                                                     body: in phase, the phase law aside) */
+            if ((phm >> j) & 1u) { ph -= (uint32_t)dph[j]; ik += (uint32_t)(int32_t)((float)dph[j] * inv_n); }   /* (from where it was) */
             const float *D = !hm ? 0 : 3.f * fk < .45f * SR ? T_D1 : 2.f * fk < .45f * SR ? T_D2 : 0;
             /* Wave's 2nd and 3rd of this partial sit at 2 and 3 times its frequency: under Tone there, not here (taken
                at 2.5 times: their middle). Before, they kept this partial's level and climbed over Tone's slope by an
                octave and a half: the top end hot whatever Tone said */
             float w = D ? wq * tc->wr[j] : 0.f;
-            int cp = !fade && dup && k <= 3 && nosc < hard;
-            int cf = !cp && j < 3 && pl[16 + j] > FADE_MIN && !jump && nf < FADE_MAX;
+            int cp = !fade && dup && j < 3 && nosc < hard;   /* (its detuned copy: under the cap) */
+            int cf = !cp && j < 3 && pl[16 + j] > PL_NEW_T && (pl[16 + j] < 0.f ? -pl[16 + j] : pl[16 + j]) > FADE_MIN && !jump && nf < FADE_MAX;   /* (or going out: Spin to 0, the cap) */
             if (cp) ai *= .8125f;                      /* (shared with its detuned copy: the pair at the same power) */
-            float pa_ = pl[j], pa = pa_ >= 0.f && !jump ? pa_ : ai; pl[j] = ai;
+            float pa_ = pl[j], pa = pa_ > PL_NEW_T && !jump ? pa_ : ai; pl[j] = ai;   /* (PL_NEW: a note starting: its level at
+                                                                     once, its oscillator seeded) */
             LEVELS(pa, ai); sg.gl = glk; sg.gr = grk;
 #ifdef OSC_SHADOW
             sg.ph = ph; sg.ik = ik; sg.c2 = .5f * w; sg.c3 = D == T_D1 ? .33f * w : 0.f;
@@ -772,11 +894,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                 PS[l][i][j][1] = 1e9f;                        /* (back on the recursion: from its phase) */
                 o_tabw(&sg, ph, ik, T_SIN, D, w);
             }
-            if (cp || cf) {
+            if (cp || cf) {                                   /* the detuned copy of the first three partials (exact) */
                 if (cp) nosc++; else nf++;
-                float ad = cp ? ai * .625f : 0.f, pd_ = pl[16 + j],
-                      pd = pd_ >= 0.f && !jump ? pd_ : ad;
-                pl[16 + j] = ad;
+                float ad = cp ? ai * .625f : 0.f, pd_ = pl[16 + j], pd = pd_ > PL_NEW_T && !jump ? pd_ : ad; pl[16 + j] = ad;
                 uint32_t q = v->ph2 * (uint32_t)k, iq = inc2 * (uint32_t)k;
                 float st[5]; mcf_seed(q, iq, st, PS[l][i][16 + j], &PK[l][i][16 + j], vsync || pd_ <= 0.f);
                 LEVELS(pd, ad); sg.gl = glp * (1.f + wd * kp); sg.gr = grp * (1.f - wd * kp);
@@ -792,17 +912,13 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         for (int tl = 0, stop = 0; tl < 2; tl++) {
             float top = f * (tl ? 64.f : 32.f);
             float ak = av[NH - 1] * pm * reg * tc->tt[tl];
-            if (stop || top > .45f * SR || ak < tfl ||
-                !(pmk & (1u << (NH - 1))) || nosc >= hard) {
-                stop = 1;
-                if (top <= .45f * SR && pl[19 + tl] > FADE_MIN &&
-                    !jump && nf < FADE_MAX) {
-                    nf++;
-                    ak = 0.f;
-                } else {
-                    pl[19 + tl] = 0.f;
-                    continue;
-                }
+            if (sdr < 5) { float ft = f * (tl ? 48.f : 20.f), x = (ft * ft * sbq + sb0) * sage, rq = 1.f;   /* (test12: the tails too) */
+                           if (sdr < 4) { float c = RG_FC[sdr], d = (ft * RG_IC[sdr] - c * sif * (tl ? 1.f / 48.f : 1.f / 20.f)) * RG_IW[sdr]; rq = .3f + .7f / (1.f + d * d); }
+                           ak *= x < 20.f ? sbg * rq * fexp2(-x) : 0.f; }
+            if (stop || top > .45f * SR || ak < tfl || !(pmk & (1u << (NH - 1))) || nosc >= hard || PMl[NH - 1] != 104u) {   /* (1.0.14: Natural's only) */
+                stop = 1;                                     /* (and the second with it; a sounding one goes out) */
+                if (top <= .45f * SR && pl[19 + tl] > FADE_MIN && !jump && nf < FADE_MAX) { nf++; ak = 0.f; }
+                else { pl[19 + tl] = 0.f; continue; }
             } else nosc++;
             float ai = ak, pa = pl[19 + tl] >= 0.f && !jump ? pl[19 + tl] : ai; pl[19 + tl] = ai;
             LEVELS(pa, ai); sg.gl = gl; sg.gr = gr;
@@ -822,10 +938,14 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     if (nosc > capo) { thr *= 1.3f; if (thr > .1f) thr = .1f; }
     else if (thr > OSC_FLOOR && nosc < capo - capo / 8) { thr *= .92f; if (thr < OSC_FLOOR) thr = OSC_FLOOR; }
     g_thr[l] = thr;
-    L->n_voices = nv; L->n_osc = nosc + nf;
+    L->n_voices = nv; L->n_osc = nosc + nf;           /* (the fades too: they cost the same) */
 }
 
-/* layer l's waveform (the bank's function as it stands, sines) at phase ph, for a pitch f: the drums' Synth kit */
+/* (1.0.14) a layer's map: the screen draws it under Partials */
+const float *voices_map_pr(int l) { return g_pr[l]; }
+
+/* Preserved branch helper: layer l's waveform (the bank's function as it stands, sines)
+   at phase ph, for a pitch f: the drums' Synth kit. */
 DSP_RAM float layer_wave(const Synth *s, int l, float ph, float f) {
     const float *a = s->layer[l].amp;
     float c2 = 2.f * fsin(ph + .25f), s0 = 0.f, s1 = fsin(ph), y = a[0] * s1;

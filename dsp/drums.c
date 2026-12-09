@@ -60,7 +60,7 @@ DSP_CTL static void hit_spec(Synth *s, int d, int l, int node, float x) {
         float pr[MAX_HARM];
         s->dr.of[d] = 1.f;
         hit_colour(s, l, fclamp(pval(s, P_V1_ODDEVEN + l) + .5f * of, 0.f, 1.f), s->dr.oa[d]);
-        hit_profile(s, d, l, node, fclamp(.5f + .5f * of, 0.f, 1.f), pr);
+        DSP_FAR(hit_profile)(s, d, l, node, fclamp(.5f + .5f * of, 0.f, 1.f), pr);
         for (int j = 0; j < MAX_HARM; j++) s->dr.oa[d][j] += x * (pr[j] - s->dr.oa[d][j]);
     } else {
         s->dr.of[d] = of;

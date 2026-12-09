@@ -358,7 +358,7 @@ float rhythm_slow(const struct Synth *s, int q, float ph); /* cos 2 pi (x / q - 
    times a smooth function of its distance to the note. Sequence is the exception: one point visits recorded notes
    in order, advancing on rhythmic events at the nominal Rate. Both use the same spatial note activation. */
 enum { GEN_ORBIT, GEN_LADDER, GEN_SWARM, GEN_LORENZ, GEN_MOTIF, GEN_DRIFT, GEN_BILLIARD, GEN_GRAVITY, GEN_STRIDE,
-       GEN_LOOPS, GEN_ERODE, GEN_CHORDS, GEN_SEQUENCE, NUM_GENS };
+       GEN_LOOPS, GEN_ERODE, GEN_CHORDS, GEN_SEQUENCE, GEN_PERC, NUM_GENS };
 enum { ENV_PULSE, ENV_SWELL, ENV_SPEED, ENV_PASS, ENV_HEIGHT, ENV_HOLD, ENV_STREAM, ENV_DRUMS,
        /* (1.0.9) more shapes over the same clock as Pulse and Swell (Stream strike: the stream's events) */
        ENV_STRIKE, ENV_PLUCK, ENV_PIANO, ENV_ORGAN, ENV_BRASS, ENV_BOWED, ENV_PAD, ENV_REVERSE, ENV_SSTRIKE, NUM_ENVS };
@@ -413,6 +413,13 @@ typedef struct {
 } Drums;
 #define MAX_PTS 8
 #define NUM_ERATES 13
+/* (1.0.14) the striker's state: drum/stream hits, resonant-body decay and the notes assigned to points. */
+typedef struct {
+    uint16_t nev; uint8_t seen[NUM_DRUMS], init;
+    float ring, q, fb;
+    float sag[MAX_NODES]; uint8_t sdr[MAX_NODES], sfr[MAX_NODES];
+    uint8_t pn[MAX_PTS]; float pe[MAX_PTS];
+} RhTrk;
 typedef struct {
     int   func, n, npts;
     float t;                       /* the motion's clock, in cycles of Rate */
@@ -441,7 +448,7 @@ typedef struct {
     float px, py, pxs, pys;        /* the path shown: point 0, generator coordinates */
     float evo_a, evo_b, evo_va, evo_vb;
     float la, lb;                  /* A and B at the last tick (Billiard turns by the change) */
-    float vw[MAX_NODES]; /* (unused) */
+    RhTrk rt; /* (1.0.14; replaces unused vw) */
     uint32_t tnev;       /* (1.0.9) stream events seen (Stream strike) */
     float onset;
     uint32_t rises;
@@ -637,7 +644,8 @@ void voices_eq(const Synth *s);             /* refresh per-partial master EQ gai
 void voices_build(Synth *s);                /* the bank's function, at once (a rebuild) */
 void bank_fn(float c, float w, float te, float st, int kmax, float *a);   /* the bank's function (unit energy) */
 void hit_colour(const Synth *s, int l, float o, float *out);           /* layer l's bank under Odd/even o */
-void hit_profile(const Synth *s, int d, int l, int node, float o, float *out);   /* (1.0.6) Fixed: drum d's spectrum on that note */
+void hit_profile(const Synth *s, int d, int l, int node, float o, float *out);
+const float *voices_map_pr(int l);   /* (1.0.6) Fixed: drum d's spectrum on that note */
 int  drum_fixed(const Synth *s, int d, float x, int *layer);           /* (1.0.6) drum d's note at Follow..Fixed x (its layer), -1 none */
 void voices_tick(Synth *s, int layer);      /* per control tick: the bank's function (levels, phases) from the controls */
 void layer_render(Synth *s, int layer, float *L, float *R, int n);

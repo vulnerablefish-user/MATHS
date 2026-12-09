@@ -47,7 +47,7 @@
 #include "synth.h"
 #include "mstring.h"
 
-static const char *const GEN_N[NUM_GENS] = {"Orbit", "Ladder", "Swarm", "Lorenz", "Motif", "Drift", "Billiard", "Gravity", "Stride", "Loops", "Erode", "Chords", "Sequence"};
+static const char *const GEN_N[NUM_GENS] = {"Orbit", "Ladder", "Swarm", "Lorenz", "Motif", "Drift", "Billiard", "Gravity", "Stride", "Loops", "Erode", "Chords", "Sequence", "Percussion"};
 const char *gen_name(int g) { return g >= 0 && g < NUM_GENS ? GEN_N[g] : "?"; }
 static const char *const ENV_N[NUM_ENVS] = {"Pulse", "Swell", "Speed", "Pass", "Height", "Hold", "Stream", "Drums",
                                             "Strike", "Pluck", "Piano", "Organ", "Brass", "Bowed", "Pad", "Reverse", "Stream strike"};
@@ -87,7 +87,7 @@ float grate_value(int r) { return GRATE_V[r < 0 ? 0 : r >= NUM_GRATES ? NUM_GRAT
 static const char *const AB_N[NUM_GENS][2] = {
     {"Ratio", "Phase"}, {"Span", "Contour"}, {"Coupling", "Spread"}, {"Chaos", "Zoom"}, {"Figure", "Answer"},
     {"Detail", "Density"}, {"Angle", "Bumper"}, {"Wells", "Energy"}, {"Turn", "Stride"},
-    {"Notes", "Swell"}, {"Life", "Wear"}, {"Progression", "Voicing"}, {"", ""}};
+    {"Notes", "Swell"}, {"Life", "Wear"}, {"Progression", "Voicing"}, {"", ""}, {"Q", "Sympathy"}};
 const char *gen_ab_name(int g, int which) { return g >= 0 && g < NUM_GENS ? AB_N[g][which & 1] : "?"; }
 
 static const float ORBIT_R[8] = {1.f, 2.f, 1.5f, 4.f / 3, 1.25f, 5.f / 3, 3.f, 2.5f};
@@ -110,6 +110,8 @@ void gen_ab_text(int g, int which, float x, char *b, int len) {
     case GEN_LORENZ: if (!which) { int r = (int)(20.f + 30.f * x + .5f); snprintf(b, len, "rho %d", r); return; } break;
     case GEN_GRAVITY: if (!which) { int w = 1 + shape_idx(x, 3); snprintf(b, len, w == 1 ? "The ding" : w == 2 ? "Ding and fifth" : "Ding, fifth, third"); return; } break;
     case GEN_BILLIARD: if (!which) { snprintf(b, len, "%d deg", (int)(x * 180.f + .5f)); return; } break;
+    case GEN_PERC: if (!which) { int q = (int)(2.f * fexp2(x * 7.64f) + .5f); snprintf(b, len, q < 8 ? "%d: a thud" : q < 60 ? "%d" : "%d: tuned", q); return; }
+                   snprintf(b, len, x < .2f ? "Dry" : x < .45f ? "Octaves, fifths" : x < .75f ? "Thirds too" : "The whole scale"); return;
     default: break;
     }
     snprintf(b, len, "%d%%", pc);
@@ -729,6 +731,7 @@ DSP_CTL static void motion(Synth *s, GenSt *g, int func, int j, float tc, float 
         }
     } break;
 
+    case GEN_PERC: *x = g->sz[j]; *y = g->sw[j]; g->mgn[j] = g->rt.pe[j]; *h = fclamp(g->rt.pe[j], 0.f, 1.f); break;
     default: *x = *y = 0.f; *h = 0.f; break;
     }
 }
@@ -762,6 +765,120 @@ DSP_CTL static __attribute__((noinline)) float env_shape(int env, float psi, flo
     }
     #undef X2
     return e;
+}
+
+static float g_ex[NUM_LAYERS][MAX_NODES] DSP_POOL;   /* each note's ring, 0..1.2 */
+static uint32_t rh_gcd(uint32_t a, uint32_t b) { while (b) { uint32_t t = a % b; a = b; b = t; } return a ? a : 1u; }
+static void node_pq(const Synth *s, int i, uint32_t *p, uint32_t *q) {   /* note i's ratio to the ding, whole numbers */
+    const Scale *sc = &s->scale; const Node *nd = &s->eng.node[i];
+    if (sc->series) { int d = i < MAX_NODES ? i : 0; *p = (uint32_t)(sc->num[d] > 0 ? sc->num[d] : 1); *q = (uint32_t)(sc->den[d] > 0 ? sc->den[d] : 1); return; }
+    int d = nd->pc < MAX_NODES ? nd->pc : 0;
+    *p = (uint32_t)(sc->num[d] > 0 ? sc->num[d] : 1) << (nd->oct < 8 ? nd->oct : 7); *q = (uint32_t)(sc->den[d] > 0 ? sc->den[d] : 1);
+}
+static float hd_odd(const Synth *s, int a, int b) {        /* Tenney's harmonic distance, octaves out */
+    uint32_t pa, qa, pb, qb; node_pq(s, a, &pa, &qa); node_pq(s, b, &pb, &qb);
+    uint32_t g1 = rh_gcd(pa, qb), g2 = rh_gcd(pb, qa), P = (pa / g1) * (qa / g2), Q = (pb / g2) * (qb / g1), g = rh_gcd(P, Q);
+    P /= g; Q /= g; while (!(P & 1u)) P >>= 1; while (!(Q & 1u)) Q >>= 1;
+    return flog2((float)P) + flog2((float)Q);
+}
+static void strike(Synth *s, int l, int sn, float st, float kS, float wo, int dr, float ring) {
+    RhTrk *t = &s->layer[l].g.rt; float *E = g_ex[l]; int N = s->eng.n_gen;
+    if (sn < 0 || sn >= N || st <= 0.f) return;
+    float ls = s->eng.node[sn].lr, iw = 1.f / wo;
+    for (int i = 0; i < N; i++) {
+        float d = (s->eng.node[i].lr - ls) * iw; d *= d; if (d >= 1.f) continue;
+        float w = i == sn ? 1.f : fexp2(-kS * hd_odd(s, sn, i));
+        if (w < .01f) continue;
+        w *= (1.f - d) * (1.f - d);
+        w *= st;
+        if (w > E[i]) { E[i] = w > 1.2f ? 1.2f : w;          /* (a strike sets a ring, it does not pile on one) */
+                        t->sag[i] = 0.f; t->sdr[i] = (uint8_t)dr; t->sfr[i] = 1; }   /* (test12: struck now: the render
+                                                                     raises its partials again, its Q from here) */
+    }
+    t->ring += (ring - t->ring) * .5f;
+}
+/* the note at a place in the layer's own span of notes (0 its lowest, 1 its highest; in octaves, beyond: the end), so
+   each patch is struck in its own range: a bass layer is a bass kit, a wide one spreads the kit over it */
+static int rh_at(const Synth *s, float pos, float shift) {
+    int N = s->eng.n_gen, bi = -1; float lo = 1e9f, hi = -1e9f, bd = 1e9f;
+    for (int i = 0; i < N; i++) { float x = s->eng.node[i].lr; if (x < lo) lo = x; if (x > hi) hi = x; }
+    float tg = lo + pos * (hi - lo) + shift;
+    for (int i = 0; i < N; i++) { float d = s->eng.node[i].lr - tg; if (d < 0.f) d = -d; if (d < bd) { bd = d; bi = i; } }
+    return bi;
+}
+/* the hits this tick: the drums' (drum, velocity), or with the drums off the stream's events (its strength picks the
+   drum: the strongest a kick .. the weakest a hat); -1 none */
+static int rh_hit(const Synth *s, RhTrk *t, float *st) {
+    const Drums *D = &s->dr; const Rhythm *m = &s->meter; int hit = -1; float best = 0.f;
+    if (pint(s, P_DR_ON)) {
+        for (int d = 0; d < NUM_DRUMS; d++) {
+            uint8_t k = (uint8_t)(D->hn[d] - t->seen[d]); t->seen[d] = D->hn[d];
+            if (k && D->v[d].g + (d == 0 ? .2f : 0.f) > best) { best = D->v[d].g + (d == 0 ? .2f : 0.f); hit = d; }
+        }
+        t->nev = (uint16_t)m->nev;
+        if (hit >= 0) *st = fclamp(D->v[hit].g, .2f, 1.f);
+    } else {
+        uint16_t k = (uint16_t)((uint16_t)m->nev - t->nev); t->nev = (uint16_t)m->nev;
+        for (int d = 0; d < NUM_DRUMS; d++) t->seen[d] = D->hn[d];
+        if (k) { float e = fclamp(m->ev_s, 0.f, 1.f); hit = e > .75f ? 0 : e > .5f ? 1 : e > .3f ? 3 : 2; *st = .35f + .65f * e; }
+    }
+    return hit;
+}
+/* each drum on the body (kick, snare, hat, tom): with the drums off, where it strikes in the layer's span; the window
+   of octaves that answers; its ring (s; Sympathy and Q lengthen it). The kick at the bottom, the tom low in the middle
+   (the longest ring), the snare high, the hat at the top */
+static const float DR_P[NUM_DRUMS] = {0.f, .62f, .92f, .32f}, DR_W[NUM_DRUMS] = {1.2f, 1.5f, .9f, 1.5f};
+static const float DR_RG[NUM_DRUMS] = {.2f, .25f, .09f, .5f};
+static void rh_tick(Synth *s, int l, float dt) {
+    GenSt *g = &s->layer[l].g; RhTrk *t = &g->rt; float *E = g_ex[l];
+    int func = pint(s, LP(l, P_G1_FUNC)), np = g->npts, N = s->eng.n_gen;
+    float A = fclamp(pnorm(s, LP(l, P_G1_A)) + g->evo_a, 0.f, 1.f), B = fclamp(pnorm(s, LP(l, P_G1_B)) + g->evo_b, 0.f, 1.f);
+    int run = (s->transport && !s->mute_seq) || !s->gen_still;
+    DSP_FAR(prep)(s, l, 0);
+    if (!t->init) {                                        /* (from now: no hit counted twice, none from before) */
+        for (int i = 0; i < MAX_NODES; i++) E[i] = 0.f;
+        for (int d = 0; d < NUM_DRUMS; d++) t->seen[d] = s->dr.hn[d];
+        t->nev = (uint16_t)s->meter.nev; t->ring = .4f; t->init = 1;
+        for (int j = 0; j < MAX_PTS; j++) t->pn[j] = (uint8_t)(N > 0 ? (j * 5) % N : 0);
+        for (int i = 0; i < MAX_NODES; i++) { t->sdr[i] = 5; t->sag[i] = 60.f; t->sfr[i] = 0; }
+    }
+    /* the rings fall (the high notes sooner), and the noise */
+    {   float k = dt / (t->ring > .05f ? t->ring : .05f);
+        for (int i = 0; i < N; i++) { float x = 1.f - k * (.8f + .3f * s->eng.node[i].lr); E[i] = x > 0.f ? E[i] * x : 0.f; if (E[i] < 1e-5f) E[i] = 0.f; }
+        for (int i = N; i < MAX_NODES; i++) E[i] = 0.f;
+        for (int i = 0; i < MAX_NODES; i++) if (t->sag[i] < 60.f) t->sag[i] += dt; }   /* (each strike's age) */
+    float st = 0.f; int hit = run ? rh_hit(s, t, &st) : -1;
+    if (!run) { for (int d = 0; d < NUM_DRUMS; d++) t->seen[d] = s->dr.hn[d]; t->nev = (uint16_t)s->meter.nev; }
+    if (func == GEN_PERC) {
+        t->q = 2.f * fexp2(A * 7.64f);                        /* (test12) A: Q, 2 (a thud, a click) .. 400 (it rings, tuned) */
+        t->fb = 150.f * fexp2(3.f * pnorm(s, LP(l, P_G1_RATE)));   /* (test14) Rate: Body, the damping's crossover, 150 Hz
+                                                                     (tight: little but the click) .. 1200 (a boom, the toms'
+                                                                     and the snare's bodies ringing too) */
+        if (hit >= 0) {
+            /* (test12) each drum strikes the note the drums give it (Follow or Fixed, as they choose), else (the stream's
+               events) a place in the layer's span by drum */
+            int dn = pint(s, P_DR_ON) ? s->dr.v[hit].node : -1;
+            if (dn < 0 || dn >= N) dn = rh_at(s, DR_P[hit], 0.f);
+            float kS = 4.f * fexp2(-3.f * B), wo = DR_W[hit] * (.6f + .8f * B);
+            strike(s, l, dn, st, kS, wo, hit, DR_RG[hit] * (.6f + 1.4f * B) * (.5f + t->q * (1.f / 80.f)));   /* (the ring: as
+                                                                     long as the drum's, longer as Q rises: Q decides the
+                                                                     partials' own fall; the ring only how long the note holds) */
+            /* the points onto the notes ringing most (Points of them); a point on one of them stays */
+            uint8_t top[MAX_PTS]; int nt = 0;
+            for (int k = 0; k < np && k < MAX_PTS; k++) {
+                int bi = -1; float be = .02f;
+                for (int i = 0; i < N; i++) { int dup = 0; for (int q = 0; q < nt; q++) if (top[q] == i) dup = 1; if (!dup && E[i] > be) { be = E[i]; bi = i; } }
+                if (bi < 0) break; top[nt++] = (uint8_t)bi;
+            }
+            uint8_t keep[MAX_PTS] = {0}, used[MAX_PTS] = {0};
+            for (int j = 0; j < np; j++) for (int q = 0; q < nt; q++) if (!used[q] && t->pn[j] == top[q]) { keep[j] = 1; used[q] = 1; break; }
+            for (int j = 0, q = 0; j < np; j++) if (!keep[j]) { while (q < nt && used[q]) q++; if (q < nt) { t->pn[j] = top[q]; used[q] = 1; } }
+        }
+    }
+    for (int j = 0; j < np; j++) {                         /* each point on its note, its level the note's ring */
+        int i = t->pn[j] < N ? t->pn[j] : 0; float x, y; ncache(l, i, &x, &y);
+        g->sz[j] = x; g->sw[j] = y; t->pe[j] = E[i];
+    }
 }
 
 DSP_CTL void gen_tick(Synth *s, int l, float dt) {
@@ -868,6 +985,7 @@ DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     int key_pull = pint(s, P_KEY_PULL);
     float kp = 1.f - fexp2(-dt / .15f * 1.4427f);
 
+    if (func >= GEN_PERC) DSP_FAR(rh_tick)(s, l, dt);
     /* The swarm's collective phase vector is unchanged throughout this point loop. */
     float swarm_zr = 0.f, swarm_zi = 0.f, swarm_h = 0.f;
     if (func == GEN_SWARM) {
@@ -1020,7 +1138,8 @@ DSP_CTL void gen_harmony(Synth *s, float dt) {
         GenSt *g = &s->layer[l].g; float rise = 0.f;
         for (int i = 0; i < N; i++) {
             float a0 = g->a[i];
-            g->a[i] = a0 + (g->u[i] - a0) * ks;
+            int hard = g->func == GEN_PERC;
+            g->a[i] = hard && g->u[i] > a0 ? g->u[i] : a0 + (g->u[i] - a0) * ks;
             if (g->a[i] < 1e-6f) g->a[i] = 0.f;
             if (g->a[i] > a0) rise += g->a[i] - a0;
         }
