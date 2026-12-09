@@ -63,12 +63,19 @@ jobs:
           # Emit a linker map for every successful firmware build.
           p = Path("fm1-base/tools/build.py")
           s = p.read_text()
-          old = '    tc("pi32v2/bin/ld", *lto, "--gc-sections", "-e", "_start", "-T", ld, *objs, *b_objs,\n       *b_libs, "-o", elf)\n'
-          new = '    tc("pi32v2/bin/ld", *lto, "--gc-sections", "-e", "_start", "-T", ld, "-Map", OUT / (NAME + ".map"), *objs, *b_objs,\n       *b_libs, "-o", elf)\n'
-          if new not in s:
-              if old not in s:
-                  raise SystemExit("App linker command not found; refusing to patch build.py")
-              s = s.replace(old, new, 1)
+          # The app linker call spans multiple lines in this pinned fm1-base revision.
+          # Find its first line and add the map output after the linker script argument.
+          lines = s.splitlines(True)
+          hits = [i for i, line in enumerate(lines) if line.startswith('    tc("pi32v2/bin/ld",')]
+          if len(hits) != 1:
+              raise SystemExit("Expected one app linker invocation; refusing to patch build.py")
+          i = hits[0]
+          if '"-Map"' not in lines[i]:
+              marker = '"-T", ld,'
+              if lines[i].count(marker) != 1:
+                  raise SystemExit("Linker-script argument not found uniquely; refusing to patch build.py")
+              lines[i] = lines[i].replace(marker, marker + ' "-Map", OUT / (NAME + ".map"),', 1)
+              s = ''.join(lines)
               p.write_text(s)
 
           # Animate the MATHS wordmark in Sunset colours in the fresh CI clone.
