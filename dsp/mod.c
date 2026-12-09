@@ -165,6 +165,7 @@ float knob_offset(const Synth *s, int id) {   /* (1.0.8: in the flash; mod_apply
     const int8_t *w = s->kpath[id];
     float a = m < 0.f ? -m : m, near = (float)(m < 0.f ? w[1] : w[2]), far = (float)(m < 0.f ? w[0] : w[3]);
     float v = a < .5f ? near * (a * 2.f) : near + (far - near) * (a * 2.f - 1.f);
+    if (id >= P_D1_PAT && id <= P_D4_PAT) return v * g_pat_unit[id - P_D1_PAT];   /* a pattern's path is measured in lines */
     return v * (k == 2 && g_knob_dry ? 2.f / 127.f : 1.f / 127.f);   /* (Shape, on a Dry patch: twice as far) */
 }
 
@@ -220,7 +221,7 @@ DSP_CTL void mod_apply(Synth *s) {
                 const int8_t *w = s->kpath[i];
                 float a = m < 0.f ? -m : m, near = (float)(m < 0.f ? w[1] : w[2]), far = (float)(m < 0.f ? w[0] : w[3]);
                 float kv = a < .5f ? near * (a * 2.f) : near + (far - near) * (a * 2.f - 1.f);
-                ko = kv * (k == 2 ? ksc2 : 1.f / 127.f);
+                ko = kv * (i >= P_D1_PAT && i <= P_D4_PAT ? g_pat_unit[i - P_D1_PAT] : k == 2 ? ksc2 : 1.f / 127.f);
             }
         }
         const int protected_motion =

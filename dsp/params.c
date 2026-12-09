@@ -174,7 +174,10 @@ ParamMeta g_param_meta[NUM_PARAMS] = {
 void params_init_meta(void) {
     sin_tab_init();
     g_param_meta[P_SCALE].hi = (float)scale_count();
-    for (int d = 0; d < NUM_DRUMS; d++) g_param_meta[P_D1_PAT + d].hi = (float)PAT_CNT[d] + 1.f;   /* linear, then the lines */
+    for (int d = 0; d < NUM_DRUMS; d++) {
+        g_param_meta[P_D1_PAT + d].hi = (float)PAT_CNT[d] + 1.f;
+        g_pat_unit[d] = 1.f / (float)(PAT_CNT[d] + 1);
+    }
 }
 
 /* ---------------- value mapping (cached: pval / pint read val / ival) ---------------- */
@@ -360,6 +363,7 @@ float pat_v107(int d, float v) {
     return ((float)PAT_V107[PAT_V107_OFF[d] + i - 1] + .5f) / (float)(PAT_CNT[d] + 1);
 }
 float pat_v107_scale(int d) { return (float)(PAT_V107_CNT[d] + 1) / (float)(PAT_CNT[d] + 1); }
+float g_pat_unit[NUM_DRUMS];
 
 /* a genre's entries: [lo, hi) (breakbeat's tree holds its drum'n'bass entries too: the two are next to each other) */
 static void pat_range(int genre, int *lo, int *hi) {

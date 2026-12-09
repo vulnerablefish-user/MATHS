@@ -792,6 +792,7 @@ extern const uint16_t PAT_V107[];                         /* the 1.0.5..1.0.7 li
 extern const uint8_t PAT_V107_OFF[], PAT_V107_CNT[];
 float pat_v107(int d, float v);             /* retained for the existing MNPI migration path */
 float pat_v107_scale(int d);                /* retained for the existing MNPI migration path */
+extern float g_pat_unit[NUM_DRUMS];
 extern const uint16_t PAT_MB[];             /* each role's meter blocks: last line in each block */
 #define PAT_MBN 12
 DSP_INL int pat_clamp(int d, int i, int ib) {
