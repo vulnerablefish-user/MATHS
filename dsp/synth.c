@@ -16,7 +16,7 @@
 static Synth *g_job_synth;                 /* the second core's job reads its arguments from here */
 
 void synth_restart(Synth *s, uint32_t seed) {
-    s->meter.tau = 0.f; s->meter.bar = 0;
+    if (!s->clk.lock && !s->clk.pend && !s->clk.held) { s->meter.tau = 0.f; s->meter.bar = 0; }   /* (1.0.12: not while a MIDI clock holds the bar) */
     for (int l = 0; l < NUM_LAYERS; l++) {                /* the keys held carry over */
         GenSt *g = &s->layer[l].g; uint8_t h[MAX_NODES]; float hv[MAX_NODES];
         memcpy(h, g->held, sizeof h); memcpy(hv, g->held_v, sizeof hv);

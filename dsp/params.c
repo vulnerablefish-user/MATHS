@@ -1784,7 +1784,7 @@ static void roll_commit(Synth *s, uint32_t seed, float morph_seconds) {
     s->morph_rate = ticks > 1.f ? 1.f / ticks : 1.f;
     s->morphing = 1;
     if (structural) { s->rebuild_pending = 1; s->duck_tgt = 0.f; }
-    if (!s->locked[SEC_METER]) { s->meter.tau = 0.f; s->meter.bar = 0; }
+    if (!s->locked[SEC_METER] && !s->clk.lock && !s->clk.pend && !s->clk.held) { s->meter.tau = 0.f; s->meter.bar = 0; }   /* (1.0.12: not while a MIDI clock holds the bar) */
     for (int l = 0; l < NUM_LAYERS; l++) if (!s->locked[l ? SEC_GEN2 : SEC_GEN1]) {   /* the keys held carry over */
         GenSt *g = &s->layer[l].g; uint8_t h[MAX_NODES]; float hv[MAX_NODES];
         memcpy(h, g->held, sizeof h); memcpy(hv, g->held_v, sizeof hv);
