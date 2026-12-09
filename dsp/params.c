@@ -388,6 +388,14 @@ static float pat_w(int e, int genre, int dnb, int upto, const int *chosen, int f
     if (cross && upto) return 0.f;
     float x = (float)PAT_ENT[e].w * (cross ? .02f : 1.f);
     if (fam && pat_family_match(fam, PAT_ENT[e].fam)) x *= 25.f;
+    if (!upto && (genre == PG_LATIN || genre == PG_AFROBEAT))
+        for (int d = 0; d < NUM_DRUMS; d++) {
+            int li = PAT_ENT[e].line[d];
+            if (li && PAT_LIB[PAT_OFF[d] + li - 1].len == 32) {
+                x *= genre == PG_LATIN ? 3.f : 8.f;
+                break;
+            }
+        }
     int D = 0;
     for (int r = 0; r < upto; r++) D += pat_d(r, PAT_ENT[e].line[r], chosen[r]);
     return D ? x * fexp2(-(float)D * .5f / 4.f * 1.4427f) : x;
@@ -969,7 +977,7 @@ static void apply_style(Synth *s) {
             {1.5f, 0, .2f,   .5f, .9f,  0, .25f,   .1f, .4f,  0, .1f, 1.f},       /* metal: bright and ringing */
             {.35f, .5f, 1.f, .6f, 1.f,  .8f, 1.f,  .6f, 1.f,  .2f, .7f, .4f},     /* glitch: short tuned clicks and zaps */
         };
-        static const float WK[10][NUM_K] = {{1, 4, 5, 1, 0, 0},   /* hip-hop: boom and 808 */
+        static const float WK[14][NUM_K] = {{1, 4, 5, 1, 0, 0},   /* hip-hop: boom and 808 */
                                           {1, 3, 5, 1, 0, 0},     /* groove */
                                           {2, 1, 1, 1, 3, 0},     /* ambient */
                                           {2, 1, 2, 1, 2, 1},     /* cosmic */
@@ -978,20 +986,29 @@ static void apply_style(Synth *s) {
                                           {3, 2, 2, 2, 0, 1},     /* breakbeat: skin, wood, boom, 808 */
                                           {3, 2, 1, 3, 0, 0},     /* funk: skin and wood, tight */
                                           {5, 1, 0, 4, 2, 0},     /* latin: skin, wood, a bell's metal */
-                                          {4, 4, 0, 2, 1, 0}};    /* indie: a kit's skins, boomy */
-        int row = HH ? 0 : HO ? 4 : MA ? 5 : BR ? 6 : FU ? 7 : LA ? 8 : IN ? 9 : st - 1;
+                                          {4, 4, 0, 2, 1, 0},     /* indie: a kit's skins, boomy */
+                                          {2, 4, 3, 2, 0, 0},     /* dub: boom, the 808, a rim's wood */
+                                          {5, 1, 0, 3, 2, 0},     /* afrobeat: skins, wood, a bell's metal */
+                                          {1, 2, 0, 1, 6, 0},     /* gamelan: bronze, metal */
+                                          {6, 1, 0, 3, 1, 0}};    /* iqa: darbuka/riq skins and wood */
+        int row = HH ? 0 : HO ? 4 : MA ? 5 : BR ? 6 : FU ? 7 : LA ? 8 : IN ? 9 :
+                  DU ? 10 : AF ? 11 : GA ? 12 : IQ ? 13 : st - 1;
         const float *K = KT[pickw(r, WK[row], NUM_K)];
         /*                         kick        snare       hat         tom    (density lo, hi) */
-        static const float DN[10][8] = {{.45f, .6f, .45f, .6f, .4f, .6f, .3f, .5f},    /* hip-hop */
+        static const float DN[14][8] = {{.45f, .6f, .45f, .6f, .4f, .6f, .3f, .5f},    /* hip-hop */
                                        {.5f, .65f, .45f, .6f, .45f, .7f, .3f, .5f},    /* groove */
                                        {.4f, .55f, .2f, .4f, .2f, .45f, .35f, .55f},   /* ambient */
                                        {.4f, .6f, .35f, .55f, .35f, .65f, .35f, .65f}, /* cosmic */
-                                       {.5f, .65f, .45f, .6f, .45f, .7f, .35f, .6f},   /* house */
+                                       {.5f, .65f, .45f, .6f, .45f, .7f, .35f, .6f},  /* house */
                                        {.45f, .65f, .45f, .65f, .45f, .75f, .35f, .65f},/* machine */
-                                       {.5f, .62f, .5f, .62f, .5f, .75f, .3f, .45f},   /* breaks */
-                                       {.5f, .65f, .5f, .65f, .5f, .75f, .3f, .5f},    /* funk */
-                                       {.45f, .6f, .45f, .6f, .5f, .7f, .45f, .65f},   /* latin */
-                                       {.5f, .62f, .5f, .62f, .5f, .7f, .3f, .5f}};    /* indie */
+                                       {.5f, .62f, .5f, .62f, .5f, .75f, .3f, .45f},  /* breaks */
+                                       {.5f, .65f, .5f, .65f, .5f, .75f, .3f, .5f},   /* funk */
+                                       {.45f, .6f, .45f, .6f, .5f, .7f, .45f, .65f},  /* latin */
+                                       {.5f, .62f, .5f, .62f, .5f, .7f, .3f, .5f},    /* indie */
+                                       {.45f, .6f, .4f, .55f, .4f, .6f, .3f, .5f},    /* dub */
+                                       {.5f, .65f, .5f, .65f, .5f, .75f, .45f, .65f}, /* afrobeat */
+                                       {.45f, .6f, .4f, .6f, .45f, .7f, .45f, .65f},  /* gamelan */
+                                       {.5f, .65f, .5f, .65f, .45f, .7f, .4f, .6f}};  /* iqa */
         static const float PL[4][2] = {{0.f, .1f}, {.36f, .48f}, {.74f, .88f}, {.5f, .68f}};
         static const float DC[4][2] = {{.28f, .6f}, {.08f, .18f}, {.02f, .05f}, {.22f, .5f}};   /* seconds to -35 dB, before the kit's own scale (1.0.6: the snare
                                                                                                  shorter, the hat a closed hat's) */
@@ -1038,6 +1055,17 @@ static void apply_style(Synth *s) {
                   TR(s, P_D4_HPLUCK, .3f, .6f); }
         if (IN) { TR(s, P_D1_DECAY, .25f, .5f); TR(s, P_D2_DECAY, .15f, .3f); TR(s, P_D2_BRIGHT, .25f, .55f); TR(s, P_D3_DECAY, .03f, .06f);
                   TR(s, P_D4_DECAY, .25f, .5f); }
+        /* MATHS family drum characters, retained from the 1.0.11 port. */
+        if (DU) { TR(s, P_D1_DECAY, .5f, 1.1f); TR(s, P_D1_CURVE, 0.f, .2f); TR(s, P_D1_VOICE, 0.f, .1f); TR(s, P_D2_DECAY, .05f, .12f);
+                  TR(s, P_D2_BRIGHT, .4f, .8f); TR(s, P_D2_SNAP, .6f, .95f); TR(s, P_D3_DECAY, .02f, .05f); TR(s, P_D4_DECAY, .15f, .4f); }
+        if (AF) { TR(s, P_D1_DECAY, .2f, .45f); TR(s, P_D2_DECAY, .1f, .2f); TR(s, P_D2_SNAP, .5f, .85f); TR(s, P_D2_BRIGHT, .2f, .5f);
+                  TR(s, P_D3_DECAY, .025f, .055f); TR(s, P_D4_DECAY, .08f, .25f); TR(s, P_D4_VOICE, .55f, .9f); TR(s, P_D4_HPLUCK, .3f, .6f); }
+        if (IQ) { TR(s, P_D1_DECAY, .3f, .7f); TR(s, P_D1_CURVE, .05f, .25f); TR(s, P_D2_DECAY, .04f, .1f); TR(s, P_D2_BRIGHT, .45f, .85f);
+                  TR(s, P_D2_SNAP, .6f, .95f); TR(s, P_D2_VOICE, .55f, .85f); TR(s, P_D3_DECAY, .03f, .08f); TR(s, P_D3_BRIGHT, .4f, .8f);
+                  TR(s, P_D4_DECAY, .1f, .35f); TR(s, P_D4_VOICE, .6f, .95f); }
+        if (GA) { TR(s, P_D1_DECAY, 1.2f, 2.8f); TR(s, P_D1_CURVE, 0.f, .1f); TR(s, P_D1_VOICE, 0.f, .1f); TR(s, P_D1_BRIGHT, -.3f, .2f);
+                  TR(s, P_D2_DECAY, .06f, .15f); TR(s, P_D2_VOICE, .3f, .6f); TR(s, P_D3_DECAY, .12f, .35f); TR(s, P_D3_VOICE, .7f, 1.f);
+                  TR(s, P_D3_BRIGHT, .3f, .7f); TR(s, P_D4_DECAY, .5f, 1.2f); TR(s, P_D4_VOICE, .35f, .65f); TR(s, P_D4_HPLUCK, 0.f, .2f); }
         /* each hit's colour on its note (1.0.5): Pluck, so the note it rides sounds struck (most on the snare and tom);
            Odd/even, a push toward hollow or even that settles with the hit (most on the hat and snare). Ambient: none */
         {
@@ -1087,6 +1115,12 @@ static void apply_style(Synth *s) {
         TR(s, P_CMP_MIX, .75f, 1.f);
     }
     if (MA || GEN) genre_sound(s, HO ? 0 : HH ? 1 : BR ? 2 : MA ? 3 : FU ? 4 : LA ? 5 : IN ? 6 : DU ? 7 : AF ? 8 : GA ? 9 : 10);   /* genre-specific sound profile */
+    if (DU && (!s->locked[SEC_FX] || g_fx_wake)) {
+        const float w[10] = {0, 0, 0, 1, 1, 5, 4, 1, 2, 0};
+        s->target[P_DL_TIME] = ((float)pickw(r, w, 10) + .5f) / 10.f;
+        TR(s, P_DL_TONE, .2f, .5f);
+        TR(s, P_DL_TO_RV, .3f, .6f);
+    }
 }
 
 /* the curated styles' matrix (1.0.5: more routes, more places, deeper): each route a source (the LFOs mostly, the
@@ -1489,13 +1523,18 @@ void synth_set_macro(Synth *s, int m, float v) {
 
 static const char *SURF_NAMES[] = {"plane","torus","sphere"};
 static const char *STYLE_NAMES[] = {
-    "wild","hip-hop","groove","ambient","cosmic","house","machine","breakbeat","funk","latin","indie",
+    "wild","hip-hop","linear","ambient","cosmic","house","machine","breakbeat","funk","latin","indie",
     "chicago house","deep house","minimal","techno","uk garage","disco",
     "classic breaks","big beat","nu-skool / electro breaks","drum & bass",
     "boom bap","lo-fi","west coast","trap / drill","southern",
     "james brown","minneapolis","new orleans","p-funk","go-go","modern funk",
-    "motorik","dance-punk","post-punk","garage rock","dream pop","punk"
+    "motorik","dance-punk","post-punk","garage rock","dream pop","punk",
+    "dub","dub ska / rocksteady","dub roots / one drop","dub rockers / steppers","dub digital dancehall","dub sound system",
+    "afrobeat","afro compound","afro highlife","afro dance bands","afro electronic",
+    "gamelan","gamelan gong cycles","gamelan wayang action","gamelan interlocking","gamelan dance procession",
+    "iqa","iqa 4/4","iqa 2/4 / 5/8","iqa 3/4 / 6/8","iqa 7/8","iqa 9/8","iqa 10/8","iqa gnawa"
 };
+_Static_assert(sizeof STYLE_NAMES / sizeof STYLE_NAMES[0] == NUM_STYLES, "a name for every style");
 
 static int slen(const char *b) { int n = 0; while (b[n]) n++; return n; }
 void synth_describe(Synth *s, char *buf, int len) {
