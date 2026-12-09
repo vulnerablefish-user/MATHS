@@ -983,7 +983,8 @@ static const char *const STYLE_N[] = {
     "Dub", "Dub / Ska & Rocksteady", "Dub / Roots & One Drop", "Dub / Rockers & Steppers", "Dub / Digital Dancehall", "Dub / Sound System",
     "Afrobeat", "Afrobeat / Compound Rhythms", "Afrobeat / Highlife", "Afrobeat / Dance Bands", "Afrobeat / Electronic",
     "Gamelan", "Gamelan / Gong Cycles", "Gamelan / Wayang & Action", "Gamelan / Interlocking", "Gamelan / Dance & Procession",
-    "Iqa", "Iqa / 4/4", "Iqa / 2/4 & 5/8", "Iqa / 3/4 & 6/8", "Iqa / 7/8", "Iqa / 9/8", "Iqa / 10/8 & 10/16", "Iqa / Gnawa"
+    "Iqa", "Iqa / 4/4", "Iqa / 2/4 & 5/8", "Iqa / 3/4 & 6/8", "Iqa / 7/8", "Iqa / 9/8", "Iqa / 10/8 & 10/16", "Iqa / Gnawa",
+    "Drum Kit"
 };
 typedef char style_n_all[sizeof STYLE_N / sizeof STYLE_N[0] == NUM_STYLES ? 1 : -1];
 static const char *const KEYS_N[] = {"Layer 1", "Layer 2", "Both layers", "Drums"};

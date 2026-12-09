@@ -252,6 +252,7 @@ enum { STYLE_WILD, STYLE_HIPHOP, STYLE_GROOVE, STYLE_AMBIENT, STYLE_COSMIC, STYL
        STYLE_GAMELAN_INTERLOCKING, STYLE_GAMELAN_DANCE_PROCESSION,
        STYLE_IQA, STYLE_IQA_4_4, STYLE_IQA_2_4_5_8, STYLE_IQA_3_4_6_8, STYLE_IQA_7_8,
        STYLE_IQA_9_8, STYLE_IQA_10_8, STYLE_IQA_GNAWA,
+       STYLE_DRUMKIT,   /* 1.0.14: each roll chooses a rhythm genre and adds Percussion */
        NUM_STYLES };   /* New styles appended to preserve saved style numbers */
 
 typedef struct {
@@ -631,6 +632,7 @@ void synth_vocab_clear(Synth *s);
 void synth_set_macro(Synth *s, int m, float v);
 void synth_describe(Synth *s, char *buf, int len);
 void synth_set_style(Synth *s, int style);
+int synth_kit_genre(uint32_t seed);              /* 1.0.14: Drum Kit genre selected by roll seed */
 void synth_strike(Synth *s, int node, float velocity);              /* a tap: a push that is let go at once */
 void synth_note(Synth *s, int node, float velocity, int on);        /* a held push: key down / up */
 void synth_restart(Synth *s, uint32_t seed);                        /* the generators and the meter from the top */
