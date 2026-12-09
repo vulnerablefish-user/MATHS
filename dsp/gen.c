@@ -767,6 +767,7 @@ DSP_CTL static __attribute__((noinline)) float env_shape(int env, float psi, flo
     return e;
 }
 
+#include "ctl_off.h"  /* Percussion helpers are flash code: keep fexp2 inline. */
 static float g_ex[NUM_LAYERS][MAX_NODES] DSP_POOL;   /* each note's ring, 0..1.2 */
 static uint32_t rh_gcd(uint32_t a, uint32_t b) { while (b) { uint32_t t = a % b; a = b; b = t; } return a ? a : 1u; }
 static void node_pq(const Synth *s, int i, uint32_t *p, uint32_t *q) {   /* note i's ratio to the ding, whole numbers */
@@ -881,6 +882,7 @@ static void rh_tick(Synth *s, int l, float dt) {
     }
 }
 
+#include "ctl_on.h"   /* gen_tick() and the control path use the shared RAM math calls. */
 DSP_CTL void gen_tick(Synth *s, int l, float dt) {
     Layer *L = &s->layer[l]; GenSt *g = &L->g; const Rhythm *m = &s->meter;
     int N = s->eng.n_nodes, NG = s->eng.n_gen;
