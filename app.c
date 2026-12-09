@@ -4411,6 +4411,14 @@ void app_frame(void)
         ui.msg_until = 0;
         ui.redraw = 1;
     }
+    {   /* A multi-part roll finishes over several blocks; redraw its final values. */
+        static uint32_t rolls_seen;
+        uint32_t rd = synth_rolls_done();
+        if (rd != rolls_seen) {
+            rolls_seen = rd;
+            ui.redraw = 1;
+        }
+    }
     /* the screen: everything when something changed; between, only what moves (the surface on Perform while it plays, 10 times a
        second) and a knob's highlight going out */
     {

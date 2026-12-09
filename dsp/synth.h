@@ -839,6 +839,7 @@ void key_keep(const Synth *s, float *k);
 void key_hold(Synth *s, const float *k);
 void synth_roll_begin(Synth *s, uint32_t seed, float morph_seconds, uint32_t mask);   /* a roll, a part a block: */
 int synth_roll_step(Synth *s);                                                        /* (call at each block's start) */
+uint32_t synth_rolls_done(void);
 void params_roll_mod(Synth *s);
 
 #endif

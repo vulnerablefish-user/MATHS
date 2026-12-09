@@ -1743,6 +1743,8 @@ void synth_roll_begin(Synth *s, uint32_t seed, float morph_seconds, uint32_t mas
     memcpy(g_rslot, s->slot, sizeof g_rslot); memcpy(g_rkp, s->kpath, sizeof g_rkp); memcpy(g_rmac, s->macro, sizeof g_rmac);
     g_roll.seed = seed; g_roll.morph = morph_seconds; g_roll.part = 1; key_keep(s, g_roll.key);
 }
+static volatile uint32_t g_rolls_done;
+uint32_t synth_rolls_done(void) { return g_rolls_done; }
 int synth_roll_step(Synth *s) {                 /* one part; 1 while a roll is under way */
     if (!g_roll.part) return 0;
     uint8_t lk[NUM_SECTIONS];
@@ -1760,6 +1762,7 @@ int synth_roll_step(Synth *s) {                 /* one part; 1 while a roll is u
         roll_commit(s, g_roll.seed, g_roll.morph);
         memcpy(s->locked, lk, sizeof lk);
         g_roll.part = 0;
+        g_rolls_done++;
     }
     return 1;
 }
