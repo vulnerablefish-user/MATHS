@@ -147,8 +147,12 @@ typedef enum {
     P_DR_NOTES,                /* (1.0.6) the drums' notes, Follow (0: the motion's sounding ones) .. Fixed (1: a kit at
                                   set pitches); between, a drum rides a sounding note near its pitch, else its own */
     P_V1_WEIGHT, P_V2_WEIGHT, /* Weight: bass lift and additional high-register compensation */
+    P_V1_SERIES, P_V2_SERIES,  /* (1.0.14) each voice's Partials */
+    P_RH_PHRASE,               /* (1.0.14) the rhythm's phrase */
     NUM_PARAMS
 } ParamId;
+enum { SER_NATURAL, SER_GENUS, SER_WIDE, NUM_SERIES };
+#define NUM_PHRASES 7
 #define NUM_PARAMS_F (P_G2_BAL + 1)                      /* 1.0.5's ("MNPF") */
 #define NUM_PARAMS_E (P_V2_CLARITY + 1)                  /* the 1.0.5 test build's before Balance ("MNPE") */
 #define NUM_PARAMS_D (P_D4_HPLUCK + 1)                   /* the 1.0.5 test build's before the undertones ("MNPD") */

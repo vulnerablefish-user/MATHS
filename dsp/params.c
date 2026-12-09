@@ -163,6 +163,11 @@ ParamMeta g_param_meta[NUM_PARAMS] = {
  M(P_DR_NOTES,"drum notes",SEC_DRUMS,CURVE_LIN,1,0, 0,1, 0,0,0,0),
  M(P_V1_WEIGHT,"weight",SEC_VOICE1,CURVE_LIN,1,0, 0,1, 0,.2f,.8f,0),
  M(P_V2_WEIGHT,"weight",SEC_VOICE2,CURVE_LIN,1,0, 0,1, 0,.2f,.8f,0),
+ /* (1.0.14) Partials: selected harmonic series; structural, applied at voice rebuild */
+ M(P_V1_SERIES,"partials",SEC_VOICE1,CURVE_DISC,0,1, 0,NUM_SERIES, .5f / NUM_SERIES,0,0,0),
+ M(P_V2_SERIES,"partials",SEC_VOICE2,CURVE_DISC,0,1, 0,NUM_SERIES, .5f / NUM_SERIES,0,0,0),
+ /* (1.0.14) Phrase: the bars' arrangement; one bar is the default */
+ M(P_RH_PHRASE,"phrase",SEC_METER,CURVE_DISC,0,0, 0,NUM_PHRASES, .5f / NUM_PHRASES,0,0,0),
 #undef PAT_P
 #undef ROT_P
 #undef LEN_P
