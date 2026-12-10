@@ -121,6 +121,7 @@ DSP_CTL static void l2_job(uint32_t m) {
     Synth *s = g_job_synth;
     uint32_t c0 = s->clock ? s->clock() : 0u;
     memset(s->l2_l, 0, sizeof(float) * m); memset(s->l2_r, 0, sizeof(float) * m);
+    memset(s->hit_l[1], 0, sizeof(float) * m); memset(s->hit_r[1], 0, sizeof(float) * m);
     DSP_FAR(layer_render)(s, 1, s->l2_l, s->l2_r, (int)m);
     uint32_t c1 = s->clock ? s->clock() : 0u;
     if (g_pre_c2) DSP_FAR(fx_pre)(s, (int)m);
@@ -176,6 +177,7 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
 
         float *L = s->sub_l, *R = s->sub_r;
         memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
+        memset(s->hit_l[0], 0, sizeof(float) * (size_t)m); memset(s->hit_r[0], 0, sizeof(float) * (size_t)m);
         DSP_FAR(layer_render)(s, 0, L, R, m);
         uint32_t c4a = CLK();
         if (pre && !g_pre_c2) DSP_FAR(fx_pre)(s, m);
@@ -199,14 +201,22 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
             for (int t = 0; t < m; t++) {
                 g1 += d1; g2 += d2;
                 L[t] = L[t] * g1 + s->l2_l[t] * g2; R[t] = R[t] * g1 + s->l2_r[t] * g2;
+                s->stem_l1_l[t] = (s->sub_l[t] - s->hit_l[0][t]) * g1;
+                s->stem_l1_r[t] = (s->sub_r[t] - s->hit_r[0][t]) * g1;
+                s->stem_l2_l[t] = (s->l2_l[t] - s->hit_l[1][t]) * g2;
+                s->stem_l2_r[t] = (s->l2_r[t] - s->hit_r[1][t]) * g2;
+                s->stem_dr_l[t] = s->hit_l[0][t] * g1 + s->hit_l[1][t] * g2;
+                s->stem_dr_r[t] = s->hit_r[0][t] * g1 + s->hit_r[1][t] * g2;
             }
             s->lay_g[0] = n1; s->lay_g[1] = n2;
         }
-        /* (the drums are in the layers: their hits and the kick's duck ride the voices, voice.c) */
         float e2 = 0;
         for (int t = 0; t < m; t++) {
             s->duck += 0.004f * (s->duck_tgt - s->duck);
             L[t] *= s->duck; R[t] *= s->duck;
+            s->stem_l1_l[t] *= s->duck; s->stem_l1_r[t] *= s->duck;
+            s->stem_l2_l[t] *= s->duck; s->stem_l2_r[t] *= s->duck;
+            s->stem_dr_l[t] *= s->duck; s->stem_dr_r[t] *= s->duck;
             e2 += L[t] * L[t] + R[t] * R[t];
         }
         s->eng.env_follow += 0.05f * (e2 / (2.f * (float)m) * frsqrt(e2 / (2.f * (float)m) + 1e-20f) - s->eng.env_follow);
@@ -215,6 +225,9 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
         if (!(e2 < 1e8f) && (!DSP_FAR(finite_block)(L, m) || !DSP_FAR(finite_block)(R, m))) {
             DSP_FAR(synth_silence)(s);
             memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
+            memset(s->stem_l1_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l1_r, 0, sizeof(float) * (size_t)m);
+            memset(s->stem_l2_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l2_r, 0, sizeof(float) * (size_t)m);
+            memset(s->stem_dr_l, 0, sizeof(float) * (size_t)m); memset(s->stem_dr_r, 0, sizeof(float) * (size_t)m);
         }
         DSP_FAR(fx_process)(s, L, R, m, s->trig_env);
         uint32_t c6 = CLK();

@@ -206,7 +206,8 @@ DSP_INL float mcf_cos(const float *st, uint32_t ik) {   /* cos(w/2), for Wave: k
    from Am2 by d2 to n (a hit landing inside the block: its slope changes there); gl and gr its gains. One call a
    block, its arguments in one place (OSeg: fewer to pass, and the second line without a second call) */
 typedef struct {
-    float *L, *R; int n1, n; float A0, d1, Am2, d2, gl, gr;
+    float *L, *R, *DL, *DR; int n1, n;
+    float A0, d1, Am2, d2, H0, hd1, Hm2, hd2, gl, gr;
 #ifdef OSC_SHADOW
     uint32_t ph, ik; float c2, c3; int tl;
 #endif
@@ -218,11 +219,16 @@ typedef struct {
 #endif
 DSP_RAM static __attribute__((noinline)) void o_mcf(const OSeg *g, float *st) {
     float x = st[0], y = st[1], e = st[2], gl = g->gl, gr = g->gr, *L = g->L, *R = g->R;
-    float a = g->A0, da = g->d1; int t = 0, te = g->n1, n = g->n;
+    float a = g->A0, da = g->d1, ha = g->H0, hda = g->hd1;
+    int t = 0, te = g->n1, n = g->n;
     for (;;) {
-        for (; t < te; t++) { x -= e * y; y += e * x; a += da; float v = x * a; L[t] += v * gl; R[t] += v * gr; }
+        for (; t < te; t++) {
+            x -= e * y; y += e * x; a += da; ha += hda;
+            float wave = x, v = wave * a, h = wave * ha; L[t] += v * gl; R[t] += v * gr;
+            g->DL[t] += h * gl; g->DR[t] += h * gr;
+        }
         if (te >= n) break;
-        te = n; a = g->Am2; da = g->d2;                   /* (the second line) */
+        te = n; a = g->Am2; da = g->d2; ha = g->Hm2; hda = g->hd2;
     }
     st[0] = x; st[1] = y;
 #ifdef OSC_SHADOW
@@ -230,42 +236,44 @@ DSP_RAM static __attribute__((noinline)) void o_mcf(const OSeg *g, float *st) {
 #endif
 }
 /* exact, with Wave: c2 sin 2t + c3 sin 3t = x (K1 x + K2 y + K0 + K3 x^2), x = sin t and y = -cos(t + w/2) the state */
-DSP_RAM static __attribute__((noinline)) void o_mcfw1(float *L, float *R, int n, float *st, const float *K, float a, float da, float gl, float gr) {
+DSP_RAM static __attribute__((noinline)) void o_mcfw1(float *L, float *R, float *DL, float *DR, int n, float *st, const float *K, float a, float da, float ha, float hda, float gl, float gr) {
     float x = st[0], y = st[1], e = st[2], K0 = K[0], K1 = K[1], K2 = K[2], K3 = K[3];
-    for (int t = 0; t < n; t++) { x -= e * y; y += e * x; a += da; float v = x * a * ((K3 * x + K1) * x + K2 * y + K0); L[t] += v * gl; R[t] += v * gr; }
+    for (int t = 0; t < n; t++) { x -= e * y; y += e * x; a += da; ha += hda; float wave = x * ((K3 * x + K1) * x + K2 * y + K0); float v = wave * a, h = wave * ha; L[t] += v * gl; R[t] += v * gr; DL[t] += h * gl; DR[t] += h * gr; }
     st[0] = x; st[1] = y;
 }
 /* (its two lines as two calls: one loop over both kept a register spilled, 27 instructions a sample, not 24) */
 DSP_INL void o_mcfw(const OSeg *g, float *st, const float *K) {
-    o_mcfw1(g->L, g->R, g->n1, st, K, g->A0, g->d1, g->gl, g->gr);
-    if (g->n1 < g->n) o_mcfw1(g->L + g->n1, g->R + g->n1, g->n - g->n1, st, K, g->Am2, g->d2, g->gl, g->gr);
+    o_mcfw1(g->L, g->R, g->DL, g->DR, g->n1, st, K, g->A0, g->d1, g->H0, g->hd1, g->gl, g->gr);
+    if (g->n1 < g->n) o_mcfw1(g->L + g->n1, g->R + g->n1, g->DL + g->n1, g->DR + g->n1, g->n - g->n1, st, K, g->Am2, g->d2, g->Hm2, g->hd2, g->gl, g->gr);
 #ifdef OSC_SHADOW
     g_shn[1] += g->n; g_shc[1]++; SHLOOP(sh_sin(ph) + g->c2 * sh_sin(2u * ph) + g->c3 * sh_sin(3u * ph));
 #endif
 }
 /* the table, with Wave (partials 2-13) */
 DSP_RAM static __attribute__((noinline)) void o_tabw(const OSeg *g, uint32_t ph, uint32_t ik, const float *T, const float *D, float w) {
-    float gl = g->gl, gr = g->gr, *L = g->L, *R = g->R, a = g->A0, da = g->d1; int t = 0, te = g->n1, n = g->n;
+    float gl = g->gl, gr = g->gr, *L = g->L, *R = g->R, *DL = g->DL, *DR = g->DR;
+    float a = g->A0, da = g->d1, ha = g->H0, hda = g->hd1; int t = 0, te = g->n1, n = g->n;
 #ifdef OSC_SHADOW
     g_shn[2] += n; g_shc[2]++; SHLOOP(sh_sin(ph) + g->c2 * sh_sin(2u * ph) + g->c3 * sh_sin(3u * ph));
 #endif
     for (;;) {
-        for (; t < te; t++) { uint32_t x = ph >> 20; a += da; float v = (T[x] + D[x] * w) * a; L[t] += v * gl; R[t] += v * gr; ph += ik; }
+        for (; t < te; t++) { uint32_t x = ph >> 20; a += da; ha += hda; float wave = T[x] + D[x] * w, v = wave * a, h = wave * ha; L[t] += v * gl; R[t] += v * gr; DL[t] += h * gl; DR[t] += h * gr; ph += ik; }
         if (te >= n) break;
-        te = n; a = g->Am2; da = g->d2;
+        te = n; a = g->Am2; da = g->d2; ha = g->Hm2; hda = g->hd2;
     }
 }
 /* a bass tail: its table read between entries */
 DSP_RAM static __attribute__((noinline)) void o_tail(const OSeg *g, uint32_t ph, uint32_t ik, const float *T) {
-    float gl = g->gl, gr = g->gr, *L = g->L, *R = g->R, a = g->A0, da = g->d1; int t = 0, te = g->n1, n = g->n;
+    float gl = g->gl, gr = g->gr, *L = g->L, *R = g->R, *DL = g->DL, *DR = g->DR;
+    float a = g->A0, da = g->d1, ha = g->H0, hda = g->hd1; int t = 0, te = g->n1, n = g->n;
 #ifdef OSC_SHADOW
     g_shn[3] += n; g_shc[3]++; SHLOOP(sh_tail(ph, g->tl));
 #endif
     for (;;) {
         for (; t < te; t++) { uint32_t x = ph >> 20; float fr = (float)(ph & 0xFFFFFu) * (1.f / 1048576.f);
-            a += da; float v = (T[x] + fr * (T[(x + 1) & 4095u] - T[x])) * a; L[t] += v * gl; R[t] += v * gr; ph += ik; }
+            a += da; ha += hda; float wave = T[x] + fr * (T[(x + 1) & 4095u] - T[x]), v = wave * a, h = wave * ha; L[t] += v * gl; R[t] += v * gr; DL[t] += h * gl; DR[t] += h * gr; ph += ik; }
         if (te >= n) break;
-        te = n; a = g->Am2; da = g->d2;
+        te = n; a = g->Am2; da = g->d2; ha = g->Hm2; hda = g->hd2;
     }
 }
 static float g_thr[NUM_LAYERS] = {OSC_FLOOR, OSC_FLOOR};
@@ -834,9 +842,11 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         /* an oscillator's level line: from its last level pa (times K0) to its new one ai (times K1), through Km at n1 */
         /* (a hit landing inside the block: the old levels up to the sample it lands on, its own from there, so a
            hit's colour comes with it and not before; else the levels move across the block) */
-        OSeg sg; sg.L = Lo; sg.R = Ro; sg.n1 = n1; sg.n = n;
+        OSeg sg; sg.L = Lo; sg.R = Ro; sg.DL = s->hit_l[l]; sg.DR = s->hit_r[l]; sg.n1 = n1; sg.n = n;
         #define LEVELS(pa_, ai_) do { float A0 = (pa_) * K0, Am = n1 < n ? (pa_) * Km : (ai_) * K1, A1 = (ai_) * K1; \
-                                      sg.A0 = A0; sg.d1 = (Am - A0) * i1; sg.d2 = (A1 - (ai_) * Km) * i2; sg.Am2 = (ai_) * Km; } while (0)
+                                      float H0 = (pa_) * hv0, Hm = (ai_) * hv0, H1 = (ai_) * hv1; \
+                                      sg.A0 = A0; sg.d1 = (Am - A0) * i1; sg.d2 = (A1 - (ai_) * Km) * i2; sg.Am2 = (ai_) * Km; \
+                                      sg.H0 = H0; sg.hd1 = ((n1 < n ? H0 : H1) - H0) * i1; sg.Hm2 = Hm; sg.hd2 = (H1 - Hm) * i2; } while (0)
         /* each partial: a harmonic (slots 0..12: Bloom and Pluck step down along them) or an undertone (13..15: they
            keep their level, and are the last to go; no Wave on them, its 3rd would be out of tune) */
         for (int j = 0; j < MAX_HARM; j++) {

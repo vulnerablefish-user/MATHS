@@ -586,6 +586,10 @@ typedef struct Synth {
     uint8_t seq_voicing;       /* Sequence chord voicing: 0 Close, 1 Spread, 2 Open */
     Fx    fx;
     float l2_l[SUB], l2_r[SUB];/* layer 2's sub-block (it may be rendered on the second core) */
+    /* Dry Recording Mode stems. Hit buffers are per-layer because Layer 2 may render concurrently. */
+    float hit_l[NUM_LAYERS][SUB], hit_r[NUM_LAYERS][SUB];
+    float stem_l1_l[SUB], stem_l1_r[SUB], stem_l2_l[SUB], stem_l2_r[SUB];
+    float stem_dr_l[SUB], stem_dr_r[SUB];
 
     float duck, duck_tgt; int rebuild_pending;
     volatile uint32_t vocab_generation;
