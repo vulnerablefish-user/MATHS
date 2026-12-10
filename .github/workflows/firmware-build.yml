@@ -125,6 +125,76 @@ jobs:
 
           echo "AC79_SDK=$SDK" >> "$GITHUB_ENV"
 
+      - name: Inspect AC79 USB endpoint implementation (diagnostic only)
+        shell: bash
+        run: |
+          set -u
+
+          SDK_DIAG="$RUNNER_TEMP/fw-AC79_AIoT_SDK-usb-diag"
+          TAG="AC79NN_SDK_V1.2.1_2023-12-13"
+          TC_DIR="$JIELI_TOOLCHAIN"
+
+          echo "=== JieLi inspection tools ==="
+          find "$TC_DIR" -type f \( \
+            -name 'llvm-nm' -o -name 'nm' -o \
+            -name 'llvm-objdump' -o -name 'objdump' \
+          \) -print | sort
+
+          NM="$(find "$TC_DIR" -type f \( -name 'llvm-nm' -o -name 'nm' \) -print | head -n 1)"
+          OBJDUMP="$(find "$TC_DIR" -type f \( -name 'llvm-objdump' -o -name 'objdump' \) -print | head -n 1)"
+
+          if [ -z "$NM" ] || [ -z "$OBJDUMP" ]; then
+            echo "::warning::Could not locate nm/objdump in the pinned JieLi toolchain."
+            echo "Searching the complete toolchain for alternate binary names:"
+            find "$TC_DIR" -type f | grep -Ei '(^|/)([^/]*nm|[^/]*objdump)(\.exe)?$' || true
+            exit 0
+          fi
+
+          echo "nm: $NM"
+          echo "objdump: $OBJDUMP"
+          "$NM" --version | head -n 2 || true
+          "$OBJDUMP" --version | head -n 2 || true
+
+          echo "=== Clone the exact SDK tag used by the local investigation ==="
+          git clone --depth 1 --branch "$TAG" \
+            https://github.com/amitv87/fw-AC79_AIoT_SDK.git "$SDK_DIAG"
+
+          echo "=== Locate USB symbols in SDK static libraries ==="
+          MATCHES="$RUNNER_TEMP/ac79-usb-symbols.txt"
+          : > "$MATCHES"
+          while IFS= read -r -d '' archive; do
+            "$NM" -A --defined-only "$archive" 2>/dev/null \
+              | grep -E 'usb_g_ep_config|usb_write_txmaxp|usb_set_dma_taddr|usb_write_ep_cnt|usb_g_iso_write' \
+              >> "$MATCHES" || true
+          done < <(find "$SDK_DIAG" -type f -name '*.a' -print0)
+
+          if [ -s "$MATCHES" ]; then
+            cat "$MATCHES"
+          else
+            echo "No matching defined symbols found in SDK .a archives."
+          fi
+
+          echo "=== Disassemble SDK archives containing matching USB symbols ==="
+          if [ -s "$MATCHES" ]; then
+            while IFS= read -r archive; do
+              archive="${archive%%(*}"
+              archive="${archive%%:*}"
+              [ -f "$archive" ] || continue
+              echo "--- $archive ---"
+              "$OBJDUMP" -d --demangle "$archive" 2>/dev/null \
+                | grep -n -A100 -B8 -E '<(usb_g_ep_config|usb_write_txmaxp|usb_set_dma_taddr|usb_write_ep_cnt|usb_g_iso_write)([^>]*)>:' \
+                || true
+            done < <(sed -E 's/:.*$//' "$MATCHES" | sort -u)
+          fi
+
+          echo "=== Relevant UVC EP4 configuration source ==="
+          grep -n -E 'UVC_STREAM_EP_IN|UVC_FIFO_TXMAXP|usb_g_ep_config' \
+            "$SDK_DIAG/apps/common/usb/device/uvc.c" \
+            "$SDK_DIAG/apps/common/usb/usb_std_class_def.h" || true
+
+          echo "USB diagnostic complete; firmware build will continue."
+
+
       - name: Build FM-1 firmware package
         working-directory: fm1-base
         run: |
