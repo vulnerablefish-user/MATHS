@@ -1442,7 +1442,9 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
-       V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR };
+       V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD };
+/* Runtime-only: USB starts in stereo on every boot; not part of saved settings. */
+static uint8_t usb_recording_mode;
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
 static int sub_item(const sub_t *sb, int k)
@@ -1530,7 +1532,7 @@ static const sub_t SUB_VOICE2[] = {
     {"Colour", {P_V2_ODDEVEN, P_V2_PLUCK, P_V2_DEPTH, P_V2_CLARITY}},       /* (1.0.5) */
     {"Partials", {P_V2_SERIES, _, _, _}},
 };
-enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS, SS_EQ = 9 };
+enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS, SS_EQ = 9, SS_USB = 10 };
 static const sub_t SUB_SETUP[] = {
     {"General", {V_THEME, V_VEL, V_MIDI_CH, V_CLK_IN}},
     {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
@@ -1542,6 +1544,7 @@ static const sub_t SUB_SETUP[] = {
     {"MIDI out channels", {V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD}},
     {"MIDI out drum notes", {V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4}},
     {"EQ", {V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR}},
+    {"USB", {V_USB_RECORD, _, _, _}},
 };
 #undef _
 
@@ -1923,7 +1926,7 @@ static void item_name(int it, char *b, int max)
                                     "Depth", "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
-                                    "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air"};
+                                    "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
     else if (it >= 0)
@@ -2013,6 +2016,7 @@ static float item_value(int it, char *b, int max)
     case V_DRUM_MIDI: text_cpy(b, set.drum_midi ? "MIDI only" : "Sound", max); return -1.0f;
     case V_GEN_STILL: text_cpy(b, set.gen_still ? "Still" : "Moving", max); return -1.0f;
     case V_KEY_LOCK: text_cpy(b, set.key_lock ? "On" : "Off", max); return -1.0f;
+    case V_USB_RECORD: text_cpy(b, usb_recording_mode ? "Six channels" : "Stereo", max); return -1.0f;
     case V_EQ_CUT: {
         static const char *const CUT_N[5] = {"Off", "25 Hz", "30 Hz", "40 Hz", "60 Hz"};
         text_cpy(b, CUT_N[set.eq_cut <= 4 ? set.eq_cut : 0], max);
@@ -2240,6 +2244,10 @@ static void edit_item(int it, int32_t det)
     case V_DRUM_MIDI: set.drum_midi = d > 0; perf_send(); break;
     case V_GEN_STILL: set.gen_still = d > 0; perf_send(); break;
     case V_KEY_LOCK: set.key_lock = d > 0; perf_send(); break;
+    case V_USB_RECORD:
+        usb_recording_mode = (uint8_t)(d > 0);
+        plat_usb_recording(usb_recording_mode);
+        break;
     case V_EQ_CUT: set.eq_cut = (uint8_t)clamp(set.eq_cut + d, 0, 4);
         S.eq_cut = set.eq_cut; voices_eq(&S); set_dirty = 1; break;
     case V_EQ_BASS: set.eq_bass = (int8_t)clamp(set.eq_bass + d, -9, 6);
