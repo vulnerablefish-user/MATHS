@@ -152,13 +152,27 @@ void synth_build_now(Synth *s) {
 
 #define CLK() (s->clock ? s->clock() : 0u)
 
-DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
+static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n, SynthStemTap stem_tap) {
     g_job_synth = s;
     uint32_t call0 = CLK();
     while (n > 0) {
         int m = n < SUB ? n : SUB;
         if (s->build_req) {                            /* the main loop is rebuilding: silence, touch nothing */
             memset(outL, 0, sizeof(float) * (size_t)n); memset(outR, 0, sizeof(float) * (size_t)n);
+            if (stem_tap) {                             /* keep the recording timeline continuous through rebuilds */
+                int left = n;
+                while (left > 0) {
+                    int z = left < SUB ? left : SUB;
+                    memset(s->stem_l1_l, 0, sizeof(float) * (size_t)z);
+                    memset(s->stem_l1_r, 0, sizeof(float) * (size_t)z);
+                    memset(s->stem_l2_l, 0, sizeof(float) * (size_t)z);
+                    memset(s->stem_l2_r, 0, sizeof(float) * (size_t)z);
+                    memset(s->stem_dr_l, 0, sizeof(float) * (size_t)z);
+                    memset(s->stem_dr_r, 0, sizeof(float) * (size_t)z);
+                    stem_tap(s, (uint32_t)z);
+                    left -= z;
+                }
+            }
             return;
         }
         uint32_t c0 = CLK();
@@ -229,6 +243,8 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
             memset(s->stem_l2_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l2_r, 0, sizeof(float) * (size_t)m);
             memset(s->stem_dr_l, 0, sizeof(float) * (size_t)m); memset(s->stem_dr_r, 0, sizeof(float) * (size_t)m);
         }
+        if (stem_tap)
+            stem_tap(s, (uint32_t)m);                    /* validated dry stems, before the master FX */
         DSP_FAR(fx_process)(s, L, R, m, s->trig_env);
         uint32_t c6 = CLK();
         memcpy(outL, L, sizeof(float) * (size_t)m); memcpy(outR, R, sizeof(float) * (size_t)m);
@@ -244,6 +260,16 @@ DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n) {
     }
     s->prof_blocks++;
     if (s->clock) { uint32_t d = CLK() - call0; if (d > s->prof_peak) s->prof_peak = d; }
+}
+
+DSP_CTL void synth_process(Synth *s, float *outL, float *outR, int n)
+{
+    synth_process_impl(s, outL, outR, n, 0);
+}
+
+DSP_CTL void synth_process_stems(Synth *s, float *outL, float *outR, int n, SynthStemTap tap)
+{
+    synth_process_impl(s, outL, outR, n, tap);
 }
 
 /* keys and MIDI: a push into the layer(s) the keys play */

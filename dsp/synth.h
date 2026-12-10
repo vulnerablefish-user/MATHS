@@ -629,7 +629,9 @@ typedef struct Synth {
 
 /* API */
 void synth_init(Synth *s, uint32_t seed);
+typedef void (*SynthStemTap)(const Synth *s, uint32_t n);
 void synth_process(Synth *s, float *outL, float *outR, int n);
+void synth_process_stems(Synth *s, float *outL, float *outR, int n, SynthStemTap tap);
 void synth_randomize(Synth *s, uint32_t seed, float morph_seconds);
 void synth_mutate(Synth *s, float amount);
 void synth_roll_sections(Synth *s, uint32_t seed, float morph_seconds, uint32_t mask);   /* bit i: Section i */

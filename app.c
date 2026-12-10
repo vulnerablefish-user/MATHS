@@ -473,27 +473,48 @@ void app_overload(void)
 /* (1.0.11) the block's engine run and output loop from RAM, out of the cache the screen shares (app_out); the commands
    and MIDI first, from the flash (rare work, calls into the flash; and the platform's interrupt calls app_render
    directly, which RAM is out of reach of) */
+static uint8_t usb_recording_mode;
 #define APP_FAR(fn) ((__typeof__(&fn))app_far((void *)&fn))
 #ifdef PLAT_HOST
 #define APP_RAM
 #else
 #define APP_RAM __attribute__((section(".c1_text")))
 #endif
+static APP_RAM void app_stem_tap(const Synth *s, uint32_t n)
+{
+#ifndef PLAT_HOST
+    APP_FAR(plat_usb_record_stems)(s->stem_l1_l, s->stem_l1_r,
+                                   s->stem_l2_l, s->stem_l2_r,
+                                   s->stem_dr_l, s->stem_dr_r, n);
+#else
+    (void)s;
+    (void)n;
+#endif
+}
 APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, float gain)
 {
     uint32_t i, done = 0;
     while (done < n) {
         uint32_t m = n - done > APP_BLOCK ? APP_BLOCK : n - done;
-        APP_FAR(synth_process)(&S, mix_l, mix_r, (int)m);
-        for (i = 0; i < m; i++) {
-            float l, r;
-            gain_now += (gain - gain_now) * 0.004f;
-            l = mix_l[i] * gain_now;
-            r = mix_r[i] * gain_now;
-            l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
-            r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
-            lr[2u * (done + i)] = (int32_t)l;
-            lr[2u * (done + i) + 1u] = (int32_t)r;
+#if defined(FELUCCA_UAC) && FELUCCA_UAC && !defined(PLAT_HOST)
+        if (usb_recording_mode) {
+            APP_FAR(synth_process_stems)(&S, mix_l, mix_r, (int)m, app_stem_tap);
+            for (i = 0; i < 2u * m; i++)
+                lr[2u * done + i] = 0;
+        } else
+#endif
+        {
+            APP_FAR(synth_process)(&S, mix_l, mix_r, (int)m);
+            for (i = 0; i < m; i++) {
+                float l, r;
+                gain_now += (gain - gain_now) * 0.004f;
+                l = mix_l[i] * gain_now;
+                r = mix_r[i] * gain_now;
+                l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
+                r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
+                lr[2u * (done + i)] = (int32_t)l;
+                lr[2u * (done + i) + 1u] = (int32_t)r;
+            }
         }
         done += m;
     }
@@ -1444,7 +1465,6 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
        V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD };
 /* Runtime-only: USB starts in stereo on every boot; not part of saved settings. */
-static uint8_t usb_recording_mode;
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
 static int sub_item(const sub_t *sb, int k)

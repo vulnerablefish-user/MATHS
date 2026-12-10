@@ -545,9 +545,24 @@ index 06002a2..b3c1c5f 100644
      NOINIT (rw)  : ORIGIN = 0x01C7C000, LENGTH = 0x3D50
  }
 diff --git a/device/main_fm1.c b/device/main_fm1.c
-index 89d4069..bf64ad5 100644
+index 89d4069..8cd2961 100644
 --- a/device/main_fm1.c
 +++ b/device/main_fm1.c
+@@ -74,11 +74,11 @@ static void render_block(int32_t *o)                /* ALNK0: one half, measured
+             if (radio_quiet)
+                 continue;
+-            uac_mix(o + 2u * k, REND_FRAMES, gain, master_pos, full, usb_play_q12);   /* the USB
+-                                                     * recording, then the computer's audio, then MASTER if full */
++            uac_mix(o + 2u * k, REND_FRAMES, gain, master_pos, full,
++                    plat_usb_recording_active() ? 0u : usb_play_q12);   /* USB playback is muted in stem mode */
+ #if FM1B_BT_AUDIO
+-            if (own_bta_feed(o + 2u * k, REND_FRAMES)) {   /* Bluetooth audio streams: the FM-1's own output muted */
++            if (!plat_usb_recording_active() && own_bta_feed(o + 2u * k, REND_FRAMES)) {
+                 uint32_t i;
+                 for (i = 0; i < 2u * REND_FRAMES; i++)
+                     o[2u * k + i] = 0;
+             }
+ #endif
 @@ -433,6 +433,7 @@ static int log_frame(const uint8_t *p, uint32_t n)
          shim_off_max = 0;
      }
@@ -630,7 +645,7 @@ index 89d4069..bf64ad5 100644
              batt_t = fm1_ms;
              if (b > 0)
 diff --git a/device/plat_fm1.c b/device/plat_fm1.c
-index 50aa17c..b7c7122 100644
+index 50aa17c..4ff9582 100644
 --- a/device/plat_fm1.c
 +++ b/device/plat_fm1.c
 @@ -45,6 +45,8 @@ uint32_t plat_master(void) { return master_pos; }
@@ -652,14 +667,24 @@ index 50aa17c..b7c7122 100644
      for (c = 0; c < FM1_NCOL; c++)
          fm1_led_mid[c] = (uint8_t)(ml[c] & ~fm1_led[c]);
  }
-@@ -290,6 +295,7 @@ void plat_usb_host(int on) { (void)on; }
- int plat_usb_host_state(void) { return USBH_OFF; }
- int plat_usb_host_msg(void) { return USBH_MSG_NONE; }
- #endif
-+void plat_usb_recording(int on) { usb_recording_switch((uint32_t)(on != 0)); }
- int plat_usb_lost(void)
- {
-     if (!midi_usb_lost)
+@@ -292,0 +298,17 @@ int plat_usb_host_msg(void) { return USBH_MSG_NONE; }
++static volatile uint8_t plat_uac_recording;
++void plat_usb_recording(int on)
++{
++    plat_uac_recording = (uint8_t)(on != 0);
++    usb_recording_switch((uint32_t)(on != 0));
++}
++int plat_usb_recording_active(void) { return FELUCCA_UAC && plat_uac_recording != 0; }
++void plat_usb_record_stems(const float *l1l, const float *l1r,
++                           const float *l2l, const float *l2r,
++                           const float *drl, const float *drr, uint32_t n)
++{
++#if FELUCCA_UAC
++    usb_recording_tap(l1l, l1r, l2l, l2r, drl, drr, n);
++#else
++    (void)l1l; (void)l1r; (void)l2l; (void)l2r; (void)drl; (void)drr; (void)n;
++#endif
++}
 diff --git a/device/storage.c b/device/storage.c
 index 7e6e52a..2141d2c 100644
 --- a/device/storage.c
@@ -696,7 +721,7 @@ index 7e6e52a..2141d2c 100644
      for (uint32_t o = APP_STORE_POOL_OBJ0; o < ST_POOL_LAST; o++) {   /* the empty ones dropped, the current copy last */
          st_hdr_t h;                                   /* (a power cut between: the next boot drops it again, never an */
 diff --git a/include/plat.h b/include/plat.h
-index f3ff8eb..ce405f1 100644
+index f3ff8eb..d1318d0 100644
 --- a/include/plat.h
 +++ b/include/plat.h
 @@ -36,7 +36,7 @@ uint32_t plat_keys(void);              /* held: bit k = key k (0 = F3) */
@@ -708,15 +733,13 @@ index f3ff8eb..ce405f1 100644
  
  /* lights: bright buttons and keys, and dim ones (a short pulse each scan frame; a bright bit wins); glow 0 the dim
   * ones off, 1 low, 2 high. Bit NB in buttons / dim_buttons is PLAY's second, green LED */
-@@ -85,6 +85,8 @@ enum { USBH_MSG_NONE, USBH_MSG_ON, USBH_MSG_OFF, USBH_MSG_MIDI, USBH_MSG_NOMIDI,
- void plat_usb_host(int on);
- int plat_usb_host_state(void);
- int plat_usb_host_msg(void);
+@@ -87,0 +88,6 @@ int plat_usb_host_msg(void);
 +/* Re-enumerate as a six-channel USB capture device for dry stem recording; 0 restores normal stereo. */
 +void plat_usb_recording(int on);
- int plat_usb_lost(void);
- uint32_t plat_midi_count(int port, int out);   /* messages through port PORT_* since the start (out: sent), real-time (clock...) left out */
- uint32_t plat_midi_ago(int port, int out);     /* ms since the last one (0xFFFFFFFF: none yet) */
++int plat_usb_recording_active(void);
++void plat_usb_record_stems(const float *l1l, const float *l1r,
++                           const float *l2l, const float *l2r,
++                           const float *drl, const float *drr, uint32_t n);
 diff --git a/tests/bt/bt_avdtp_test.c b/tests/bt/bt_avdtp_test.c
 index 025377d..ebf8d05 100644
 --- a/tests/bt/bt_avdtp_test.c
@@ -1121,11 +1144,5 @@ diff --git a/host/plat_host.c b/host/plat_host.c
 index 8b4a36f..1271e6a 100644
 --- a/host/plat_host.c
 +++ b/host/plat_host.c
-@@ -304,6 +304,7 @@ void plat_midi_send(uint32_t pkt, uint32_t to)
- void plat_usb_host(int on) { (void)on; }
- int plat_usb_host_state(void) { return USBH_OFF; }
- int plat_usb_host_msg(void) { return USBH_MSG_NONE; }
+@@ -306,0 +307 @@ int plat_usb_host_msg(void) { return USBH_MSG_NONE; }
 +void plat_usb_recording(int on) { (void)on; }
- int plat_usb_lost(void) { return 0; }
- 
- /* Bluetooth (FM1B_BLE): a stand-in for the stack, ready a second after the start, and its log */
