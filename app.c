@@ -3584,7 +3584,7 @@ static void draw_macro_knob(int32_t cx, float value, float mod,
 
     /* Small, centred uppercase label. */
     cv_text(cx - text_w(&FONT_T, label) / 2, 43,
-            &FONT_T, label, hot ? C_WHITE : C_GRAY);
+            &FONT_T, label, C_WHITE);
 }
 
 /* Perform's rotating information slot: 0 Style, 1 Seed, 2 Motions, 3 Surface. */
@@ -3940,7 +3940,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                                 Y0 + (int32_t)(ay * (float)(H - 5)) + 1 + sy - y0,
                                 X0 + (int32_t)(bx * (float)(W - 5)) + 1 + sx,
                                 Y0 + (int32_t)(by * (float)(H - 5)) + 1 + sy - y0,
-                                C_LINE);
+                                C_WHITE);
                     }
             }
         }
