@@ -1,8 +1,8 @@
 # MANIFOLD: a generative resonator-bank instrument for the M-VAVE FM-1, on fm1-base (tools/build.py)
 name = "MANIFOLD"
 id_prefix = "FM-1_63"          # package identity: dev FM-1_6300, releases FM-1_63XXYYZZ
-usb_manufacturer = "fm1-base"
-usb_product = "MANIFOLD FM-1"
+usb_manufacturer = "M-Vave"
+usb_product = "MATHS"
 o2 = ["dsp/*.c"]               # the engine: separate units at -O2 (the rest of the build is -Os)
 mmio_skip = ["dsp/patterns.c"]  # rhythm bitmaps are data, not MMIO addresses
 o2_cflags = ["-DMANIFOLD_FW=1"]
