@@ -154,6 +154,14 @@ PATCH_OLD(patchD_t, NUM_PARAMS_D);
 PATCH_OLD(patchE_t, NUM_PARAMS_E);
 PATCH_OLD(patchF_t, NUM_PARAMS_F);
 #undef PATCH_OLD
+/* The current pre-FBAM MNPI layout, including the fork's saved Vocabulary data. */
+typedef struct {
+    uint32_t magic; uint16_t nparams, nslots; uint32_t seed; uint8_t style, scene_set, rsv[2];
+    float p[NUM_PARAMS_N]; ModSlot slot[MOD_SLOTS]; int8_t kpath[NUM_PARAMS_N][KNOB_WP];
+    float macro[NUM_MACRO]; uint8_t locked[NUM_SECTIONS];
+    uint16_t scene[NSCENE][NUM_PARAMS_N]; int8_t scene_macro[NSCENE][NUM_MACRO];
+    uint32_t vocab_mask[NUM_LAYERS]; uint8_t vocab_count[NUM_LAYERS]; uint8_t vocab_notes[NUM_LAYERS][16];
+} patchN_t;
 static patch_t pbuf __attribute__((section(".pool")));                     /* the patch in flight: a save's copy, or a load the render takes */
 static patch_t undo_buf __attribute__((section(".pool")));                 /* the patch as it was before the last roll */
 static uint8_t undo_ok;
@@ -693,6 +701,33 @@ PATCH_UP(patch_upE, patchE_t, NUM_PARAMS_E)
 PATCH_UP(patch_upF, patchF_t, NUM_PARAMS_F)
 #undef PATCH_UP
 
+/* Upgrade a pre-FBAM MNPI patch in place, retaining its Vocabulary and all saved scenes/paths. */
+static void patch_upN(patch_t *p) {
+    unsigned char *b = (unsigned char *)p;
+    int i, k;
+    mv_up(b + offsetof(patch_t, scene_macro), b + offsetof(patchN_t, scene_macro),
+          sizeof(patchN_t) - offsetof(patchN_t, scene_macro));
+    for (k = NSCENE - 1; k >= 0; k--)
+        mv_up(b + offsetof(patch_t, scene) + (size_t)k * NUM_PARAMS * 2u,
+              b + offsetof(patchN_t, scene) + (size_t)k * NUM_PARAMS_N * 2u,
+              (size_t)NUM_PARAMS_N * 2u);
+    mv_up(b + offsetof(patch_t, locked), b + offsetof(patchN_t, locked), sizeof p->locked);
+    mv_up(b + offsetof(patch_t, macro), b + offsetof(patchN_t, macro), sizeof p->macro);
+    mv_up(b + offsetof(patch_t, kpath), b + offsetof(patchN_t, kpath), (size_t)NUM_PARAMS_N * KNOB_WP);
+    mv_up(b + offsetof(patch_t, slot), b + offsetof(patchN_t, slot), sizeof p->slot);
+    for (i = NUM_PARAMS_N; i < NUM_PARAMS; i++) {
+        float dv = g_param_meta[i].def;
+        p->p[i] = dv;
+        for (k = 0; k < KNOB_WP; k++) p->kpath[i][k] = 0;
+        for (k = 0; k < NSCENE; k++) p->scene[k][i] = (uint16_t)(dv * 65535.0f + 0.5f);
+    }
+    for (k = 0; k < MOD_SLOTS; k++)
+        if (p->slot[k].src && p->slot[k].dst >= NUM_PARAMS_N)
+            p->slot[k].dst = (uint8_t)(p->slot[k].dst + (NUM_PARAMS - NUM_PARAMS_N));
+    p->nparams = NUM_PARAMS;
+}
+
+
 typedef struct {                         /* MNPB's layout */
     uint32_t magic; uint16_t nparams, nslots; uint32_t seed; uint8_t style, scene_set, rsv[2];
     float p[NUM_PARAMS_B]; ModSlot slot[MOD_SLOTS]; int8_t kpath[NUM_PARAMS_B][KNOB_WP]; float macro[NUM_MACRO];
@@ -749,11 +784,20 @@ static int patch_read_b(int slot, patch_t *p)   /* an MNPB patch, its drum-hit p
 }
 static int patch_read(int slot, patch_t *p)
 {
-    int n, l, i;
-    if (slot < 0 || slot >= N_PATCH || plat_store_size(patch_obj(slot)) != (int)sizeof *p)
+    int n, l, i, sz;
+    if (slot < 0 || slot >= N_PATCH)
+        return 0;
+    sz = plat_store_size(patch_obj(slot));
+    if (sz != (int)sizeof *p && sz != (int)sizeof(patchN_t))
         return 0;
     n = plat_store_load(patch_obj(slot), p, sizeof *p);
-    if (n != (int)sizeof *p || p->magic != PATCH_MAGIC || p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
+    if (n == (int)sizeof(patchN_t) && p->magic == PATCH_MAGIC &&
+        p->nparams == NUM_PARAMS_N && p->nslots == MOD_SLOTS) {
+        patch_upN(p);
+    } else if (n != (int)sizeof *p) {
+        return 0;
+    }
+    if (p->magic != PATCH_MAGIC || p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
         return 0;
     for (l = 0; l < NUM_LAYERS; l++) {
         uint32_t mask = 0;
@@ -1101,6 +1145,8 @@ static void param_name(int id, char *b, int max)
     case P_RH_GRIP: n = "Grip"; break;
     case P_V1_SERIES: case P_V2_SERIES: n = "Partials"; break;
     case P_RH_PHRASE: n = "Phrase"; break;
+    case P_SN_FBAM: n = drum_name(1); break;
+    case P_HH_FBAM: n = drum_name(2); break;
     case P_V1_CENTER: case P_V2_CENTER: n = "Center"; break;
     case P_V1_BAND: case P_V2_BAND: n = "Band"; break;
     case P_V1_TILT: case P_V2_TILT: n = "Tilt"; break;
@@ -1337,6 +1383,10 @@ static void value_text(int id, float n, char *b, int max)
     } else if (id == P_G1_A || id == P_G1_B || id == P_G2_A || id == P_G2_B) {
         int l = id >= P_V2_CENTER;
         gen_ab_text(ui_func(l), id == LP(l, P_G1_B), n, t, sizeof t);
+    } else if (id == P_SN_FBAM || id == P_HH_FBAM) {
+        if (n < .005f) text_cpy(t, "Off", sizeof t);
+        else { int_text((int32_t)(n * 100.0f + 0.5f), t); text_cat(t, "%"); }
+        if (n >= .005f && ui_func(0) != GEN_PERC && ui_func(1) != GEN_PERC) text_cat(t, "  no Perc");
     } else if (id == P_V1_CENTER || id == P_V2_CENTER) {          /* the partial the bank is centred on */
         float c = 1.0f + 11.0f * fm_powf(n, 1.6f);
         text_cpy(t, "Partial ", sizeof t); { char u[8]; fix_text(c, 1, u); text_cat(t, u); }
@@ -1529,6 +1579,7 @@ static const sub_t SUB_METER[] = {           /* the rhythm and the drums it play
     {"Hat sound", {P_D3_BRIGHT, P_D3_SETTLE, P_D3_SNAP, P_D3_HPLUCK}},
     {"Tom sound", {P_D4_BRIGHT, P_D4_SETTLE, P_D4_SNAP, P_D4_HPLUCK}},
     {"Odd / even", {P_D1_OE, P_D2_OE, P_D3_OE, P_D4_OE}},          /* (1.0.5: the hit's push on its note's colour) */
+    {"FBAM", {_, P_SN_FBAM, P_HH_FBAM, _}},
 };
 static const sub_t SUB_GEN2[] = {
     {"Motion", {P_G2_FUNC, P_G2_A, P_G2_B, P_G2_RATE}},
@@ -1885,7 +1936,8 @@ static void mx_dst_name(int d, char *b, int max)
         {   /* a drum's own: its name, then what (the per-drum blocks, the patterns' and the hits' colour by fours) */
             int dn = d >= P_D1_DENS && d < P_D1_DENS + NUM_DRUMS * DR_STRIDE ? (d - P_D1_DENS) / DR_STRIDE
                    : d >= P_D1_PAT && d <= P_D4_MUTE ? (d - P_D1_PAT) % NUM_DRUMS
-                   : d >= P_D1_OE && d <= P_D4_HPLUCK ? (d - P_D1_OE) % NUM_DRUMS : -1;
+                   : d >= P_D1_OE && d <= P_D4_HPLUCK ? (d - P_D1_OE) % NUM_DRUMS
+                   : d == P_SN_FBAM ? 1 : d == P_HH_FBAM ? 2 : -1;
             if (dn >= 0) {
                 text_cpy(b, drum_name(dn), max);
                 text_cat(b, " ");
@@ -3487,6 +3539,8 @@ static void draw_items(const sub_t *sb)
                 dl = (it - P_D1_PAT) % NUM_DRUMS;
             else if (it >= P_D1_OE && it <= P_D4_HPLUCK)
                 dl = (it - P_D1_OE) % NUM_DRUMS;
+            else if (it == P_SN_FBAM || it == P_HH_FBAM)
+                dl = it == P_SN_FBAM ? 1 : 2;
             if (dl >= 0) {
                 float fl = S.dr.flash[dl];
                 if (fl > 0.15f) cv_rect(32 + text_w(&FONT_XS, n) + 6, y + 6, 6, 6, fl > 0.6f ? C_HI : C_AMB);

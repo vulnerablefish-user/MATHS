@@ -60,6 +60,9 @@ static float g_lv_key[NUM_LAYERS][6], g_ph_key[NUM_LAYERS], g_ph_t[NUM_LAYERS][M
 #define DR_OUT    .5f         /* a drum hit's level at the layer's output, at full Level: its own, not the layer's
                                  (1.0.13: 1.1 put the drums 7-8 LU over the synth, they set the mix's loudness; .5: about 3) */
 #endif
+#ifndef FB_DRIVE
+#define FB_DRIVE 4.f         /* FBAM drive: hardest hits approach a unit input */
+#endif
 #define OSC_FLOOR 8e-3f
 #define FADE_MIN 1e-3f                   /* (1.0.9) a stopping oscillator under this (-60 dB of its note) just stops */
 #define FADE_MAX 8                        /* (1.0.9) and at most this many go out over a block, a layer (the rest stop) */
@@ -590,6 +593,52 @@ DSP_CTL void voices_tick(Synth *s, int l) {
 #endif
 /* Pluck's rate (1/T, per partial step, per second) for an amount: T from 1.5 s down to 25 ms; 0 off */
 DSP_INL float pluck_rate(float p) { return p > .01f ? (1.f / 1.5f) * fexp2(6.f * p) : 0.f; }
+
+/* FBAM: sample-by-sample feedback amplitude modulation on the snare/hat hit bus. */
+DSP_RAM static __attribute__((noinline, minsize)) void o_fbam(float *fb, float *fy, float G, float b,
+                                                               float *Lo, float *Ro, float *HL, float *HR, int n) {
+    float iG = 1.f / (G * (1.f + .2f * b * b));
+    for (int c = 0; c < 2; c++) {
+        float *x = fb + c * SUB, *o = c ? Ro : Lo, *h = c ? HR : HL, y = fy[c];
+        for (int t = 0; t < n; t++) {
+            float u = G * x[t];
+            u = u > 1.f ? 1.f : u < -1.f ? -1.f : u;
+            y = u * (1.f + b * y);
+            x[t] = 0.f;
+            float v = y * iG;
+            o[t] += v;
+            h[t] += v;                 /* the processed contribution belongs in the Drum stem */
+        }
+        fy[c] = y;
+    }
+}
+
+/* Split a shared voice into the FBAM share, the other dry drum share, and the layer remainder.
+   hs0/hs1 are the snare/hat share; ht0/ht1 are all drum hits on the voice. */
+DSP_RAM static __attribute__((noinline, minsize)) void o_fbsplit(float *V,
+        float hs0, float k0, float hs1, float k1, float ht0, float ht1, int a,
+        float *Lo, float *Ro, float *bL, float *bR, float *hL, float *hR, int n) {
+    float r0 = k0 > 1e-9f ? hs0 / k0 : 0.f, r1 = k1 > 1e-9f ? hs1 / k1 : 0.f;
+    float t0 = k0 > 1e-9f ? ht0 / k0 : 0.f, t1 = k1 > 1e-9f ? ht1 / k1 : 0.f;
+    r0 = r0 > 1.f ? 1.f : r0 < 0.f ? 0.f : r0;
+    r1 = r1 > 1.f ? 1.f : r1 < 0.f ? 0.f : r1;
+    t0 = t0 > 1.f ? 1.f : t0 < r0 ? r0 : t0;
+    t1 = t1 > 1.f ? 1.f : t1 < r1 ? r1 : t1;
+    float dr = n > a ? (r1 - r0) / (float)(n - a) : 0.f;
+    float dt = n > a ? (t1 - t0) / (float)(n - a) : 0.f;
+    float r = r0, total = t0;
+    for (int t = 0; t < n; t++) {
+        if (t >= a) { r += dr; total += dt; }
+        float xl = V[t], xr = V[SUB + t];
+        float dry_hit = total - r;
+        if (dry_hit < 0.f) dry_hit = 0.f;
+        bL[t] += r * xl; bR[t] += r * xr;
+        hL[t] += dry_hit * xl; hR[t] += dry_hit * xr;
+        Lo[t] += xl - r * xl; Ro[t] += xr - r * xr;
+    }
+    for (int t = 0; t < 2 * SUB; t++) V[t] = 0.f;
+}
+
 DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
 #ifdef OSC_SHADOW
     for (int t = 0; t < n; t++) g_shL[t] = g_shR[t] = 0.;
@@ -673,6 +722,13 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     static const float RG_FC[5] = {70.f, 1500.f, 7000.f, 180.f, 1.f}, RG_IW[5] = {1.f, .44f, .69f, .69f, 0.f};
     static const float RG_IC[5] = {1.f / 70.f, 1.f / 1500.f, 1.f / 7000.f, 1.f / 180.f, 1.f};
     int sbody = g->func == GEN_PERC; float sbQ = g->rt.q > 1.f ? g->rt.q : 1.f;
+    /* FBAM is active only on Percussion layers; the two buses are independent. */
+    float fbb[2] = {sbody ? .9f * pval(s, P_SN_FBAM) : 0.f, sbody ? .9f * pval(s, P_HH_FBAM) : 0.f};
+#ifdef OSC_SHADOW
+    fbb[0] = fbb[1] = 0.f;
+#endif
+    float *VS = s->fbv[l];
+    int fon[2] = {0, 0};
     /* (test13) the damping: sigma0 + pi f^2 / (Q 400 Hz) a second, not pi f / Q: losses grow with the square of the
        frequency (a membrane's, a string's: sigma0 + sigma2 f^2), so at 400 Hz as a constant Q, under it a ring that
        holds (the kick's body: 50 Hz at Q 2.6 rings some 80 ms, not 16), over it a snap (the snare's wires, the hat: under
@@ -693,7 +749,8 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         float f = nd->freq * oct;
         /* the hits on this voice: their level at the tick's start and end (reached from the sample the newest lands
            on), and their character, each in proportion to the hits' share of the voice's level */
-        float H0 = 0.f, H1 = 0.f, tilt = 0.f, snap = 0.f, oe = 0.f, hpl = -1.f, om = 0.f; int off = 0;
+        float H0 = 0.f, H1 = 0.f, tilt = 0.f, snap = 0.f, oe = 0.f, hpl = -1.f, om = 0.f;
+        float fbm = 0.f, S0 = 0.f, S1 = 0.f; int off = 0, bd = -1;
         if (hl[i] > 0.f) {
             float hw = 0.f;
             for (int h = 0; h < nh; h++) if (hs[h]->node == i) {
@@ -704,6 +761,10 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                 { float q = m * x->w * (x->oe < 0.f ? -x->oe : x->oe); if (q > om) { om = q; v->hd = (int8_t)x->d; } }   /* (its strongest push) */
                 if (x->pl > hpl && x->h1 > 0.f) hpl = x->pl;   /* (a hit still sounding: its Pluck) */
                 if (x->off > off) off = x->off;
+                if ((x->d == 1 || x->d == 2) && fbb[x->d - 1] > 0.f) {
+                    S0 += x->h0; S1 += x->h1;
+                    if (m > fbm) { fbm = m; bd = x->d; }
+                }
             }
             float sh = hw > 1e-9f ? 1.f / hw : 0.f;           /* the hits' own character (their mean), not their share of */
             tilt *= sh; snap *= sh; oe *= sh;     /* the note's level. Timbre only: the pitch is never touched */
@@ -839,12 +900,18 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
            colour as it moves) */
         int jump = !sbody && (hl[i] > 0.f || K1 > 1.25f * K0 + 1e-6f);   /* (test15: a struck body ramps) */
         int vsync = ((blk + (uint32_t)i * 7u) & 63u) == 0u;   /* (this voice's resync, a block in 64) */
+        /* A Percussion note struck by snare/hat is wholly drum; a shared voice is split by hit share. */
+        int whole = sdr < 3 && sdr > 0 && fbb[sdr - 1] > 0.f && sage < 3.f && K0 + K1 > 2e-3f;
+        int split = !whole && bd > 0 && S0 + S1 > 2e-3f;
+        int hit_split = whole || split;
         /* an oscillator's level line: from its last level pa (times K0) to its new one ai (times K1), through Km at n1 */
         /* (a hit landing inside the block: the old levels up to the sample it lands on, its own from there, so a
            hit's colour comes with it and not before; else the levels move across the block) */
         OSeg sg; sg.L = Lo; sg.R = Ro; sg.DL = s->hit_l[l]; sg.DR = s->hit_r[l]; sg.n1 = n1; sg.n = n;
+        if (whole) { sg.L = s->fbus[l][sdr - 1][0]; sg.R = s->fbus[l][sdr - 1][1]; fon[sdr - 1] = 1; }
+        if (split) { sg.L = VS; sg.R = VS + SUB; }
         #define LEVELS(pa_, ai_) do { float A0 = (pa_) * K0, Am = n1 < n ? (pa_) * Km : (ai_) * K1, A1 = (ai_) * K1; \
-                                      float H0 = (pa_) * hv0, Hm = (ai_) * hv0, H1 = (ai_) * hv1; \
+                                      float H0 = hit_split ? 0.f : (pa_) * hv0, Hm = hit_split ? 0.f : (ai_) * hv0, H1 = hit_split ? 0.f : (ai_) * hv1; \
                                       sg.A0 = A0; sg.d1 = (Am - A0) * i1; sg.d2 = (A1 - (ai_) * Km) * i2; sg.Am2 = (ai_) * Km; \
                                       sg.H0 = H0; sg.hd1 = ((n1 < n ? H0 : H1) - H0) * i1; sg.Hm2 = Hm; sg.hd2 = (H1 - Hm) * i2; } while (0)
         /* each partial: a harmonic (slots 0..12: Bloom and Pluck step down along them) or an undertone (13..15: they
@@ -940,6 +1007,18 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         #undef LEVELS
         v->ph2 += inc2 * (uint32_t)n;
         v->ph = ph8 + inc8 * (uint32_t)n;
+        if (split) {
+            o_fbsplit(VS, S0 * hsc, K0, (off < n ? S1 : S0) * hsc, K1,
+                      H0 * hsc, (off < n ? H1 : H0) * hsc, n1 < n ? n1 : 0,
+                      Lo, Ro, s->fbus[l][bd - 1][0], s->fbus[l][bd - 1][1],
+                      s->hit_l[l], s->hit_r[l], n);
+            fon[bd - 1] = 1;
+        }
+    }
+    for (int b = 0; b < 2; b++) {
+        if (fon[b]) o_fbam(&s->fbus[l][b][0][0], s->fby[l][b], FB_DRIVE * (1.f / DR_OUT), fbb[b],
+                           Lo, Ro, s->hit_l[l], s->hit_r[l], n);
+        else s->fby[l][b][0] = s->fby[l][b][1] = 0.f;
     }
 #ifdef OSC_SHADOW
     for (int t = 0; t < n; t++) { g_eb[l][0][t] = (float)((Lo[t] - L0_[t]) - g_shL[t]); g_eb[l][1][t] = (float)((Ro[t] - R0_[t]) - g_shR[t]);

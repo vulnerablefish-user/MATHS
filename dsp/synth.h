@@ -149,8 +149,10 @@ typedef enum {
     P_V1_WEIGHT, P_V2_WEIGHT, /* Weight: bass lift and additional high-register compensation */
     P_V1_SERIES, P_V2_SERIES,  /* (1.0.14) each voice's Partials */
     P_RH_PHRASE,               /* (1.0.14) the rhythm's phrase */
+    P_SN_FBAM, P_HH_FBAM,      /* (1.0.15) snare and hat feedback AM */
     NUM_PARAMS
 } ParamId;
+#define NUM_PARAMS_N (P_RH_PHRASE + 1) /* 1.0.14 patches, before FBAM */
 enum { SER_NATURAL, SER_GENUS, SER_WIDE, NUM_SERIES };
 #define NUM_PHRASES 7
 #define NUM_PARAMS_F (P_G2_BAL + 1)                      /* 1.0.5's ("MNPF") */
@@ -625,6 +627,10 @@ typedef struct Synth {
     uint32_t seed;
     int   tick;
     uint32_t n_rises;          /* rises the generators made (the tests watch it) */
+    /* FBAM state and scratch, appended so existing Synth/Layer offsets do not move. */
+    float fbus[NUM_LAYERS][2][2][SUB];
+    float fby[NUM_LAYERS][2][2];
+    float fbv[NUM_LAYERS][2 * SUB];
 } Synth;
 
 /* API */

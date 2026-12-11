@@ -141,6 +141,13 @@ void synth_silence(Synth *s) {
             for (int q = 0; q < 4; q++) g->kvel[i][q] = 0.f; }
     }
     memset(s->held, 0, sizeof s->held);
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        for (int b = 0; b < 2; b++) for (int c = 0; c < 2; c++) {
+            s->fby[l][b][c] = 0.f;
+            for (int t = 0; t < SUB; t++) s->fbus[l][b][c][t] = 0.f;
+        }
+        for (int t = 0; t < 2 * SUB; t++) s->fbv[l][t] = 0.f;
+    }
 }
 
 void synth_build_now(Synth *s) {

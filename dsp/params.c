@@ -165,6 +165,9 @@ ParamMeta g_param_meta[NUM_PARAMS] = {
  M(P_V2_SERIES,"partials",SEC_VOICE2,CURVE_DISC,0,1, 0,NUM_SERIES, .5f / NUM_SERIES,0,0,0),
  /* (1.0.14) Phrase: the bars' arrangement; one bar is the default */
  M(P_RH_PHRASE,"phrase",SEC_METER,CURVE_DISC,0,0, 0,NUM_PHRASES, .5f / NUM_PHRASES,0,0,0),
+ /* (1.0.15) snare and hat FBAM: off in older patches; rolls set these values. */
+ M(P_SN_FBAM,"snare fbam",SEC_DRUMS,CURVE_LIN,1,0, 0,1, 0,0,0,0),
+ M(P_HH_FBAM,"hat fbam",SEC_DRUMS,CURVE_LIN,1,0, 0,1, 0,0,0,0),
 #undef PAT_P
 #undef ROT_P
 #undef LEN_P
@@ -1642,6 +1645,24 @@ static void rh_roll(Synth *s, int kit) {
         TD(s, P_DR_LAYER, perc[0] && perc[1] ? DLAYER_SPLIT : perc[0] ? DLAYER_L1 : DLAYER_L2);
 }
 
+/* (1.0.15) Snare/hat FBAM appears on some rolls that use Percussion. */
+static void fbam_roll(Synth *s, int kit) {
+    if (s->locked[SEC_DRUMS]) return;
+    uint32_t hst = s->rng * 2654435761u + 0x4642414Du;
+    int profile = style_profile(s->style);
+    float ph = profile == STYLE_AMBIENT ? .05f : profile == STYLE_COSMIC ? .1f : kit ? .7f : .5f;
+    int perc = (int)(s->target[P_G1_FUNC] * NUM_GENS) == GEN_PERC ||
+               (int)(s->target[P_G2_FUNC] * NUM_GENS) == GEN_PERC;
+    int on = frand(&hst) < ph && perc;
+    for (int i = 0; i < 2; i++) {
+        int id = i ? P_HH_FBAM : P_SN_FBAM;
+        float u = frand(&hst);
+        s->target[id] = on ? .3f + .5f * u : 0.f;
+        if (!on && !s->locked[SEC_KNOBS])
+            for (int k = 0; k < KNOB_WP; k++) s->kpath[id][k] = 0;
+    }
+}
+
 /* Drum Kit chooses one of eight genre parents deterministically from the roll seed. */
 static const uint8_t KIT_G[8] = {
     STYLE_AFROBEAT, STYLE_FUNK, STYLE_HIPHOP, STYLE_DUB,
@@ -1678,6 +1699,7 @@ static void roll_part(Synth *s, int part, uint32_t seed, int kit) {
         env_spread(s);                   /* (1.0.9) envelopes by character */
         style_mod(s);
         rh_roll(s, kit);                 /* 1.0.14: add resonant-body Percussion */
+        fbam_roll(s, kit);               /* (1.0.15) snare and hat FBAM */
         cat_roll(s);                     /* (1.0.14) sound categories */
         series_roll(s);                  /* (1.0.14) Partials, biased by category */
         phrase_roll(s);                  /* (1.0.14) phrase arrangement, by style */
