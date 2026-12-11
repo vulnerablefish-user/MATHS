@@ -68,7 +68,7 @@ typedef struct {
     uint32_t seed;                       /* the last roll: the same patch at the next power-on */
     int8_t vel;                          /* (1.0.12) key velocity: 0 Soft, 1 Normal, 2 Hard, 3 Fixed */
     uint8_t style;
-    uint8_t cap_pad, cap_uni, cap_nodes; /* the profiler's cuts: kept, so a choice made once stays made */
+    uint8_t cap_pad, cap_uni, cap_nodes; /* (1.0.15: caps no longer settings; bytes kept for layout) */
     uint8_t ws_os, rv_full, cpu2;     /* (ws_os, rv_full and cap_uni: unused since build F, the cuts are fixed) */
     uint8_t midi_ch;                     /* 0 = omni, 1..16 */
     int8_t last_patch;                   /* -1: none loaded; boot rolls set.seed */
@@ -76,9 +76,9 @@ typedef struct {
     uint8_t bt_on, bt_auto;              /* Bluetooth radio at power-on; reconnect the last audio device */
     uint8_t midi_out;                    /* MIDI out's notes: 0 none, 1 the keys, 2 the keys and the layers (1.0.6) */
     uint8_t setup_sub;                   /* the setup page last shown (HOME twice lands there) */
-    uint8_t cap_harm;                    /* partials per table (0 in older settings: all) */
+    uint8_t cap_harm;                    /* (1.0.15: partial cap gone; byte kept for layout) */
     uint8_t keys_to;                     /* the keys play layer 1 (0), layer 2 (1), both (2) or the drums (3) */
-    uint8_t ver;                         /* settings version: 5 keys on both layers; 6 MIDI out; 7 Velocity */
+    uint8_t ver;                         /* settings version: 5 keys on both layers; 6 MIDI out; 7 Velocity; 8 EQ; 9 Setup */
     /* (1.0.6) MIDI out */
     uint8_t mo_mpe;                      /* the notes as MPE (just pitches) */
     uint8_t mo_drums;                    /* 0 off, 1 the kit's notes, 2 pitched (the note each hit lands on) */
@@ -201,9 +201,8 @@ static float scene_buf[NUM_PARAMS], scene_mbuf[NUM_MACRO] __attribute__((section
 static volatile uint8_t scene_busy;
 
 /* ------------------------------------------------------------------ the queue --- */
-enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_TRANSPORT, C_CAP, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
+enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
        C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES };
-enum { CAP_PAD, CAP_UNI, CAP_NODES, CAP_WSOS, CAP_FBST, CAP_CPU2, CAP_HARM };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
 static cmd_t q[QN];
@@ -222,19 +221,6 @@ static int cmd(uint8_t op, uint32_t a, uint32_t b, float f, uint32_t u)
     BARRIER();
     q_w = w + 1u;
     return 1;
-}
-
-static void apply_cap(uint32_t which, uint32_t v)
-{
-    switch (which) {
-    case CAP_PAD: S.cap_pad_voices = (uint8_t)v; break;
-    case CAP_UNI: break;
-    case CAP_NODES: S.cap_nodes = (uint8_t)v; break;
-    case CAP_HARM: S.cap_harm = (uint8_t)v; break;    /* engine_update re-derives the matrix */
-    case CAP_WSOS: break;
-    case CAP_FBST: break;
-    case CAP_CPU2: S.par_on = (int)v && plat_cpu2_on(); break;
-    }
 }
 
 static void release_all(void)
@@ -258,7 +244,6 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_STYLE: synth_set_style(&S, c->a); break;
         case C_NOTE: synth_note(&S, c->b, c->f, c->a); break;
         case C_TRANSPORT: S.transport = c->a; clock_transport(&S, c->a); break;
-        case C_CAP: apply_cap(c->a, c->b); break;
         case C_LOCK: S.locked[c->a % NUM_SECTIONS] = (uint8_t)c->b; break;
         case C_LAYER: S.lay_t[c->a & 1u] = c->f; break;
         case C_MUTESEQ: S.mute_seq = c->a; break;
@@ -972,10 +957,16 @@ void app_init(void)
         set.eq_cut = 0; set.eq_bass = 0; set.eq_mud = 0; set.eq_air = 0;
         set.ver = 8;
     }
-    if (set.cap_nodes < 4 || set.cap_nodes > GOV_MAX_ACTIVE)
-        set.cap_nodes = GOV_MAX_ACTIVE;
-    if (set.cap_harm < 4 || set.cap_harm > MAX_HARM)
-        set.cap_harm = MAX_HARM;
+    /* (1.0.15) Manual caps are gone: keep the saved bytes for layout, but always use full limits. */
+    set.cap_nodes = GOV_MAX_ACTIVE;
+    set.cap_pad = MAX_VOICES;
+    set.cap_harm = MAX_HARM;
+    /* The old Load cuts page was index 3; later Setup pages move back one slot. */
+    if (set.ver < 9) {
+        if (set.setup_sub >= 3 && set.setup_sub <= 10)
+            set.setup_sub--;
+        set.ver = 9;
+    }
     mo_reset();                          /* (MIDI out: nothing held) */
     for (k = 0; k < 128; k++)
         midi_node[k] = -1;
@@ -1607,8 +1598,8 @@ static void value_text(int id, float n, char *b, int max)
 /* ------------------------------------------------------------------ pages --- */
 /* An item on a page is a parameter (an id), a setting (V_*) or nothing (-1). A page is a few sub-pages of four
  * items each, one item a knob: K1..K4, top to bottom. SELECT moves between the sub-pages. */
-enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO, V_CAP_PAD, V_CAP_UNI,
-       V_CAP_NODES, V_WS_OS, V_FB_ST, V_CPU2, V_PEAK, V_STYLE, V_CAP_HARM, V_KEYS,
+enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO,
+       V_CPU2, V_PEAK, V_STYLE, V_KEYS,
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
@@ -1702,12 +1693,11 @@ static const sub_t SUB_VOICE2[] = {
     {"Colour", {P_V2_ODDEVEN, P_V2_PLUCK, P_V2_DEPTH, P_V2_CLARITY}},       /* (1.0.5) */
     {"Partials", {P_V2_SERIES, _, _, _}},
 };
-enum { SS_GENERAL, SS_BT, SS_LOAD, SS_LOAD2, SS_KEYS, SS_EQ = 9, SS_USB = 10 };
+enum { SS_GENERAL, SS_BT, SS_LOAD, SS_KEYS, SS_MIDI_OUT, SS_MIDI_NOTES, SS_MIDI_CHANNELS, SS_MIDI_DRUMS, SS_EQ = 8, SS_USB = 9 };
 static const sub_t SUB_SETUP[] = {
     {"General", {V_THEME, V_VEL, V_MIDI_CH, V_CLK_IN}},
     {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
-    {"Load", {V_CAP_NODES, V_CAP_PAD, V_CAP_HARM, _}},
-    {"Load cuts 2", {V_CPU2, V_PEAK, _, _}},
+    {"Load", {V_CPU2, V_PEAK, _, _}},
     {"Keys", {V_KEYS, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK}},
     {"MIDI out", {V_MIDI_OUT, V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC}},           /* (1.0.6) */
     {"MIDI out notes", {V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, _}},
@@ -2179,12 +2169,6 @@ static float item_value(int it, char *b, int max)
     }
     case V_BT_LINK: text_cpy(b, bta_state_text(bta_state()), max); return -1.0f;
     case V_BT_AUTO: text_cpy(b, set.bt_auto ? "On" : "Off", max); return -1.0f;
-    case V_CAP_PAD: int_text(set.cap_pad, b); text_cat(b, " of 8"); return (float)set.cap_pad / (float)MAX_VOICES;
-    case V_CAP_UNI: {                       /* the oscillator cap: 0 off, 1 the default (64), else 8 x the value */
-        int c = set.cap_uni == 0 ? 0 : set.cap_uni == 1 ? 64 : 8 * set.cap_uni;
-        if (!c) { text_cpy(b, "No cap", max); return 1.0f; }
-        int_text(c, b); text_cat(b, c == 64 ? " (default)" : ""); return (float)(c - 48) / 56.0f; }
-    case V_CAP_NODES: int_text(set.cap_nodes, b); text_cat(b, " of 8"); return (float)set.cap_nodes / (float)MAX_VOICES;
     case V_KEYS: text_cpy(b, PICK(KEYS_N, set.keys_to), max); return -1.0f;
     case V_DRUM_MIDI: text_cpy(b, set.drum_midi ? "MIDI only" : "Sound", max); return -1.0f;
     case V_GEN_STILL: text_cpy(b, set.gen_still ? "Still" : "Moving", max); return -1.0f;
@@ -2202,9 +2186,6 @@ static float item_value(int it, char *b, int max)
         return it == V_EQ_BASS ? (float)(set.eq_bass + 9) / 15.0f :
                it == V_EQ_MUD ? (float)set.eq_mud / 9.0f : (float)(set.eq_air + 6) / 15.0f;
     }
-    case V_CAP_HARM: int_text(set.cap_harm, b); text_cat(b, " of 16"); return (float)set.cap_harm / (float)MAX_HARM;
-    case V_WS_OS: text_cpy(b, set.ws_os ? "On" : "Off (cheaper)", max); return -1.0f;
-    case V_FB_ST: text_cpy(b, set.rv_full ? "Full" : "Half (cheaper)", max); return -1.0f;
     case V_CPU2:                         /* (1.0.5: a status, not a control: the second core is always used) */
         text_cpy(b, plat_cpu2_barred() ? "Given up: one core" : !plat_cpu2_on() ? "Unavailable" : "Layer 2 on core 2", max);
         return -1.0f;
@@ -2260,22 +2241,7 @@ void app_say(const char *a, const char *b);
 static void keep_settings(void)          /* SAVE + OCT+, or K4 on the Patches page */
 {
     save_settings();
-    app_say(set_dirty ? "Save failed" : "Settings kept", set_dirty ? "settings" : "theme, MIDI, Bluetooth, keys, load");
-}
-
-static void set_cap(uint32_t which, int32_t v)
-{
-    cmd(C_CAP, which, (uint32_t)v, 0.0f, 0);
-    switch (which) {
-    case CAP_PAD: set.cap_pad = (uint8_t)v; break;
-    case CAP_UNI: set.cap_uni = (uint8_t)v; break;
-    case CAP_NODES: set.cap_nodes = (uint8_t)v; break;
-    case CAP_HARM: set.cap_harm = (uint8_t)v; break;
-    case CAP_WSOS: set.ws_os = (uint8_t)v; break;
-    case CAP_FBST: set.rv_full = (uint8_t)v; break;
-    case CAP_CPU2: set.cpu2 = (uint8_t)v; break;
-    }
-    set_dirty = 1;
+    app_say(set_dirty ? "Save failed" : "Settings kept", set_dirty ? "settings" : "theme, MIDI, Bluetooth, keys");
 }
 
 static void fill_patch(patch_t *p);
@@ -2416,13 +2382,6 @@ static void edit_item(int it, int32_t det)
             bta_hangup();
         break;
     case V_BT_AUTO: set.bt_auto = d > 0; set_dirty = 1; break;
-    case V_CAP_PAD: set_cap(CAP_PAD, clamp(set.cap_pad + 2 * d, 4, MAX_VOICES)); break;
-    case V_CAP_UNI: {
-        int p = set.cap_uni == 0 ? 13 : set.cap_uni == 1 ? 8 : set.cap_uni;   /* 48 .. 96, then no cap */
-        p = clamp(p + d, 6, 13);
-        set_cap(CAP_UNI, p == 13 ? 0 : p);
-        break; }
-    case V_CAP_NODES: set_cap(CAP_NODES, clamp(set.cap_nodes + 2 * d, 4, MAX_VOICES)); break;
     case V_KEYS: set.keys_to = (uint8_t)clamp(set.keys_to + d, 0, 3); cmd(C_KEYS, set.keys_to, 0, 0.0f, 0); set_dirty = 1; break;
     case V_DRUM_MIDI: set.drum_midi = d > 0; perf_send(); break;
     case V_GEN_STILL: set.gen_still = d > 0; perf_send(); break;
@@ -2439,9 +2398,6 @@ static void edit_item(int it, int32_t det)
         S.eq_mud = set.eq_mud; voices_eq(&S); set_dirty = 1; break;
     case V_EQ_AIR: set.eq_air = (int8_t)clamp(set.eq_air + d, -6, 9);
         S.eq_air = set.eq_air; voices_eq(&S); set_dirty = 1; break;
-    case V_CAP_HARM: set_cap(CAP_HARM, clamp(set.cap_harm + 2 * d, 4, MAX_HARM)); break;
-    case V_WS_OS: set_cap(CAP_WSOS, d > 0); break;
-    case V_FB_ST: set_cap(CAP_FBST, d > 0); break;
     case V_CPU2: break;                  /* (a status: turning it changes nothing. Off, the first core carried both layers:
                                             twice its load, crackling) */
     case V_PEAK: ui.pf_peak_hold = 0; break;
@@ -4403,7 +4359,7 @@ static void draw_load(void)              /* the profiler: where each block's tim
 static void draw_footer(void)
 {
     cv_begin(240, 60, C_BLACK);
-    if (ui.page == PG_SETUP && (ui.sub[PG_SETUP] == SS_LOAD || ui.sub[PG_SETUP] == SS_LOAD2)) {
+    if (ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_LOAD) {
         /* the cuts, compact: each on its knob */
         const sub_t *sb = &SUB_SETUP[ui.sub[PG_SETUP]];
         int k;
@@ -4503,7 +4459,7 @@ static void draw_main(void)
         draw_perf_map();
     else if (ui.page == PG_HOME)
         draw_home();
-    else if (ui.page == PG_SETUP && (ui.sub[PG_SETUP] == SS_LOAD || ui.sub[PG_SETUP] == SS_LOAD2))
+    else if (ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_LOAD)
         draw_load();
     else if (ui.page == PG_PATCH)
         draw_patches();
