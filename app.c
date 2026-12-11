@@ -110,7 +110,8 @@ static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
 
 /* a patch: every parameter, the matrix, the macros, the locks and four scenes */
-#define PATCH_MAGIC 0x4D4E5049u          /* "MNPI": patch format with saved layer vocabularies */
+#define PATCH_MAGIC 0x4D4E5049u          /* in-memory patch image (MNPI) */
+#define PATCH_DISK_MAGIC 0x4D4E504Bu     /* compact flash image (MNPK), half-float matrix depths */
 #define PATCH_MAGIC_G 0x4D4E5047u        /* "MNPG" (1.0.6, 1.0.7): MNP9 with the patterns' 20, the colour's 12, the undertones' 4, Balance's 2
                                             and Dry after: read, its patterns moved to the new library */
 #define PATCH_MAGIC_F 0x4D4E5046u        /* "MNPF" (1.0.5): read, wet */
@@ -140,7 +141,27 @@ typedef struct {
     uint8_t vocab_count[NUM_LAYERS];
     uint8_t vocab_notes[NUM_LAYERS][16];
 } patch_t;
-typedef char patch_fits[sizeof(patch_t) <= PLAT_STORE_MAX ? 1 : -1];
+/* Flash stores the same patch fields, but each matrix depth is IEEE-754 binary16.
+   The live Synth/ModSlot representation remains float and is never quantized. */
+typedef struct { uint8_t src, dst; uint16_t depth; } patch_slot_disk_t;
+typedef struct {
+    uint32_t magic; uint16_t nparams, nslots; uint32_t seed;
+    uint8_t style, scene_set, rsv[2];
+    float p[NUM_PARAMS];
+    patch_slot_disk_t slot[MOD_SLOTS];
+    int8_t kpath[NUM_PARAMS][KNOB_WP];
+    float macro[NUM_MACRO];
+    uint8_t locked[NUM_SECTIONS];
+    uint16_t scene[NSCENE][NUM_PARAMS];
+    int8_t scene_macro[NSCENE][NUM_MACRO];
+    uint32_t vocab_mask[NUM_LAYERS];
+    uint8_t vocab_count[NUM_LAYERS];
+    uint8_t vocab_notes[NUM_LAYERS][16];
+} patch_disk_t;
+typedef char patch_slot_disk_fits[sizeof(patch_slot_disk_t) == 4u ? 1 : -1];
+typedef char patch_disk_slot_offset[offsetof(patch_t, slot) == offsetof(patch_disk_t, slot) ? 1 : -1];
+typedef char patch_disk_tail_size[(sizeof(patch_t) - offsetof(patch_t, kpath)) == (sizeof(patch_disk_t) - offsetof(patch_disk_t, kpath)) ? 1 : -1];
+typedef char patch_disk_fits[sizeof(patch_disk_t) <= PLAT_STORE_MAX ? 1 : -1];
 /* the older layouts, read and then laid out as patch_t (patch_up9, patch_upA): MNP9 and MNP8's (175 parameters),
    MNPA's (195) */
 #define PATCH_OLD(T, NP) typedef struct { \
@@ -154,14 +175,6 @@ PATCH_OLD(patchD_t, NUM_PARAMS_D);
 PATCH_OLD(patchE_t, NUM_PARAMS_E);
 PATCH_OLD(patchF_t, NUM_PARAMS_F);
 #undef PATCH_OLD
-/* The current pre-FBAM MNPI layout, including the fork's saved Vocabulary data. */
-typedef struct {
-    uint32_t magic; uint16_t nparams, nslots; uint32_t seed; uint8_t style, scene_set, rsv[2];
-    float p[NUM_PARAMS_N]; ModSlot slot[MOD_SLOTS]; int8_t kpath[NUM_PARAMS_N][KNOB_WP];
-    float macro[NUM_MACRO]; uint8_t locked[NUM_SECTIONS];
-    uint16_t scene[NSCENE][NUM_PARAMS_N]; int8_t scene_macro[NSCENE][NUM_MACRO];
-    uint32_t vocab_mask[NUM_LAYERS]; uint8_t vocab_count[NUM_LAYERS]; uint8_t vocab_notes[NUM_LAYERS][16];
-} patchN_t;
 static patch_t pbuf __attribute__((section(".pool")));                     /* the patch in flight: a save's copy, or a load the render takes */
 static patch_t undo_buf __attribute__((section(".pool")));                 /* the patch as it was before the last roll */
 static uint8_t undo_ok;
@@ -301,8 +314,6 @@ static void drain(void)                  /* audio interrupt, start of a block */
                     uint8_t voicing = pbuf.rsv[1] & 0x03u;
                     S.seq_chord_formula = formula < 13u ? formula : 0u;
                     S.seq_voicing = voicing < 3u ? voicing : 0u;
-                    S.layer[0].arp_mode = (pbuf.rsv[0] >> 4) & 0x07u;
-                    S.layer[1].arp_mode = (pbuf.rsv[1] >> 2) & 0x07u;
                 }
                 int l;
                 for (l = 0; l < NUM_LAYERS; l++) {
@@ -701,30 +712,107 @@ PATCH_UP(patch_upE, patchE_t, NUM_PARAMS_E)
 PATCH_UP(patch_upF, patchF_t, NUM_PARAMS_F)
 #undef PATCH_UP
 
-/* Upgrade a pre-FBAM MNPI patch in place, retaining its Vocabulary and all saved scenes/paths. */
-static void patch_upN(patch_t *p) {
-    unsigned char *b = (unsigned char *)p;
-    int i, k;
-    mv_up(b + offsetof(patch_t, scene_macro), b + offsetof(patchN_t, scene_macro),
-          sizeof(patchN_t) - offsetof(patchN_t, scene_macro));
-    for (k = NSCENE - 1; k >= 0; k--)
-        mv_up(b + offsetof(patch_t, scene) + (size_t)k * NUM_PARAMS * 2u,
-              b + offsetof(patchN_t, scene) + (size_t)k * NUM_PARAMS_N * 2u,
-              (size_t)NUM_PARAMS_N * 2u);
-    mv_up(b + offsetof(patch_t, locked), b + offsetof(patchN_t, locked), sizeof p->locked);
-    mv_up(b + offsetof(patch_t, macro), b + offsetof(patchN_t, macro), sizeof p->macro);
-    mv_up(b + offsetof(patch_t, kpath), b + offsetof(patchN_t, kpath), (size_t)NUM_PARAMS_N * KNOB_WP);
-    mv_up(b + offsetof(patch_t, slot), b + offsetof(patchN_t, slot), sizeof p->slot);
-    for (i = NUM_PARAMS_N; i < NUM_PARAMS; i++) {
-        float dv = g_param_meta[i].def;
-        p->p[i] = dv;
-        for (k = 0; k < KNOB_WP; k++) p->kpath[i][k] = 0;
-        for (k = 0; k < NSCENE; k++) p->scene[k][i] = (uint16_t)(dv * 65535.0f + 0.5f);
+/* IEEE-754 binary32 to binary16, round-to-nearest-even. */
+static uint16_t patch_float_to_half(float f)
+{
+    union { float f; uint32_t u; } v;
+    uint32_t sign, exp, mant, q, rem;
+    int e;
+    v.f = f;
+    sign = (v.u >> 16) & 0x8000u;
+    exp = (v.u >> 23) & 0xFFu;
+    mant = v.u & 0x7FFFFFu;
+    if (exp == 0xFFu)
+        return (uint16_t)(sign | 0x7C00u | (mant ? 0x0200u : 0u));
+    if (exp == 0u)
+        return (uint16_t)sign;
+    e = (int)exp - 127 + 15;
+    if (e >= 31)
+        return (uint16_t)(sign | 0x7C00u);
+    if (e <= 0) {
+        if (e < -10)
+            return (uint16_t)sign;
+        mant |= 0x800000u;
+        q = mant >> (14 - e);
+        rem = mant & ((1u << (14 - e)) - 1u);
+        if (rem > (1u << (13 - e)) ||
+            (rem == (1u << (13 - e)) && (q & 1u)))
+            q++;
+        return (uint16_t)(sign | q);
     }
-    for (k = 0; k < MOD_SLOTS; k++)
-        if (p->slot[k].src && p->slot[k].dst >= NUM_PARAMS_N)
-            p->slot[k].dst = (uint8_t)(p->slot[k].dst + (NUM_PARAMS - NUM_PARAMS_N));
-    p->nparams = NUM_PARAMS;
+    q = mant >> 13;
+    rem = mant & 0x1FFFu;
+    if (rem > 0x1000u || (rem == 0x1000u && (q & 1u))) {
+        q++;
+        if (q == 0x400u) {
+            q = 0u;
+            e++;
+            if (e >= 31)
+                return (uint16_t)(sign | 0x7C00u);
+        }
+    }
+    return (uint16_t)(sign | ((uint32_t)e << 10) | q);
+}
+
+/* IEEE-754 binary16 to binary32. */
+static float patch_half_to_float(uint16_t h)
+{
+    union { uint32_t u; float f; } v;
+    uint32_t sign = ((uint32_t)h & 0x8000u) << 16;
+    uint32_t exp = ((uint32_t)h >> 10) & 0x1Fu;
+    uint32_t mant = (uint32_t)h & 0x03FFu;
+    if (exp == 0u) {
+        if (!mant) {
+            v.u = sign;
+        } else {
+            int e = -14;
+            while (!(mant & 0x0400u)) { mant <<= 1; e--; }
+            mant &= 0x03FFu;
+            v.u = sign | ((uint32_t)(e + 127) << 23) | (mant << 13);
+        }
+    } else if (exp == 0x1Fu) {
+        v.u = sign | 0x7F800000u | (mant << 13);
+    } else {
+        v.u = sign | ((exp - 15u + 127u) << 23) | (mant << 13);
+    }
+    return v.f;
+}
+
+/* Compress in place. The smaller flash image occupies the beginning of patch_t;
+   moving the tail down avoids a second multi-kilobyte static buffer. */
+static void patch_pack(patch_t *p)
+{
+    unsigned char *b = (unsigned char *)p;
+    int i;
+    for (i = 0; i < MOD_SLOTS; i++) {
+        patch_slot_disk_t ds;
+        ds.src = p->slot[i].src;
+        ds.dst = p->slot[i].dst;
+        ds.depth = patch_float_to_half(p->slot[i].depth);
+        memcpy(b + offsetof(patch_disk_t, slot) + (size_t)i * sizeof ds, &ds, sizeof ds);
+    }
+    memmove(b + offsetof(patch_disk_t, kpath), b + offsetof(patch_t, kpath),
+            sizeof(*p) - offsetof(patch_t, kpath));
+    p->magic = PATCH_DISK_MAGIC;
+}
+
+/* Expand a compact flash image in place back into the live float ModSlot layout. */
+static void patch_unpack(patch_t *p)
+{
+    unsigned char *b = (unsigned char *)p;
+    int i;
+    memmove(b + offsetof(patch_t, kpath), b + offsetof(patch_disk_t, kpath),
+            sizeof(*p) - offsetof(patch_t, kpath));
+    for (i = MOD_SLOTS - 1; i >= 0; i--) {
+        patch_slot_disk_t ds;
+        memcpy(&ds, b + offsetof(patch_disk_t, slot) + (size_t)i * sizeof ds, sizeof ds);
+        uint8_t src = ds.src, dst = ds.dst;
+        uint16_t depth = ds.depth;
+        p->slot[i].src = src;
+        p->slot[i].dst = dst;
+        p->slot[i].depth = patch_half_to_float(depth);
+    }
+    p->magic = PATCH_MAGIC;
 }
 
 
@@ -784,20 +872,15 @@ static int patch_read_b(int slot, patch_t *p)   /* an MNPB patch, its drum-hit p
 }
 static int patch_read(int slot, patch_t *p)
 {
-    int n, l, i, sz;
-    if (slot < 0 || slot >= N_PATCH)
+    int n, l, i;
+    if (slot < 0 || slot >= N_PATCH || plat_store_size(patch_obj(slot)) != (int)sizeof(patch_disk_t))
         return 0;
-    sz = plat_store_size(patch_obj(slot));
-    if (sz != (int)sizeof *p && sz != (int)sizeof(patchN_t))
+    n = plat_store_load(patch_obj(slot), p, sizeof(patch_disk_t));
+    if (n != (int)sizeof(patch_disk_t) || p->magic != PATCH_DISK_MAGIC ||
+        p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
         return 0;
-    n = plat_store_load(patch_obj(slot), p, sizeof *p);
-    if (n == (int)sizeof(patchN_t) && p->magic == PATCH_MAGIC &&
-        p->nparams == NUM_PARAMS_N && p->nslots == MOD_SLOTS) {
-        patch_upN(p);
-    } else if (n != (int)sizeof *p) {
-        return 0;
-    }
-    if (p->magic != PATCH_MAGIC || p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
+    patch_unpack(p);
+    if (p->magic != PATCH_MAGIC)
         return 0;
     for (l = 0; l < NUM_LAYERS; l++) {
         uint32_t mask = 0;
@@ -913,7 +996,7 @@ void app_init(void)
     S.transport = 0;                     /* silent at power-on: PLAY starts the generators (the keys play at once) */
     for (i = 0; i < N_PATCH; i++) {
         uint32_t magic;
-        if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_MAGIC)
+        if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_DISK_MAGIC)
             patch_here |= 1ull << i;
     }
     if (set.last_patch >= 0)
@@ -940,10 +1023,6 @@ void app_init(void)
             uint8_t voicing = pbuf.rsv[1] & 0x03u;
             seq_formula_ui = formula < NUM_SEQ_CHORDS ? formula : 0u;
             seq_voicing_ui = voicing < NUM_SEQ_VOICINGS ? voicing : 0u;
-            S.layer[0].arp_mode = (pbuf.rsv[0] >> 4) & 0x07u;
-            S.layer[1].arp_mode = (pbuf.rsv[1] >> 2) & 0x07u;
-            seq_arp_ui[0] = S.layer[0].arp_mode;
-            seq_arp_ui[1] = S.layer[1].arp_mode;
         }
         S.seq_chord_formula = seq_formula_ui;
         S.seq_voicing = seq_voicing_ui;
@@ -2365,8 +2444,8 @@ static void fill_patch(patch_t *p)
     p->nslots = MOD_SLOTS;
     p->seed = S.seed;
     p->style = (uint8_t)S.style;
-    p->rsv[0] = (uint8_t)((seq_formula_ui & 0x0Fu) | ((seq_arp_ui[0] & 0x07u) << 4));
-    p->rsv[1] = (uint8_t)((seq_voicing_ui & 0x03u) | ((seq_arp_ui[1] & 0x07u) << 2));
+    p->rsv[0] = (uint8_t)(seq_formula_ui & 0x0Fu);
+    p->rsv[1] = (uint8_t)(seq_voicing_ui & 0x03u);
     memcpy(p->p, S.target, sizeof p->p);    /* the values set (a glide in progress, at its end) */
     if (ui.pend_id >= 0)
         p->p[ui.pend_id] = ui.pend_v;
@@ -2401,8 +2480,6 @@ static int load_from(const patch_t *src, int whole)
         uint8_t voicing = pbuf.rsv[1] & 0x03u;
         seq_formula_ui = formula < NUM_SEQ_CHORDS ? formula : 0u;
         seq_voicing_ui = voicing < NUM_SEQ_VOICINGS ? voicing : 0u;
-        seq_arp_ui[0] = (pbuf.rsv[0] >> 4) & 0x07u;
-        seq_arp_ui[1] = (pbuf.rsv[1] >> 2) & 0x07u;
     }
     return 1;
 }
@@ -2417,7 +2494,8 @@ static void patch_save(int slot)
     fill_patch(&pbuf);
     slot_name(slot, n);
     text_cat(t, n);
-    if (plat_store_save(patch_obj(slot), &pbuf, sizeof pbuf) == 0) {
+    patch_pack(&pbuf);
+    if (plat_store_save(patch_obj(slot), &pbuf, sizeof(patch_disk_t)) == 0) {
         patch_here |= 1ull << slot;
         set.last_patch = (int8_t)slot;
         save_settings();
