@@ -424,14 +424,15 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
         f->morph[c].ic1 = i1; f->morph[c].ic2 = i2;
     }
 
-    /* 4-6: delay, reverb, compressor and output, sample by sample (feedback paths) */
-    for (int t = 0; t < n; t++) {
-        float gd = g_gds[t];
-        float x[2] = {L[t], R[t]};
-        float yl = 0.f, yr = 0.f, rl = 0.f, rr = 0.f;
-        if (C.t_on && pre) {
-            yl = g_ayl[t]; yr = g_ayr[t];
-            float din = 0.5f * (x[0] + x[1]) * C.d_send + C.d_fb * g_afb[t];
+    /* 4. Stage 4: BBD delay and FDN reverb. Select the processing path once per block;
+       each feedback path still advances in the original sample order. */
+    if (C.t_on && pre) {
+        for (int t = 0; t < n; t++) {
+            float gd = g_gds[t];
+            float xL = L[t], xR = R[t];
+            float yl = g_ayl[t], yr = g_ayr[t];
+
+            float din = 0.5f * (xL + xR) * C.d_send + C.d_fb * g_afb[t];
             f->dlp2 += C.d_aa * (din - f->dlp2);
             f->dacc += g_drate;
             if (f->dacc >= 1.f) {
@@ -440,7 +441,7 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
                 f->dw = (f->dw + 1) & (DLN - 1);
             }
 
-            float rin = 0.5f * (x[0] + x[1]) * C.r_send + 0.5f * (yl + yr) * C.r_to;
+            float rin = 0.5f * (xL + xR) * C.r_send + 0.5f * (yl + yr) * C.r_to;
             if (C.r_freeze) rin = 0.f;
             float u;
             {   float *h = f->rv_h;
@@ -452,47 +453,67 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
                 h[3] = y1 - .47759225f * u;
             }
             if ((f->rv_ph ^= 1) != 0) rv_wr(f, g_av[t >> 1], rv_in(f, u, gd, AP_LEN));
-            rl = g_arl[t]; rr = g_arr[t];
+            yl += g_arl[t];
+            yr += g_arr[t];
+
+            L[t] = (xL * C.r_dry + yl) * DRIVE;
+            R[t] = (xR * C.r_dry + yr) * DRIVE;
+        }
+    } else if (C.t_on) {
+        /* Original sequential fallback, kept sample-for-sample. */
+        for (int t = 0; t < n; t++) {
+            float gd = g_gds[t];
+            float xL = L[t], xR = R[t];
+            float yl, yr, rl, rr;
+
+            /* 4a. BBD delay */
+            f->dD += 0.0004f * (C.d_D_tgt - f->dD);
+            float aa = C.d_aa;
+            float wc = (float)f->dw + f->dacc;
+            yl = rd16(f->dbuf, DLN, wc - 1.f - f->dD);
+            yr = rd16(f->dbuf, DLN, wc - 1.f - f->dD * C.d_tap);
+            f->dout_lp[0] += aa * (yl - f->dout_lp[0]); f->dout_lp[1] += aa * (yr - f->dout_lp[1]);
+            yl = f->dout_lp[0] + gd; yr = f->dout_lp[1] - gd;
+            float fbs = 0.5f * (yl + yr);
+            { float c = fbs * .6667f; c = c > 1.f ? 1.f : c < -1.f ? -1.f : c; fbs = c * (1.5f - .5f * c * c); }
+            f->dlp1 += C.d_tone_a * (fbs - f->dlp1);
+            f->dfb_hp += 0.011f * (f->dlp1 - f->dfb_hp);
+            float din = 0.5f * (xL + xR) * C.d_send + C.d_fb * (f->dlp1 - f->dfb_hp);
+            f->dlp2 += aa * (din - f->dlp2);
+            f->dacc += g_drate;
+            if (f->dacc >= 1.f) { f->dacc -= 1.f; f->dbuf[f->dw] = to16(f->dlp2); f->dw = (f->dw + 1) & (DLN - 1); }
+
+            /* 4b. FDN reverb, every other sample. */
+            float rin = 0.5f * (xL + xR) * C.r_send + 0.5f * (yl + yr) * C.r_to;
+            if (C.r_freeze) rin = 0.f;
+            float u;
+            {   float *h = f->rv_h;
+                float y1 = .03797304f * rin + h[0];
+                h[0] = .07594608f * rin + .4129187f * y1 + h[1]; h[1] = .03797304f * rin - .07900857f * y1;
+                u = y1 + h[2];
+                h[2] = 2.f * y1 + .56545007f * u + h[3];
+                h[3] = y1 - .47759225f * u;
+            }
+            if ((f->rv_ph ^= 1) != 0) {
+                float nl, nr; rv_step(f, u, (float)(t + 1) * (1.f / SUB), gd, AP_LEN, &nl, &nr);
+                rl = .5f * (f->rv_o[0] + nl); rr = .5f * (f->rv_o[1] + nr); f->rv_o[0] = nl; f->rv_o[1] = nr;
+            } else { rl = f->rv_o[0]; rr = f->rv_o[1]; }
             yl += rl; yr += rr;
-        } else if (C.t_on) {                                    /* original sequential fallback */
 
-        /* 4a. BBD delay */
-        f->dD += 0.0004f * (C.d_D_tgt - f->dD);
-        float aa = C.d_aa;
-        float wc = (float)f->dw + f->dacc;
-        yl = rd16(f->dbuf, DLN, wc - 1.f - f->dD);
-        yr = rd16(f->dbuf, DLN, wc - 1.f - f->dD * C.d_tap);
-        f->dout_lp[0] += aa * (yl - f->dout_lp[0]); f->dout_lp[1] += aa * (yr - f->dout_lp[1]);
-        yl = f->dout_lp[0] + gd; yr = f->dout_lp[1] - gd;   /* int16 reads are exact zeros: guard */
-        float fbs = 0.5f * (yl + yr);
-        { float c = fbs * .6667f; c = c > 1.f ? 1.f : c < -1.f ? -1.f : c; fbs = c * (1.5f - .5f * c * c); }  /* unity-slope soft clip */
-        f->dlp1 += C.d_tone_a * (fbs - f->dlp1);                 /* tone */
-        f->dfb_hp += 0.011f * (f->dlp1 - f->dfb_hp);             /* ~80 Hz high-pass */
-        float din = 0.5f * (x[0] + x[1]) * C.d_send + C.d_fb * (f->dlp1 - f->dfb_hp);
-        f->dlp2 += aa * (din - f->dlp2);                         /* anti-alias before write */
-        f->dacc += g_drate;
-        if (f->dacc >= 1.f) { f->dacc -= 1.f; f->dbuf[f->dw] = to16(f->dlp2); f->dw = (f->dw + 1) & (DLN - 1); }
-
-        /* 4b. FDN reverb, every other sample: the input through a 4-pole low-pass at 9 kHz (Butterworth: -14 dB at
-           12 kHz, -28 at 15: what is above 12 kHz would fold back down into the tail at half the rate; the [1 3 3 1]
-           it had let a 15 kHz tone back in at 9 kHz only 7 dB down), the output a straight line between steps */
-        float rin = 0.5f * (x[0] + x[1]) * C.r_send + 0.5f * (yl + yr) * C.r_to;
-        if (C.r_freeze) rin = 0.f;
-        float u;
-        {   float *h = f->rv_h;                                   /* (two biquads, transposed direct form II) */
-            float y1 = .03797304f * rin + h[0];
-            h[0] = .07594608f * rin + .4129187f * y1 + h[1]; h[1] = .03797304f * rin - .07900857f * y1;
-            u = y1 + h[2];
-            h[2] = 2.f * y1 + .56545007f * u + h[3]; h[3] = y1 - .47759225f * u;
+            L[t] = (xL * C.r_dry + yl) * DRIVE;
+            R[t] = (xR * C.r_dry + yr) * DRIVE;
         }
-        if ((f->rv_ph ^= 1) != 0) {
-            float nl, nr; rv_step(f, u, (float)(t + 1) * (1.f / SUB), gd, AP_LEN, &nl, &nr);
-            rl = .5f * (f->rv_o[0] + nl); rr = .5f * (f->rv_o[1] + nr); f->rv_o[0] = nl; f->rv_o[1] = nr;
-        } else { rl = f->rv_o[0]; rr = f->rv_o[1]; }
-        yl += rl; yr += rr;
+    } else {
+        /* Delay and reverb tails are inactive: Stage 4 is just the dry path. */
+        for (int t = 0; t < n; t++) {
+            L[t] = (L[t] * C.r_dry) * DRIVE;
+            R[t] = (R[t] * C.r_dry) * DRIVE;
         }
+    }
 
-        float oL = (x[0] * C.r_dry + yl) * DRIVE, oR = (x[1] * C.r_dry + yr) * DRIVE;
+    /* 5-6. Compressor, DC block, look-ahead limiter and soft clipper. */
+    for (int t = 0; t < n; t++) {
+        float oL = L[t], oR = R[t];
 
         /* 5. compressor: detector every sample, gain computer every 8 */
         float pk = fabs_(oL) > fabs_(oR) ? fabs_(oL) : fabs_(oR);
@@ -517,16 +538,15 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
         {
             float a0 = fabs_(o[0]), a1 = fabs_(o[1]), a = a0 > a1 ? a0 : a1;
             if (a > f->lim_pk) f->lim_pk = a;
-            if (++f->lim_n == 8) {                           /* a segment done: the window's peak, the target */
+            if (++f->lim_n == 8) {
                 f->lim_seg[f->lim_w >> 3 & (LIM_LA / 8 - 1)] = f->lim_pk; f->lim_pk = 0.f; f->lim_n = 0;
                 float m = 0.f; for (int k = 0; k < LIM_LA / 8; k++) if (f->lim_seg[k] > m) m = f->lim_seg[k];
-                f->lim_tgt = m > LIM_CEIL * .998f ? LIM_CEIL * .998f / m : 1.f;   /* a hair under: rounding never lands over */
+                f->lim_tgt = m > LIM_CEIL * .998f ? LIM_CEIL * .998f / m : 1.f;
             }
             float d0 = f->lim_d[0][f->lim_w], d1 = f->lim_d[1][f->lim_w];
             f->lim_d[0][f->lim_w] = o[0]; f->lim_d[1][f->lim_w] = o[1];
             f->lim_w = (f->lim_w + 1) & (LIM_LA - 1);
-            f->lim_g += (f->lim_tgt < f->lim_g ? .06f : .00008f) * (f->lim_tgt - f->lim_g);   /* (down over ~16 samples: still
-                                                                                       there before the peak, 64 ahead, and smoother) */
+            f->lim_g += (f->lim_tgt < f->lim_g ? .06f : .00008f) * (f->lim_tgt - f->lim_g);
             o[0] = d0 * f->lim_g; o[1] = d1 * f->lim_g;
         }
         for (int c = 0; c < 2; c++) {

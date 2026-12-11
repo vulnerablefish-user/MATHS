@@ -122,7 +122,9 @@ DSP_CTL static void l2_job(uint32_t m) {
     Synth *s = g_job_synth;
     uint32_t c0 = s->clock ? s->clock() : 0u;
     memset(s->l2_l, 0, sizeof(float) * m); memset(s->l2_r, 0, sizeof(float) * m);
-    memset(s->hit_l[1], 0, sizeof(float) * m); memset(s->hit_r[1], 0, sizeof(float) * m);
+    if (s->stem_render) {
+        memset(s->hit_l[1], 0, sizeof(float) * m); memset(s->hit_r[1], 0, sizeof(float) * m);
+    }
     DSP_FAR(layer_render)(s, 1, s->l2_l, s->l2_r, (int)m);
     uint32_t c1 = s->clock ? s->clock() : 0u;
     if (g_pre_c2) DSP_FAR(fx_pre)(s, (int)m);
@@ -161,6 +163,7 @@ void synth_build_now(Synth *s) {
 #define CLK() (s->clock ? s->clock() : 0u)
 
 static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n, SynthStemTap stem_tap) {
+    s->stem_render = (uint8_t)(stem_tap != 0);
     g_job_synth = s;
     uint32_t call0 = CLK();
     while (n > 0) {
@@ -199,7 +202,9 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
 
         float *L = s->sub_l, *R = s->sub_r;
         memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
-        memset(s->hit_l[0], 0, sizeof(float) * (size_t)m); memset(s->hit_r[0], 0, sizeof(float) * (size_t)m);
+        if (s->stem_render) {
+            memset(s->hit_l[0], 0, sizeof(float) * (size_t)m); memset(s->hit_r[0], 0, sizeof(float) * (size_t)m);
+        }
         DSP_FAR(layer_render)(s, 0, L, R, m);
         uint32_t c4a = CLK();
         if (pre && !g_pre_c2) DSP_FAR(fx_pre)(s, m);
@@ -220,26 +225,39 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
             float n1 = t1 > g1 ? (t1 - g1 > .16f ? g1 + .16f : t1) : (g1 - t1 > .16f ? g1 - .16f : t1);
             float n2 = t2 > g2 ? (t2 - g2 > .16f ? g2 + .16f : t2) : (g2 - t2 > .16f ? g2 - .16f : t2);
             float d1 = (n1 - g1) / (float)m, d2 = (n2 - g2) / (float)m;
+            float stem_g1 = 0.f, stem_g2 = 0.f;
+            if (s->stem_render) { stem_g1 = g1; stem_g2 = g2; }
             for (int t = 0; t < m; t++) {
                 g1 += d1; g2 += d2;
                 L[t] = L[t] * g1 + s->l2_l[t] * g2; R[t] = R[t] * g1 + s->l2_r[t] * g2;
-                s->stem_l1_l[t] = (s->sub_l[t] - s->hit_l[0][t]) * g1;
-                s->stem_l1_r[t] = (s->sub_r[t] - s->hit_r[0][t]) * g1;
-                s->stem_l2_l[t] = (s->l2_l[t] - s->hit_l[1][t]) * g2;
-                s->stem_l2_r[t] = (s->l2_r[t] - s->hit_r[1][t]) * g2;
-                s->stem_dr_l[t] = s->hit_l[0][t] * g1 + s->hit_l[1][t] * g2;
-                s->stem_dr_r[t] = s->hit_r[0][t] * g1 + s->hit_r[1][t] * g2;
+            }
+            if (s->stem_render) {
+                for (int t = 0; t < m; t++) {
+                    stem_g1 += d1; stem_g2 += d2;
+                    s->stem_l1_l[t] = (s->sub_l[t] - s->hit_l[0][t]) * stem_g1;
+                    s->stem_l1_r[t] = (s->sub_r[t] - s->hit_r[0][t]) * stem_g1;
+                    s->stem_l2_l[t] = (s->l2_l[t] - s->hit_l[1][t]) * stem_g2;
+                    s->stem_l2_r[t] = (s->l2_r[t] - s->hit_r[1][t]) * stem_g2;
+                    s->stem_dr_l[t] = s->hit_l[0][t] * stem_g1 + s->hit_l[1][t] * stem_g2;
+                    s->stem_dr_r[t] = s->hit_r[0][t] * stem_g1 + s->hit_r[1][t] * stem_g2;
+                }
             }
             s->lay_g[0] = n1; s->lay_g[1] = n2;
         }
         float e2 = 0;
+        float stem_duck = s->duck;
         for (int t = 0; t < m; t++) {
             s->duck += 0.004f * (s->duck_tgt - s->duck);
             L[t] *= s->duck; R[t] *= s->duck;
-            s->stem_l1_l[t] *= s->duck; s->stem_l1_r[t] *= s->duck;
-            s->stem_l2_l[t] *= s->duck; s->stem_l2_r[t] *= s->duck;
-            s->stem_dr_l[t] *= s->duck; s->stem_dr_r[t] *= s->duck;
             e2 += L[t] * L[t] + R[t] * R[t];
+        }
+        if (s->stem_render) {
+            for (int t = 0; t < m; t++) {
+                stem_duck += 0.004f * (s->duck_tgt - stem_duck);
+                s->stem_l1_l[t] *= stem_duck; s->stem_l1_r[t] *= stem_duck;
+                s->stem_l2_l[t] *= stem_duck; s->stem_l2_r[t] *= stem_duck;
+                s->stem_dr_l[t] *= stem_duck; s->stem_dr_r[t] *= stem_duck;
+            }
         }
         s->eng.env_follow += 0.05f * (e2 / (2.f * (float)m) * frsqrt(e2 / (2.f * (float)m) + 1e-20f) - s->eng.env_follow);
         /* never let a blow-up through: a NaN, or a sample past 1e4, puts the block's energy past 1e8 (or makes it a NaN),
@@ -247,9 +265,11 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
         if (!(e2 < 1e8f) && (!DSP_FAR(finite_block)(L, m) || !DSP_FAR(finite_block)(R, m))) {
             DSP_FAR(synth_silence)(s);
             memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
-            memset(s->stem_l1_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l1_r, 0, sizeof(float) * (size_t)m);
-            memset(s->stem_l2_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l2_r, 0, sizeof(float) * (size_t)m);
-            memset(s->stem_dr_l, 0, sizeof(float) * (size_t)m); memset(s->stem_dr_r, 0, sizeof(float) * (size_t)m);
+            if (s->stem_render) {
+                memset(s->stem_l1_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l1_r, 0, sizeof(float) * (size_t)m);
+                memset(s->stem_l2_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l2_r, 0, sizeof(float) * (size_t)m);
+                memset(s->stem_dr_l, 0, sizeof(float) * (size_t)m); memset(s->stem_dr_r, 0, sizeof(float) * (size_t)m);
+            }
         }
         if (stem_tap)
             stem_tap(s, (uint32_t)m);                    /* validated dry stems, before the master FX */

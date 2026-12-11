@@ -638,6 +638,7 @@ typedef struct Synth {
     float rkf[RH_NH];               /* pulse fractions, including the fixed off-beat */
     /* Performance-only bypass state for modulation routes 1-8; never part of patch_t. */
     uint8_t mod_bypass;               /* bit k: route k is bypassed */
+    uint8_t stem_render;              /* runtime: render stem-only drum splits only during recording */
 } Synth;
 
 /* API */
