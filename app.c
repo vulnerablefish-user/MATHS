@@ -1510,9 +1510,17 @@ static void value_text(int id, float n, char *b, int max)
         int pc = (int)(n * 100.0f + 0.5f);
         int_text(pc, t);
         text_cat(t, pc < 8 ? "%  straight" : pc > 58 && pc < 75 ? "%  triplet" : pc > 92 ? "%  hard" : "%");
-    } else if (id == P_RH_THREES && S.pulse_seed) {
-        text_cpy(t, "Pattern ", sizeof t);
-        { char u[8]; int_text(S.pulse_seed, u); text_cat(t, u); }
+    } else if (id == P_RH_THREES && S.pulse_seed) {     /* (1.0.15) Linear's drawn pulses: each fraction of the bar drawn
+                                                           (1/k: its k), the strongest (drawn the most) first */
+        int k, j, best, bk; uint8_t pk[RH_NH], cnt[33] = {0};
+        rhythm_pulses_of(S.pulse_seed, pk);
+        for (j = 0; j < RH_NH - 1; j++) if (pk[j] <= 32) cnt[pk[j]]++;
+        for (;;) {
+            for (best = 0, bk = 0, k = 1; k <= 32; k++) if (cnt[k] > best) { best = cnt[k]; bk = k; }
+            if (!best) break;
+            { char u[6]; if (t[0]) text_cat(t, "  "); int_text(bk, u); text_cat(t, u); }
+            cnt[bk] = 0;
+        }
     } else if (id == P_RH_THREES) {
         int pc = (int)(n * 100.0f + 0.5f);
         int_text(pc, t);
