@@ -4494,10 +4494,21 @@ static void lights(void)
     uint32_t midb = 0;
     uint32_t midk = (1u << 0) | (1u << 14);
 
-    if (ui.page >= PG_SCALE && ui.page <= PG_PAD)
-        b |= 1u << PAGES[ui.page].btn;
-    if (ui.page == PG_HOME || ui.page == PG_SETUP)
-        b |= 1u << B_HOME;
+    {
+        int p, s, locked;
+        uint32_t mask;
+        for (p = PG_SCALE; p <= PG_PAD; p++) {
+            mask = PAGES[p].secs;
+            locked = mask != 0u;
+            for (s = 0; s < NUM_SECTIONS; s++)
+                if ((mask & (1u << s)) && !S.locked[s])
+                    locked = 0;
+            if (locked)
+                b |= 1u << PAGES[p].btn;
+        }
+        if (S.locked[SEC_KNOBS])
+            b |= 1u << B_HOME;
+    }
     if (S.transport)
         b |= 1u << B_PLAY;
     else
