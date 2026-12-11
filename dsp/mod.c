@@ -196,6 +196,7 @@ DSP_CTL void mod_apply(Synth *s) {
     for (int i = 0; i < NUM_PARAMS; i++) s->mod[i] = s->base[i];
     for (int k = 0; k < MOD_SLOTS; k++) {
         const ModSlot *ms = &s->slot[k];
+        if (k < 8 && (s->mod_bypass & (1u << k))) continue;
         if (!ms->src || ms->src >= NUM_SRC) continue;
         float v = ms->depth * src[ms->src];
         if (ms->dst >= MOD_DST_KNOB) { if (ms->dst < MOD_NUM_DST) km[ms->dst - MOD_DST_KNOB] += v; continue; }

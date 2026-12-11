@@ -636,6 +636,8 @@ typedef struct Synth {
     uint8_t pulse_seed;             /* 0: fixed set; 1..255: drawn pulse fractions */
     uint8_t rk_for;                 /* seed currently represented by rkf */
     float rkf[RH_NH];               /* pulse fractions, including the fixed off-beat */
+    /* Performance-only bypass state for modulation routes 1-8; never part of patch_t. */
+    uint8_t mod_bypass;               /* bit k: route k is bypassed */
 } Synth;
 
 /* API */

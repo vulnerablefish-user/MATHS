@@ -202,7 +202,7 @@ static volatile uint8_t scene_busy;
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
-       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES };
+       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
 static cmd_t q[QN];
@@ -272,9 +272,21 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_SLOT:                     /* a matrix route: a the route, b source << 8 | destination, f the depth */
             if (c->a < MOD_SLOTS) {
                 ModSlot *m = &S.slot[c->a];
+                uint8_t old_src = m->src;
                 m->src = (uint8_t)(c->b >> 8);
                 m->dst = (uint8_t)c->b;
                 m->depth = c->f;
+                /* Empty/new routes always start enabled; edits to an existing route keep its performance state. */
+                if (c->a < 8u && (!old_src || !m->src))
+                    S.mod_bypass &= (uint8_t)~(1u << c->a);
+            }
+            break;
+        case C_MOD_BYPASS:
+            if (c->a < 8u) {
+                if (c->b)
+                    S.mod_bypass |= (uint8_t)(1u << c->a);
+                else
+                    S.mod_bypass &= (uint8_t)~(1u << c->a);
             }
             break;
         case C_LOAD: {
@@ -291,6 +303,15 @@ static void drain(void)                  /* audio interrupt, start of a block */
                     S.base[i] = pbuf.p[i];
             }
             memcpy(S.slot, pbuf.slot, sizeof S.slot);
+            if (c->a) {
+                /* A whole patch load starts every programmed route enabled. */
+                S.mod_bypass = 0;
+            } else {
+                /* Undo is not a performance-state restore; only discard bypasses for now-empty slots. */
+                for (i = 0; i < 8; i++)
+                    if (!S.slot[i].src || S.slot[i].src >= NUM_SRC)
+                        S.mod_bypass &= (uint8_t)~(1u << i);
+            }
             memcpy(S.kpath, pbuf.kpath, sizeof S.kpath);
             memcpy(S.macro, pbuf.macro, sizeof S.macro);
             memcpy(S.locked, pbuf.locked, sizeof S.locked);
@@ -1641,8 +1662,8 @@ static const sub_t SUB_GEN1[] = {
     {"Notes", {P_G1_BAL, P_KEY_PULL, _, _}},     /* (1.0.5: Balance; the keys' pull) */
 };
 static const sub_t SUB_METER[] = {           /* the rhythm and the drums it plays */
-    {"Groove", {P_RH_DENS, P_RH_SWING, P_RH_THREES, P_RH_FINE}},
     {"Patterns", {P_D1_PAT, P_D2_PAT, P_D3_PAT, P_D4_PAT}},       /* (1.0.5: each drum's line, or Linear) */
+    {"Groove", {P_RH_DENS, P_RH_SWING, P_RH_THREES, P_RH_FINE}},
     {"Pattern feel", {P_RH_GHOST, P_RH_FILL, P_RH_SWLEV, _}},
     {"Drums", {P_D1_DENS, P_D2_DENS, P_D3_DENS, P_D4_DENS}},
     {"Levels", {P_D1_LEVEL, P_D2_LEVEL, P_D3_LEVEL, P_D4_LEVEL}},
@@ -1769,6 +1790,9 @@ static struct {
     /* Shared Home Perform long-press mode: 0 none, 1 ENV, 2 SEQ. */
     uint8_t envseq_pending, envseq_mode, envseq_long, envseq_moved;
     uint32_t envseq_down_t, envseq_flash_t;
+    /* LFO: short tap navigates; a 450 ms Home hold exposes the route overlay. */
+    uint8_t lfo_pending, lfo_long;
+    uint32_t lfo_down_t;
     uint8_t envfx_pending, envfx_combo;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t map_tempo_show;
@@ -2799,6 +2823,23 @@ static void keys_in(uint32_t keys)
             }
             if (ui.seed_entry)
                 continue;                           /* ignore every further key until GLO is released */
+            if (ui.page == PG_HOME && ui.lfo_long && (btn & (1u << B_LFO))) {
+                int route;
+                for (route = 0; route < 8; route++)
+                    if (WK[route] == k)
+                        break;
+                if (route < 8) {
+                    if (!S.slot[route].src || S.slot[route].src >= NUM_SRC) {
+                        app_say("Route", "Empty slot");
+                    } else {
+                        int bypass = !(S.mod_bypass & (1u << route));
+                        if (cmd(C_MOD_BYPASS, (uint32_t)route, (uint32_t)bypass, 0.0f, 0))
+                            app_say("Route", bypass ? "Bypassed" : "Enabled");
+                    }
+                    ui.redraw = 1;
+                    continue;
+                }
+            }
             if (mod_play) {                         /* PLAY held: the performance keys */
                 ui.play_used = 1;
                 perf_key(perf_key_of(k), 1);
@@ -3026,6 +3067,14 @@ static void buttons_in(uint32_t btn)
                 ui.envfx_pending = 1;
                 break;
             }
+            if (b == B_LFO && ui.page == PG_HOME &&
+                !(btn & ((1u << B_REC) | (1u << B_SAVE)))) {
+                ui.lfo_pending = 1;
+                ui.lfo_long = 0;
+                ui.lfo_down_t = now;
+                ui.redraw = 1;
+                break;
+            }
             pg = page_of_button(b);
             if (pg < 0)
                 break;
@@ -3082,8 +3131,34 @@ static void buttons_in(uint32_t btn)
             ui.envseq_long = 0;
             ui.envseq_moved = 0;
             ui.envseq_flash_t = 0;
-            if (!was_long)
+            if (!was_long) {
+                if (which == 2u) ui.sub[PG_SEQ] = 0;
                 go_page(which == 1u ? PG_EXCITE : PG_SEQ);
+            }
+            ui.redraw = 1;
+        }
+    }
+
+    /* Any other button press cancels the pending LFO gesture, so its release
+       cannot override a page or action selected in the meantime. */
+    if (ui.lfo_pending && (down & ~(1u << B_LFO))) {
+        ui.lfo_pending = 0;
+        ui.lfo_long = 0;
+        ui.redraw = 1;
+    }
+    /* LFO: a short Home press opens the matrix; a 450 ms hold exposes eight performance routes. */
+    if (ui.lfo_pending) {
+        uint32_t bit = 1u << B_LFO;
+        if ((btn & bit) && !ui.lfo_long && now - ui.lfo_down_t >= 450u) {
+            ui.lfo_long = 1;
+            ui.redraw = 1;
+        }
+        if (up & bit) {
+            uint8_t was_long = ui.lfo_long;
+            ui.lfo_pending = 0;
+            ui.lfo_long = 0;
+            if (!was_long)
+                go_page(PG_LFO);
             ui.redraw = 1;
         }
     }
@@ -3635,11 +3710,11 @@ static void draw_header(void)
             {
                 const char *keys = KEYS_SHORT_N[set.keys_to & 3u];
                 int32_t keys_right = bx - 20;
-                int32_t keys_left = keys_right - text_w(&FONT_T, keys);
-                rtext(keys_right, 9, &FONT_T, keys, C_HI);
+                int32_t keys_left = keys_right - text_w(&FONT_B, keys);
+                rtext(keys_right, 7, &FONT_B, keys, C_WHITE);
                 char cpu[8];
                 int_text((int32_t)ui.pf_cpu, cpu);
-                rtext(keys_left - 5, 9, &FONT_T, cpu, C_HI);
+                rtext(keys_left - 5, 7, &FONT_B, cpu, C_WHITE);
             }
         }
     }
@@ -4572,6 +4647,35 @@ static void draw_footer(void)
     cv_blit(0, 180);
 }
 
+static void draw_mod_overlay(void)
+{
+    int i;
+    cv_begin(240, 144, C_BLACK);
+    cv_rect(1, 1, 238, 142, C_LINE);
+    cv_text(6, 3, &FONT_T, "MODULATION ROUTES", C_WHITE);
+    for (i = 0; i < 8; i++) {
+        const ModSlot *m = &S.slot[i];
+        int32_t x = 4 + (i & 1) * 118;
+        int32_t y = 19 + (i >> 1) * 30;
+        int empty = !m->src || m->src >= NUM_SRC;
+        int off = !empty && (S.mod_bypass & (1u << i));
+        uint16_t bg = empty ? C_LINE : off ? C_DIM : C_HI;
+        char n[4], dst[40];
+        cv_rect(x, y, 112, 27, bg);
+        int_text(i + 1, n);
+        cv_text(x + 3, y + 2, &FONT_T, n, empty ? C_GRAY : off ? C_WHITE : C_BLACK);
+        if (empty) {
+            cv_text(x + 23, y + 8, &FONT_XS, "Empty", C_GRAY);
+        } else {
+            mx_dst_name(m->dst, dst, sizeof dst);
+            clip_text(x + 22, y + 1, 66, &FONT_XS, MXS_N[m->src], off ? C_WHITE : C_BLACK);
+            rtext(x + 108, y + 1, &FONT_T, off ? "OFF" : "ON", off ? C_AMB : C_BLACK);
+            clip_text(x + 22, y + 14, 86, &FONT_XS, dst, off ? C_WHITE : C_BLACK);
+        }
+    }
+    cv_blit(0, 36);
+}
+
 static int perf_map_shown(void)
 {
     return ui.page == PG_HOME && (ui.btn >> B_PLAY & 1u) && ui.play_t && plat_ms() - ui.play_t > 150u;
@@ -4593,7 +4697,16 @@ static void draw_main(void)
 
 static void draw(void)
 {
-    if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
+    if (ui.page == PG_HOME && ui.lfo_long) {
+        if (ui.map_view) {
+            draw_full_map();
+            draw_mod_overlay();
+        } else {
+            draw_header();
+            draw_mod_overlay();
+            draw_footer();
+        }
+    } else if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
         draw_full_map();
     else {
         draw_header();
