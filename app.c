@@ -1706,7 +1706,6 @@ static const sub_t SUB_LFO[] = {             /* the matrix first: a route at a t
     {"LFO 6", {P_LFO6_RATE, P_LFO6_SHAPE, P_LFO6_SYNC, P_LFO_COUPLE}},
 };
 static const sub_t SUB_FX[] = {
-    {"Fuzz", {P_FZ_MIX, P_FZ_SUSTAIN, P_FZ_TONE, _}},
     {"Filter", {P_FLT_CUT, P_FLT_RES, P_FLT_MORPH, _}},
     {"Delay", {P_DL_SEND, P_DL_TIME, P_DL_FB, P_DL_TONE}},
     {"Delay 2", {P_DL_TAP, P_DL_TO_RV, _, _}},

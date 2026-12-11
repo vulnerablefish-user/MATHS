@@ -1,15 +1,8 @@
 /*
  * Effects chain:
- *   fuzz -> filter (low-pass / band-pass / high-pass, one resonant state-variable filter)
+ *   filter (low-pass / band-pass / high-pass, one resonant state-variable filter)
  *   -> [dry | BBD delay send | FDN reverb send] -> drive -> bus compressor -> master
  *   -> DC block -> look-ahead peak limiter (ceiling -0.5 dBFS) -> soft clip for whatever still gets past it
- *
- * The fuzz is after the Big Muff: a 60 Hz high-pass, two cascaded gain stages each into a soft clipper (a little
- * asymmetric, like a diode pair) with a 5.5 kHz low-pass and a 90 Hz high-pass between them, then the tone control:
- * a blend from a 500 Hz low-pass to a 1.4 kHz high-pass, the scoop in the middle. Sustain is the first stage's
- * gain (24 to 52 dB). It acts on the whole mix, so it makes sum and difference tones between the notes: on a just
- * scale those land back on the harmonic series, which is why it suits this instrument. At the sample rate (v8 build F:
- * the 2x oversampling was cut for the device's budget; what the clippers make above 22 kHz folds down, softly).
  *
  * The reverb runs at half the sample rate (build F, for the budget): its input through a [1 3 3 1] low-pass, every
  * other sample, its output joined up by a straight line. Line lengths and pre-delay in half-rate steps.
@@ -34,7 +27,6 @@ static const float DL_DIV[10] = {.25f, 1.f/3, .375f, .5f, 2.f/3, .75f, 1.f, 4.f/
 static const float DL_TAPS[5] = {1.f, .75f, 2.f/3, .5f, .8f};
 /* coefficient block, refreshed per tick */
 static struct {
-    float fz_g1, fz_mix, fz_tone, fz_hp, fz_lp, fz_hp2, fz_tl, fz_th;
     float m_a1, m_a2, m_a3, m_k, m_wl, m_wb, m_wh, m_wd;   /* (m_wd: the dry signal's share, while Dry fades in or out) */
     int fx_on, t_on;                               /* (1.0.6) the filter runs (fxw > 0); the delay and the reverb run */
     float d_send, d_fb, d_tone_a, d_D_tgt, d_rate_tgt, d_tap, d_aa;
@@ -108,7 +100,7 @@ DSP_CTL static void fx_update_far(Synth *s) {
     /* (1.0.6) an effect set where it does nothing is not run (a Dry roll sets them so; turned up, they run as ever):
        the filter wide open, low-pass, no resonance - it glides out and back over ~30 ms (fxw), and starts again from
        silence; the delay and the reverb with nothing sent (nor frozen) - once their tails have died away, then they
-       start from silence when something is sent again. (The fuzz at no mix: never was run.) */
+       start from silence when something is sent again. */
     {   float w = f->fxw, tg = pnorm(s, P_FLT_CUT) >= .995f && pnorm(s, P_FLT_RES) <= .005f && pnorm(s, P_FLT_MORPH) <= .005f ? 0.f : 1.f;
         if (tg > w) { if (w <= 0.f) memset(f->morph, 0, sizeof f->morph); w += .05f; if (w > 1.f) w = 1.f; }
         else if (tg < w) { w -= .05f; if (w < 0.f) w = 0.f; }
@@ -136,14 +128,6 @@ DSP_CTL static void svf_coef(float fc, float k, float *a1, float *a2, float *a3)
 
 DSP_CTL void fx_update(Synth *s) {
     Fx *f = &s->fx;
-    /* fuzz: the stages' gains and their one-pole filters at the rate they run at (2x, or 1x if the profiler says) */
-    {   float k = -TWO_PI / SR * 1.4427f;
-        C.fz_g1 = 16.f * fexp2(4.65f * pnorm(s, P_FZ_SUSTAIN));          /* x16 .. x400 on a mix that peaks near 0.2 */
-        C.fz_mix = pnorm(s, P_FZ_MIX); C.fz_tone = pnorm(s, P_FZ_TONE);
-        C.fz_hp = 1.f - fexp2(k * 60.f); C.fz_lp = 1.f - fexp2(k * 5500.f); C.fz_hp2 = 1.f - fexp2(k * 90.f);
-        C.fz_tl = 1.f - fexp2(k * 500.f); C.fz_th = 1.f - fexp2(k * 1400.f);
-    }
-
     /* the filter: low-pass at 0, band-pass at 1/2, high-pass at 1, blended between */
     float res = pval(s, P_FLT_RES), m = pnorm(s, P_FLT_MORPH);
     C.m_k = 2.f - 1.9f * res;
@@ -230,19 +214,6 @@ DSP_INL float svf_run(Svf *z, float v0, float a1, float a2, float a3, float *lp,
     return v1;
 }
 
-/* one (oversampled) sample through the fuzz */
-DSP_INL float fz_clip(float x) { return x > 0.f ? ftanh(x) : .9f * ftanh(x * 1.1111f); }
-DSP_INL float shape(Fx *f, float x, int c) {
-    f->fz_hp[c] += C.fz_hp * (x - f->fz_hp[c]); x -= f->fz_hp[c];
-    float y = fz_clip(x * C.fz_g1);
-    f->fz_l1[c] += C.fz_lp * (y - f->fz_l1[c]); y = f->fz_l1[c];
-    f->fz_h1[c] += C.fz_hp2 * (y - f->fz_h1[c]); y -= f->fz_h1[c];
-    y = fz_clip(y * 6.f);
-    f->fz_l2[c] += C.fz_lp * (y - f->fz_l2[c]); y = f->fz_l2[c];
-    f->fz_tl[c] += C.fz_tl * (y - f->fz_tl[c]);
-    f->fz_thx[c] += C.fz_th * (y - f->fz_thx[c]);
-    return ((1.f - C.fz_tone) * f->fz_tl[c] + C.fz_tone * .8f * (y - f->fz_thx[c])) * .13f;
-}
 /* (1.0.7) The delay's and the reverb's memories: 16-bit floats in int16s, the FPU doing the work. They were 16-bit
    integers at a fixed scale, where the signal used about 1/30 of the range: a rounding hiss about 71 dB under the
    output for as long as a tail rang. A float's rounding stays about 66 dB under each value it keeps, so it falls with
@@ -394,24 +365,10 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
     }
     for (int t = 0; t < n; t++) { float g = g_gds[t]; L[t] += g; R[t] -= g; }
 
-    /* Stages 1-3 run over the whole block, one stage (and one channel, one band) at a time, so each filter's
-       state stays in registers through its loop. Each is causal and independent: the output is the same as
-       running them sample by sample. */
+    /* The filter runs over the whole block, one channel at a time, so its state stays in registers through the loop.
+       It is causal and independent: the output is the same as running it sample by sample. */
 
-    /* 1. fuzz, at the sample rate (the 2x oversampling is gone: it cost more than it was heard) */
-    if (C.fz_mix > 0.002f) {
-        float mix = C.fz_mix;
-        for (int c = 0; c < 2; c++) {
-            float *X = c ? R : L, dx = f->dc_x[c], dy = f->dc_y[c];
-            for (int t = 0; t < n; t++) {
-                float w = shape(f, X[t], c), dc = w - dx + .995f * dy; dx = w; dy = dc;
-                X[t] += mix * (dc - X[t]);
-            }
-            f->dc_x[c] = dx; f->dc_y[c] = dy;
-        }
-    }
-
-    /* 2. the filter (LP / BP / HP blend), per channel over the block (wide open: not run; gliding: the dry signal's share) */
+    /* 1. the filter (LP / BP / HP blend), per channel over the block (wide open: not run; gliding: the dry signal's share) */
     if (C.fx_on) for (int c = 0; c < 2; c++) {
         float *X = c ? R : L, i1 = f->morph[c].ic1, i2 = f->morph[c].ic2;
         float a1 = C.m_a1, a2 = C.m_a2, a3 = C.m_a3, k = C.m_k, wl = C.m_wl, wb = C.m_wb * C.m_k, wh = C.m_wh, wd = C.m_wd;
@@ -424,7 +381,7 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
         f->morph[c].ic1 = i1; f->morph[c].ic2 = i2;
     }
 
-    /* 4. Stage 4: BBD delay and FDN reverb. Select the processing path once per block;
+    /* 2. Stage 2: BBD delay and FDN reverb. Select the processing path once per block;
        each feedback path still advances in the original sample order. */
     if (C.t_on && pre) {
         for (int t = 0; t < n; t++) {
@@ -466,7 +423,7 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
             float xL = L[t], xR = R[t];
             float yl, yr, rl, rr;
 
-            /* 4a. BBD delay */
+            /* 2a. BBD delay */
             f->dD += 0.0004f * (C.d_D_tgt - f->dD);
             float aa = C.d_aa;
             float wc = (float)f->dw + f->dacc;
@@ -483,7 +440,7 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
             f->dacc += g_drate;
             if (f->dacc >= 1.f) { f->dacc -= 1.f; f->dbuf[f->dw] = to16(f->dlp2); f->dw = (f->dw + 1) & (DLN - 1); }
 
-            /* 4b. FDN reverb, every other sample. */
+            /* 2b. FDN reverb, every other sample. */
             float rin = 0.5f * (xL + xR) * C.r_send + 0.5f * (yl + yr) * C.r_to;
             if (C.r_freeze) rin = 0.f;
             float u;
@@ -504,18 +461,18 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
             R[t] = (xR * C.r_dry + yr) * DRIVE;
         }
     } else {
-        /* Delay and reverb tails are inactive: Stage 4 is just the dry path. */
+        /* Delay and reverb tails are inactive: Stage 2 is just the dry path. */
         for (int t = 0; t < n; t++) {
             L[t] = (L[t] * C.r_dry) * DRIVE;
             R[t] = (R[t] * C.r_dry) * DRIVE;
         }
     }
 
-    /* 5-6. Compressor, DC block, look-ahead limiter and soft clipper. */
+    /* 3-4. Compressor, DC block, look-ahead limiter and soft clipper. */
     for (int t = 0; t < n; t++) {
         float oL = L[t], oR = R[t];
 
-        /* 5. compressor: detector every sample, gain computer every 8 */
+        /* 3. compressor: detector every sample, gain computer every 8 */
         float pk = fabs_(oL) > fabs_(oR) ? fabs_(oL) : fabs_(oR);
         f->cenv += (pk > f->cenv ? C.c_att : C.c_rel) * (pk - f->cenv);
         if ((f->ccount++ & 7) == 0) {
@@ -529,7 +486,7 @@ DSP_RAM void fx_process(Synth *s, float *L, float *R, int n, float trig_env) {
         float g = (1.f + C.c_mix * (f->cgain - 1.f)) * C.master;
         oL *= g; oR *= g;
 
-        /* 6. DC block, then the look-ahead limiter, then a soft clip for the rare over */
+        /* 4. DC block, then the look-ahead limiter, then a soft clip for the rare over */
         float o[2] = {oL, oR};
         for (int c = 0; c < 2; c++) {
             float dc = o[c] - f->odc_x[c] + .9957166f * f->odc_y[c]; f->odc_x[c] = o[c]; f->odc_y[c] = dc;
