@@ -1790,9 +1790,8 @@ static struct {
     /* Shared Home Perform long-press mode: 0 none, 1 ENV, 2 SEQ. */
     uint8_t envseq_pending, envseq_mode, envseq_long, envseq_moved;
     uint32_t envseq_down_t, envseq_flash_t;
-    /* LFO: short tap navigates; a 450 ms Home hold exposes the route overlay. */
-    uint8_t lfo_pending, lfo_long;
-    uint32_t lfo_down_t, lfo_release_t; /* debounce a transient false release sample */
+    /* LFO: PLAY-style held-button timestamp; short tap navigates, 450 ms hold shows routes. */
+    uint32_t lfo_t;
     uint8_t envfx_pending, envfx_combo;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t map_tempo_show;
@@ -2124,10 +2123,9 @@ static void mx_edit(int it, int32_t det)
 static void item_name(int it, char *b, int max)
 {
     static const char *const N[] = {"Color theme", "Velocity", "MIDI channel", "Notes", "Bluetooth",
-                                    "Device", "Connection", "Reconnect at power-on", "Layer 2 voices", "Oscillators a layer",
-                                    "Layer 1 voices", "Fuzz 2x oversampling", "Reverb rate", "Second core",
-                                    "Peak", "Style", "Partials", "Keys play", "Route", "Source", "Destination",
-                                    "Depth", "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
+                                    "Device", "Connection", "Reconnect at power-on", "Second core", "Peak",
+                                    "Style", "Keys play", "Route", "Source", "Destination", "Depth",
+                                    "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
                                     "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode"};
@@ -2797,6 +2795,13 @@ static int page_of_button(uint32_t b)
     return -1;
 }
 
+/* LFO uses PLAY's direct held-button/timestamp test; no separate pending or debounce state. */
+static int lfo_overlay_shown(void)
+{
+    return ui.page == PG_HOME && (ui.btn >> B_LFO & 1u) && ui.lfo_t &&
+           (uint32_t)(plat_ms() - ui.lfo_t) >= 450u;
+}
+
 /* ------------------------------------------------------------------ input --- */
 static void keys_in(uint32_t keys)
 {
@@ -2823,7 +2828,7 @@ static void keys_in(uint32_t keys)
             }
             if (ui.seed_entry)
                 continue;                           /* ignore every further key until GLO is released */
-            if (ui.page == PG_HOME && ui.lfo_long && (btn & (1u << B_LFO))) {
+            if (lfo_overlay_shown()) {
                 int route;
                 for (route = 0; route < 8; route++)
                     if (WK[route] == k)
@@ -3069,10 +3074,7 @@ static void buttons_in(uint32_t btn)
             }
             if (b == B_LFO && ui.page == PG_HOME &&
                 !(btn & ((1u << B_REC) | (1u << B_SAVE)))) {
-                ui.lfo_pending = 1;
-                ui.lfo_long = 0;
-                ui.lfo_down_t = now;
-                ui.lfo_release_t = 0;
+                ui.lfo_t = now;
                 ui.redraw = 1;
                 break;
             }
@@ -3140,34 +3142,16 @@ static void buttons_in(uint32_t btn)
         }
     }
 
-    /* Any other button press cancels the pending LFO gesture, so its release
-       cannot override a page or action selected in the meantime. */
-    if (ui.lfo_pending && (down & ~(1u << B_LFO))) {
-        ui.lfo_pending = 0;
-        ui.lfo_long = 0;
-        ui.lfo_release_t = 0;
+    /* Match PLAY: another panel-button press cancels this standalone gesture. */
+    if (ui.lfo_t && (down & ~(1u << B_LFO))) {
+        ui.lfo_t = 0;
         ui.redraw = 1;
     }
-    /* LFO: debounce release so a transient false button sample cannot dismiss the overlay. */
-    if (ui.lfo_pending) {
-        uint32_t bit = 1u << B_LFO;
-        if (btn & bit) {
-            ui.lfo_release_t = 0;
-            if (!ui.lfo_long && now - ui.lfo_down_t >= 450u) {
-                ui.lfo_long = 1;
-                ui.redraw = 1;
-            }
-        } else if (!ui.lfo_release_t) {
-            ui.lfo_release_t = now;
-        } else if (now - ui.lfo_release_t >= 80u) {
-            uint8_t was_long = ui.lfo_long;
-            ui.lfo_pending = 0;
-            ui.lfo_long = 0;
-            ui.lfo_release_t = 0;
-            if (!was_long)
-                go_page(PG_LFO);
-            ui.redraw = 1;
-        }
+    if (up & (1u << B_LFO)) {
+        if (ui.lfo_t && now - ui.lfo_t < 450u)
+            go_page(PG_LFO);
+        ui.lfo_t = 0;
+        ui.redraw = 1;
     }
 
     /* A standalone FX tap on Home navigates after the combo window closes. */
@@ -4704,7 +4688,7 @@ static void draw_main(void)
 
 static void draw(void)
 {
-    if (ui.page == PG_HOME && ui.lfo_long) {
+    if (lfo_overlay_shown()) {
         if (ui.map_view) {
             draw_full_map();
             draw_mod_overlay();
@@ -4889,14 +4873,19 @@ void app_frame(void)
     /* the screen: everything when something changed; between, only what moves (the surface on Perform while it plays, 10 times a
        second) and a knob's highlight going out */
     {
-        static uint8_t map_was;
+        static uint8_t map_was, lfo_was;
         uint32_t k, hot = 0;
         uint8_t map = (uint8_t)perf_map_shown();
+        uint8_t lfo = (uint8_t)lfo_overlay_shown();
         for (k = 0; k < 4u; k++)
             if (ui.edit_t[k] && now - ui.edit_t[k] >= 600u && now - ui.edit_t[k] < 700u)
                 hot = 1;
         if (map != map_was) {
             map_was = map;
+            ui.redraw = 1;
+        }
+        if (lfo != lfo_was) {
+            lfo_was = lfo;
             ui.redraw = 1;
         }
         /* while a Bluetooth link is being made, the screen goes out a part at a time (header, middle, footer: one a
