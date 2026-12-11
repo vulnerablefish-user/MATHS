@@ -111,7 +111,7 @@ int manifold_bt_on(void) { return set.bt_on; }
 
 /* a patch: every parameter, the matrix, the macros, the locks and four scenes */
 #define PATCH_MAGIC 0x4D4E5049u          /* in-memory patch image (MNPI) */
-#define PATCH_DISK_MAGIC 0x4D4E504Bu     /* compact flash image (MNPK), half-float matrix depths */
+#define PATCH_DISK_MAGIC 0x4D4E5032u     /* compact flash image (MNP2), half-float matrix depths + pulse seed */
 #define PATCH_MAGIC_G 0x4D4E5047u        /* "MNPG" (1.0.6, 1.0.7): MNP9 with the patterns' 20, the colour's 12, the undertones' 4, Balance's 2
                                             and Dry after: read, its patterns moved to the new library */
 #define PATCH_MAGIC_F 0x4D4E5046u        /* "MNPF" (1.0.5): read, wet */
@@ -129,7 +129,7 @@ typedef struct {
     uint32_t magic;
     uint16_t nparams, nslots;
     uint32_t seed;
-    uint8_t style, scene_set, rsv[2];
+    uint8_t style, scene_set, rsv[2], pulse_seed;
     float p[NUM_PARAMS];
     ModSlot slot[MOD_SLOTS];
     int8_t kpath[NUM_PARAMS][KNOB_WP];
@@ -146,7 +146,7 @@ typedef struct {
 typedef struct { uint8_t src, dst; uint16_t depth; } patch_slot_disk_t;
 typedef struct {
     uint32_t magic; uint16_t nparams, nslots; uint32_t seed;
-    uint8_t style, scene_set, rsv[2];
+    uint8_t style, scene_set, rsv[2], pulse_seed;
     float p[NUM_PARAMS];
     patch_slot_disk_t slot[MOD_SLOTS];
     int8_t kpath[NUM_PARAMS][KNOB_WP];
@@ -202,7 +202,7 @@ static volatile uint8_t scene_busy;
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_TRANSPORT, C_CAP, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
-       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING };
+       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES };
 enum { CAP_PAD, CAP_UNI, CAP_NODES, CAP_WSOS, CAP_FBST, CAP_CPU2, CAP_HARM };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
@@ -269,6 +269,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
             else if (c->a == 1u) S.seq_voicing = c->b < 3u ? (uint8_t)c->b : 0u;
             else if (c->a == 2u && c->u < NUM_LAYERS) S.layer[c->u].arp_mode = c->b < 8u ? (uint8_t)c->b : 0u;
             break;
+        case C_PULSES: S.pulse_seed = c->a; break;
         case C_VOCAB:
             if (c->a < NUM_LAYERS) {
                 S.layer[c->a].vocab_mask = c->u;
@@ -309,6 +310,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
             memcpy(S.macro, pbuf.macro, sizeof S.macro);
             memcpy(S.locked, pbuf.locked, sizeof S.locked);
             if (c->a) {
+                S.pulse_seed = pbuf.pulse_seed;
                 {
                     uint8_t formula = pbuf.rsv[0] & 0x0Fu;
                     uint8_t voicing = pbuf.rsv[1] & 0x03u;
@@ -1031,6 +1033,7 @@ void app_init(void)
         S.seq_chord_formula = seq_formula_ui;
         S.seq_voicing = seq_voicing_ui;
         S.style = pbuf.style;
+        S.pulse_seed = pbuf.pulse_seed;
         S.seed = pbuf.seed;
         synth_restart(&S, pbuf.seed);
         scenes_from(&pbuf);
@@ -1214,7 +1217,7 @@ static void param_name(int id, char *b, int max)
     case P_TEMPER: n = "Temper"; break;
     case P_RH_ENGINE: n = "Rhythm"; break;
     case P_RH_DENS: n = "Density"; break;
-    case P_RH_THREES: n = "Threes"; break;
+    case P_RH_THREES: n = S.pulse_seed ? "Pulses" : "Threes"; break;
     case P_RH_FINE: n = "Fine"; break;
     case P_RH_SWING: n = "Swing"; break;
     case P_RH_TURN: n = "Turn"; break;
@@ -1516,6 +1519,9 @@ static void value_text(int id, float n, char *b, int max)
         int pc = (int)(n * 100.0f + 0.5f);
         int_text(pc, t);
         text_cat(t, pc < 8 ? "%  straight" : pc > 58 && pc < 75 ? "%  triplet" : pc > 92 ? "%  hard" : "%");
+    } else if (id == P_RH_THREES && S.pulse_seed) {
+        text_cpy(t, "Pattern ", sizeof t);
+        { char u[8]; int_text(S.pulse_seed, u); text_cat(t, u); }
     } else if (id == P_RH_THREES) {
         int pc = (int)(n * 100.0f + 0.5f);
         int_text(pc, t);
@@ -2107,6 +2113,8 @@ static float item_value(int it, char *b, int max)
     b[0] = 0;
     if (it >= 0 && it < NUM_PARAMS) {
         value_text(it, norm_of(it), b, max);
+        if (it == P_RH_THREES && S.pulse_seed)
+            return (float)(S.pulse_seed - 1u) / 254.0f;
         return norm_of(it);
     }
     switch (it) {
@@ -2349,6 +2357,16 @@ static void edit_item(int it, int32_t det)
     int d = det > 0 ? 1 : -1;
     if (it < 0)
         return;
+    if (it == P_RH_THREES && S.pulse_seed) {
+        int next = (int)S.pulse_seed + (det > 0 ? 1 : -1);
+        if (next < 1) next = 255;
+        if (next > 255) next = 1;
+        S.pulse_seed = (uint8_t)next;
+        cmd(C_PULSES, (uint32_t)S.pulse_seed, 0, 0.0f, 0);
+        scene_cur = 0xFF;
+        item_say(it);
+        return;
+    }
     if (it < NUM_PARAMS) {
         edit_param(it, det);
         item_say(it);
@@ -2448,6 +2466,7 @@ static void fill_patch(patch_t *p)
     p->nslots = MOD_SLOTS;
     p->seed = S.seed;
     p->style = (uint8_t)S.style;
+    p->pulse_seed = S.pulse_seed;
     p->rsv[0] = (uint8_t)(seq_formula_ui & 0x0Fu);
     p->rsv[1] = (uint8_t)(seq_voicing_ui & 0x03u);
     memcpy(p->p, S.target, sizeof p->p);    /* the values set (a glide in progress, at its end) */
