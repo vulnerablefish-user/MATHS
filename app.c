@@ -3565,7 +3565,16 @@ static void draw_header(void)
         clip_text(x + 8, 7, 232 - x - 8, &FONT_S, ui.msg[1], C_HI);
     } else {
         const page_t *pg = &PAGES[ui.page];
-        x = cv_text(8, 7, &FONT_B, pg->name, C_WHITE);
+        if (ui.page == PG_HOME) {
+            char seed[12], surface[24];
+            int_text((int32_t)S.seed, seed);
+            x = cv_text(8, 7, &FONT_B, "#", C_WHITE);
+            x = cv_text(x, 7, &FONT_B, seed, C_WHITE);
+            value_text(P_SURFACE, S.base[P_SURFACE], surface, sizeof surface);
+            x = cv_text(x + 8, 7, &FONT_B, surface, C_HI);
+        } else {
+            x = cv_text(8, 7, &FONT_B, pg->name, C_WHITE);
+        }
         if (ui.page != PG_HOME && pg->sub)
             x = cv_text(x + 8, 7, &FONT_S, pg->sub[ui.sub[ui.page]].name, C_HI);
         if (ui.page == PG_PATCH)
@@ -3819,7 +3828,7 @@ static void draw_macro_knob(int32_t cx, float value, float mod,
             &FONT_T, label, C_WHITE);
 }
 
-/* Perform's rotating information slot: 0 Style, 1 Seed, 2 Motions, 3 Surface. */
+/* Perform's rotating information slot: 0 Style, 1 Motions. */
 static uint8_t home_info_index;
 
 /* HOME_ENVELOPE_TRACES_V1: UI-only history of the per-point envelope outputs. */
@@ -3967,12 +3976,7 @@ static void draw_home(void)
     /* Rotating information stripe, centred above the performance-key chips. */
     if (home_info_index == 0) {
         home_style_text(S.style, t, sizeof t);
-    } else if (home_info_index == 1) {
-        char u[12];
-        text_cpy(t, "#", sizeof t);
-        int_text((int32_t)S.seed, u);
-        text_cat(t, u);
-    } else if (home_info_index == 2) {
+    } else {
         /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
         int mi = gen_modulator(&S);
         if (mi < 0) {
@@ -3985,8 +3989,6 @@ static void draw_home(void)
             text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
             text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
         }
-    } else {
-        value_text(P_SURFACE, S.base[P_SURFACE], t, sizeof t);
     }
     {
         int32_t tw = text_w(&FONT_B, t);
@@ -3994,8 +3996,7 @@ static void draw_home(void)
         if (tx < 0) tx = 0;
         clip_text(tx, 101, 240 - tx, &FONT_B, t,
                   home_info_index == 0 ? C_GRAY :
-                  home_info_index == 1 ? C_WHITE :
-                  home_info_index == 2 ? (ui.mute[2] ? C_DIM : C_AMB) : C_HI);
+                  (ui.mute[2] ? C_DIM : C_AMB));
     }
 
     /* Nine uniform slots; the scene indicator occupies the centre position. */
@@ -4678,7 +4679,7 @@ void app_frame(void)
             home_info_t = now;
         } else if ((uint32_t)(now - home_info_t) >= 1500u) {
             home_info_t = now;
-            home_info_index = (uint8_t)((home_info_index + 1u) % 4u);
+            home_info_index = (uint8_t)((home_info_index + 1u) % 2u);
             home_info_changed = 1;
         }
     } else {
