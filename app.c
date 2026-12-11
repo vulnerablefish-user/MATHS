@@ -1765,6 +1765,7 @@ static struct {
     /* Shared Home Perform long-press mode: 0 none, 1 ENV, 2 SEQ. */
     uint8_t envseq_pending, envseq_mode, envseq_long, envseq_moved;
     uint32_t envseq_down_t, envseq_flash_t;
+    uint8_t envfx_pending, envfx_combo;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t oct_pending, oct_combo;     /* defer OCT +/- until release; both together form a gesture */
     uint8_t sel_oct_combo;              /* SEL + one OCT: scale navigation */
@@ -1795,6 +1796,10 @@ static struct {
     uint32_t pf_last[PROF_N], pf_blocks_last, pf_t;
     uint32_t pf_us[PROF_N], pf_peak_us, pf_peak_hold, pf_cpu;
 } ui;
+
+/* Home Perform envelope-history graphics; enabled by default. */
+static uint8_t home_env_enabled = 1;
+static uint8_t home_env_clear = 1;
 
 #define VOCAB_MAX 16
 static uint8_t vocab_notes[NUM_LAYERS][VOCAB_MAX];
@@ -2894,6 +2899,30 @@ static void buttons_in(uint32_t btn)
     uint32_t b, now = plat_ms() | 1u;
     uint32_t down = btn & ~ui.btn, up = ui.btn & ~btn;
     uint32_t oct_mask = (1u << B_OCTDN) | (1u << B_OCTUP);
+    uint32_t envfx_mask = (1u << B_ENV) | (1u << B_FX);
+
+    /* ENV + FX toggles the Home Perform envelope-history graphics.
+       Defer either button's individual action so either press order works. */
+    if (ui.envfx_combo && !(btn & envfx_mask))
+        ui.envfx_combo = 0;
+    if (!ui.envfx_combo && ui.page == PG_HOME && !ui.map_view &&
+        !(btn & (1u << B_SAVE)) && (btn & envfx_mask) == envfx_mask &&
+        (down & envfx_mask)) {
+        ui.envfx_combo = 1;
+        ui.envfx_pending = 0;
+        if (ui.envseq_pending == 1u) {
+            ui.envseq_pending = 0;
+            ui.envseq_mode = 0;
+            ui.envseq_long = 0;
+            ui.envseq_moved = 0;
+            ui.envseq_flash_t = 0;
+        }
+        home_env_enabled = (uint8_t)!home_env_enabled;
+        home_env_clear = 1;
+        ui.redraw = 1;
+        app_say("Envelopes", home_env_enabled ? "Graphics on" : "Graphics off");
+    }
+
     /* SEL + one OCT: scale navigation. The two-OCT Vocabulary gesture
        keeps priority when both OCT buttons are pressed together. */
     if (!ui.sel_oct_combo && !ui.oct_combo &&
@@ -2919,6 +2948,8 @@ static void buttons_in(uint32_t btn)
     for (b = 0; b < NB; b++) {
         int pg;
         if (!(down >> b & 1u))
+            continue;
+        if (ui.envfx_combo && (b == B_ENV || b == B_FX))
             continue;
         switch (b) {
         case B_REC: ui.rec_t = now; ui.rec_used = 0; break;
@@ -2957,6 +2988,11 @@ static void buttons_in(uint32_t btn)
                 ui.seed_count = 0;
                 ui.seed_value = 0;
                 ui.redraw = 1;
+                break;
+            }
+            if (ui.page == PG_HOME && !ui.map_view && b == B_FX &&
+                !(btn & (1u << B_SAVE)) && !(btn & (1u << B_ENV))) {
+                ui.envfx_pending = 1;
                 break;
             }
             pg = page_of_button(b);
@@ -3019,6 +3055,13 @@ static void buttons_in(uint32_t btn)
                 go_page(which == 1u ? PG_EXCITE : PG_SEQ);
             ui.redraw = 1;
         }
+    }
+
+    /* A standalone FX tap on Home navigates after the combo window closes. */
+    if (ui.envfx_pending && (up & (1u << B_FX))) {
+        ui.envfx_pending = 0;
+        if (!ui.envfx_combo)
+            go_page(PG_FX);
     }
 
     /* REC: a tap rolls everything (on the Bluetooth page, it scans); held 0.7 s, a mutation */
@@ -3799,12 +3842,13 @@ static void draw_home_envelope_traces(void)
     int mi = gen_modulator(&S);
 
     /* A long absence from Home starts a fresh, clean history. */
-    if (!home_env_last_visible_ms || now - home_env_last_visible_ms > 300u) {
+    if (home_env_clear || !home_env_last_visible_ms || now - home_env_last_visible_ms > 300u) {
         for (l = 0; l < NUM_LAYERS; l++) {
             home_env_reset_layer(l);
             home_env_npts[l] = 0xFFu;
         }
         home_env_last_sample_ms = now - HOME_ENV_INTERVAL_MS;
+        home_env_clear = 0;
     }
     home_env_last_visible_ms = now;
 
@@ -3885,7 +3929,8 @@ static void draw_home(void)
     int i;
     char t[48];
     cv_begin(240, 144, C_BLACK);
-    draw_home_envelope_traces();
+    if (home_env_enabled)
+        draw_home_envelope_traces();
 
     /* Rotating information stripe, centred above the performance-key chips. */
     if (home_info_index == 0) {
@@ -4687,7 +4732,8 @@ void app_frame(void)
             else if (parts & 2u) draw_main();
             else draw_footer();
             parts &= (uint8_t)(parts - 1u);
-        } else if ((ui.page == PG_HOME && !ui.map_view && !map && home_env_active() &&
+        } else if ((ui.page == PG_HOME && !ui.map_view && !map &&
+                    home_env_enabled && home_env_active() &&
                     now - last_draw >= (slow ? 250u : 10u)) ||
                    (ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
