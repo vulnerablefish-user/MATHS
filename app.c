@@ -1071,6 +1071,12 @@ static const char *pick(const char *const *tab, int n, int i) { return i >= 0 &&
 #define PICK(tab, i) pick(tab, (int)(sizeof tab / sizeof tab[0]), i)
 
 /* a parameter's full name, for the screen and a screen reader */
+static float norm_of(int id);
+static int ui_func(int l)  /* the Motion currently shown in the UI */
+{
+    int f = (int)(norm_of(LP(l, P_G1_FUNC)) * (float)NUM_GENS);
+    return f < 0 ? 0 : f >= NUM_GENS ? NUM_GENS - 1 : f;
+}
 static void param_name(int id, char *b, int max)
 {
     const char *n = g_param_meta[id].name;
@@ -1123,6 +1129,7 @@ static void param_name(int id, char *b, int max)
     case P_ROTATE: n = "Rotation (the ding)"; break;
     case P_V1_LEVEL: n = "Layer 1 level"; break;
     case P_V2_LEVEL: n = "Layer 2 level"; break;
+    case P_G1_RATE: case P_G2_RATE: n = ui_func(id >= P_V2_CENTER) == GEN_PERC ? "Body" : "Rate"; break;
     case P_G1_A: case P_G1_B: case P_G2_A: case P_G2_B: {
         int l = id >= P_V2_CENTER;
         n = gen_ab_name(pint(&S, LP(l, P_G1_FUNC)), id == LP(l, P_G1_B));
@@ -1413,6 +1420,9 @@ static void value_text(int id, float n, char *b, int max)
                                                       || (id - P_D1_DENS) % DR_STRIDE == P_D1_HOLD - P_D1_DENS)) {
         if (v < 0.01f && v >= 0.001f) { fix_text(v * 1000.0f, 1, t); text_cat(t, " ms"); }   /* (attacks: tenths of a ms) */
         else time_text(v, t);
+    } else if ((id == P_G1_RATE || id == P_G2_RATE) && ui_func(id == P_G2_RATE) == GEN_PERC) {
+        int_text((int32_t)(150.0f * fm_exp2f(3.0f * n) + 0.5f), t);
+        text_cat(t, n < 0.3f ? " Hz, tight" : n > 0.7f ? " Hz, a boom" : " Hz");
     } else if (id == P_G1_RATE || id == P_G2_RATE) {
         num_text(v, t);
         text_cat(t, " a bar");
