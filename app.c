@@ -1767,6 +1767,8 @@ static struct {
     uint32_t envseq_down_t, envseq_flash_t;
     uint8_t envfx_pending, envfx_combo;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
+    uint8_t map_tempo_show;
+    uint32_t map_tempo_t;
     uint8_t oct_pending, oct_combo;     /* defer OCT +/- until release; both together form a gesture */
     uint8_t sel_oct_combo;              /* SEL + one OCT: scale navigation */
     char msg[2][40];
@@ -3422,6 +3424,11 @@ static void encoders_in(void)
         if (e[EN_SELECT]) {
             edit_param(P_TEMPO, e[EN_SELECT]);
             item_say(P_TEMPO);
+            if (ui.map_view) {
+                ui.map_tempo_t = plat_ms();
+                ui.map_tempo_show = 1;
+                ui.redraw = 1;
+            }
         }
         return;
     }
@@ -4316,6 +4323,21 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 int_text(S.layer[1].g.npts, part);
                 text_cat(points, part);
                 cv_text(2, chromatic_y, &FONT_S, points, C_WHITE);
+
+                /* Temporary Map tempo readout, styled like the CPU value on the right. */
+                if (ui.map_tempo_show) {
+                    uint32_t age = (uint32_t)(trail_now - ui.map_tempo_t);
+                    if (age < 750u) {
+                        char tempo[24];
+                        value_text(P_TEMPO, norm_of(P_TEMPO), tempo, sizeof tempo);
+                        tempo[3] = 0;
+                        if (tempo[2] == ' ')
+                            tempo[2] = 0;
+                        cv_text(2, chromatic_y - 17, &FONT_B, tempo, C_WHITE);
+                    } else {
+                        ui.map_tempo_show = 0;
+                    }
+                }
 
                 /* Current performance-key destination, aligned with the chromatic note row. */
                 cv_text(238 - text_w(&FONT_S, KEYS_SHORT_N[S.keys_to]),
