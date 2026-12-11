@@ -260,6 +260,7 @@ DSP_CTL static void weights(Synth *s) {
         m->top0 = t0;
     }
     }
+    float top = m->top;
     /* the threshold: Density, the long form, a generator's motion */
     float d = 1.f - pval(s, P_RH_DENS), th = .03f + .6f * d * d;
     th += Fm * (-.043f * rhythm_slow(s, 4, .9f) - .026f * rhythm_slow(s, 16, .95f) + .03f * rhythm_slow(s, 64, 0.f) + .017f * rhythm_slow(s, 3, 0.f));
