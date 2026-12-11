@@ -3204,6 +3204,31 @@ static void encoders_in(void)
     uint32_t k;
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
+    /* Home Perform: the three navigation encoders directly control performance routing.
+       Leave SEL combinations to the existing Map/Home modifier handlers below. */
+    if (ui.page == PG_HOME && !ui.map_view && !perf_map_shown() &&
+        !ui.sel_pending && !ui.sel_used) {
+        if (e[EN_SELECT]) {
+            int next = ((int)set.keys_to + e[EN_SELECT]) % 4;
+            if (next < 0) next += 4;
+            set.keys_to = (uint8_t)next;
+            cmd(C_KEYS, set.keys_to, 0, 0.0f, 0);
+            set_dirty = 1;
+            app_say("Keys", KEYS_SHORT_N[set.keys_to]);
+            ui.redraw = 1;
+            e[EN_SELECT] = 0;
+        }
+        if (e[EN_PRESET]) {
+            edit_param(P_G1_POINTS, e[EN_PRESET]);
+            item_say(P_G1_POINTS);
+            e[EN_PRESET] = 0;
+        }
+        if (e[EN_ALGO]) {
+            edit_param(P_G2_POINTS, e[EN_ALGO]);
+            item_say(P_G2_POINTS);
+            e[EN_ALGO] = 0;
+        }
+    }
     /* SEL + Select on Perform Home / full-screen Map: cycle the performance-key destination. */
     if (ui.page == PG_HOME && !perf_map_shown() &&
         (ui.sel_pending || ui.sel_used) && e[EN_SELECT]) {
