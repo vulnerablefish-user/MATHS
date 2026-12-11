@@ -784,6 +784,8 @@ static void patch_pack(patch_t *p)
 {
     unsigned char *b = (unsigned char *)p;
     int i;
+    size_t j, tail;
+    tail = sizeof(*p) - offsetof(patch_t, kpath);
     for (i = 0; i < MOD_SLOTS; i++) {
         patch_slot_disk_t ds;
         ds.src = p->slot[i].src;
@@ -791,8 +793,8 @@ static void patch_pack(patch_t *p)
         ds.depth = patch_float_to_half(p->slot[i].depth);
         memcpy(b + offsetof(patch_disk_t, slot) + (size_t)i * sizeof ds, &ds, sizeof ds);
     }
-    memmove(b + offsetof(patch_disk_t, kpath), b + offsetof(patch_t, kpath),
-            sizeof(*p) - offsetof(patch_t, kpath));
+    for (j = 0; j < tail; j++)
+        b[offsetof(patch_disk_t, kpath) + j] = b[offsetof(patch_t, kpath) + j];
     p->magic = PATCH_DISK_MAGIC;
 }
 
@@ -801,8 +803,10 @@ static void patch_unpack(patch_t *p)
 {
     unsigned char *b = (unsigned char *)p;
     int i;
-    memmove(b + offsetof(patch_t, kpath), b + offsetof(patch_disk_t, kpath),
-            sizeof(*p) - offsetof(patch_t, kpath));
+    size_t j, tail;
+    tail = sizeof(*p) - offsetof(patch_t, kpath);
+    for (j = tail; j > 0; j--)
+        b[offsetof(patch_t, kpath) + j - 1] = b[offsetof(patch_disk_t, kpath) + j - 1];
     for (i = MOD_SLOTS - 1; i >= 0; i--) {
         patch_slot_disk_t ds;
         memcpy(&ds, b + offsetof(patch_disk_t, slot) + (size_t)i * sizeof ds, sizeof ds);
