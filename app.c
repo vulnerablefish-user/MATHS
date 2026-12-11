@@ -4916,7 +4916,9 @@ void app_frame(void)
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
             last_draw = now;
-            if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
+            if (lfo_overlay_shown())
+                draw();
+            else if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
                 draw_full_map();
             else
                 draw_main();
