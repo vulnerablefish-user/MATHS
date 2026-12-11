@@ -99,6 +99,7 @@ DSP_CTL static void control_tick(Synth *s) {
         L->eavg += (e * e - L->eavg) * (dt / 1.f);
         float er = sqrtf(L->eavg);
         float want = pval(s, LP(l, P_V1_LEVEL)) * LAYER_GAIN * frsqrt(er > .08f ? er : .08f);
+        if (L->g.func == GEN_PERC) want *= 2.f;   /* (1.0.15) +6 dB: the struck body sat under the mix */
         if (pint(s, P_DR_ON) && !s->drum_midi) want *= .75f;  /* 1.0.13: -2.5 dB only when local drums are audible */
         L->level_g += (want - L->level_g) * .05f;
     }

@@ -280,6 +280,30 @@ static void kpath_fit(Synth *s) {
         }
     }
 }
+/* A parameter's path on its knob: how far at each end and where half-way. */
+static void kp_shape(int8_t *w, int i, uint32_t *r) {
+    const ParamMeta *m = &g_param_meta[i];
+    float span = m->rhi - m->rlo + .15f; if (span < .45f) span = .45f; if (span > 1.f) span = 1.f;
+    float dir = frand(r) < .5f ? -1.f : 1.f;
+    for (int side = 0; side < 2; side++) {
+        float far = (.45f + .55f * frand(r)) * span * (frand(r) < .8f ? (side ? dir : -dir) : (side ? -dir : dir));
+        if (i == P_FLT_CUT) far = side ? -(.3f + .3f * frand(r)) : .1f;
+        float near = far * (-.3f + 1.5f * frand(r));
+        if (i == P_DL_FB) { if (far > .15f) far = .15f; if (near > .15f) near = .15f; }
+        if (i == P_V1_PLUCK || i == P_V2_PLUCK) { far *= .5f; near *= .5f; }
+        w[side ? 3 : 0] = (int8_t)(fclamp(far, -1.f, 1.f) * 127.f);
+        w[side ? 2 : 1] = (int8_t)(fclamp(near, -1.f, 1.f) * 127.f);
+    }
+}
+/* The five controls shaping a Percussion layer: Q, Sympathy, Body, Reach and Energy. */
+static const uint8_t PERC_KP[5] = {P_G1_A, P_G1_B, P_G1_RATE, P_G1_REACH, P_G1_ENERGY};
+static int perc_kp(const Synth *s, int i) {
+    for (int l = 0; l < NUM_LAYERS; l++) {
+        if ((int)(s->target[LP(l, P_G1_FUNC)] * NUM_GENS) != GEN_PERC) continue;
+        for (int k = 0; k < 5; k++) if (i == LP(l, PERC_KP[k])) return 1;
+    }
+    return 0;
+}
 
 /* the knobs' paths: most parameters of each knob's part ride it (four in five), each with its own way to go: how far
    at the ends (either direction, in proportion to the parameter's own musical range) and somewhere else on the way
@@ -297,20 +321,9 @@ void params_roll_knobs_part(Synth *s, int i0, int i1) {    /* (the knobs' paths 
                 || i == P_V1_DEPTH || i == P_V2_DEPTH || i == P_G1_BAL || i == P_G2_BAL
                 || i == P_V1_WEIGHT || i == P_V2_WEIGHT
                 || i == P_G1_CONTOUR || i == P_G2_CONTOUR || i == P_V1_WIDTH || i == P_V2_WIDTH || i == P_CMP_PUMP
-                || i == P_DR_NOTES;   /* (1.0.6: Shape's and Pump, on a Dry patch) */
+                || i == P_DR_NOTES || perc_kp(s, i);   /* (1.0.15: Percussion controls stay on Motion) */
         if (knob_of_dry(i, s->target[P_DRY] > .5f) < 0 || (frand(r) > .8f && !must) || (i >= P_D1_PAT && i <= P_D4_LEN)) continue;   /* (patterns: roll_patterns') */
-        const ParamMeta *m = &g_param_meta[i];
-        float span = m->rhi - m->rlo + .15f; if (span < .45f) span = .45f; if (span > 1.f) span = 1.f;
-        float dir = frand(r) < .5f ? -1.f : 1.f;              /* the two ends go opposite ways, mostly: a turn is a journey */
-        for (int side = 0; side < 2; side++) {
-            float far = (.45f + .55f * frand(r)) * span * (frand(r) < .8f ? (side ? dir : -dir) : (side ? -dir : dir));
-            if (i == P_FLT_CUT) far = side ? -(.3f + .3f * frand(r)) : .1f;   /* (the filter closes one way only, never fully) */
-            float near = far * (-.3f + 1.5f * frand(r));
-            if (i == P_DL_FB) { if (far > .15f) far = .15f; if (near > .15f) near = .15f; }   /* (never into runaway) */
-            if (i == P_V1_PLUCK || i == P_V2_PLUCK) { far *= .5f; near *= .5f; }
-            w[side ? 3 : 0] = (int8_t)(fclamp(far, -1.f, 1.f) * 127.f);
-            w[side ? 2 : 1] = (int8_t)(fclamp(near, -1.f, 1.f) * 127.f);
-        }
+        kp_shape(w, i, r);
     }
     if (i1 >= NUM_PARAMS) {
         for (int m = 0; m < NUM_MACRO; m++) s->macro[m] = 0.f;
@@ -1607,10 +1620,26 @@ static void rh_roll(Synth *s, int kit) {
             TR(s, LP(l, P_G1_RATE), 0.f, .41f);
         else
             TR(s, LP(l, P_G1_RATE), .25f, .8f);
+        /* (1.0.15) Centre the Percussion Motion on a full thud: least Q, maximum Body. */
+        t[LP(l, P_G1_A)] = 0.f;
+        t[LP(l, P_G1_RATE)] = 1.f;
+        if (!s->locked[SEC_KNOBS]) {
+            uint32_t kst = s->rng * 2246822519u + 0x50455243u + (uint32_t)l * 0x9E3779B9u;
+            for (int k = 0; k < 5; k++) {
+                int8_t *w = s->kpath[LP(l, PERC_KP[k])];
+                kp_shape(w, LP(l, PERC_KP[k]), &kst);
+                if (k == 0 || k == 2) for (int e = 0; e < 2; e++) {
+                    int f = w[e ? 3 : 0], v = w[e ? 2 : 1];
+                    int af = f < 0 ? -f : f, av = v < 0 ? -v : v;
+                    if (av < (3 * af) / 10) av = (3 * af) / 10;
+                    w[e ? 2 : 1] = (int8_t)(f < 0 ? -av : av);
+                }
+            }
+        }
     }
 
     if ((perc[0] || perc[1]) && !s->locked[SEC_DRUMS])
-        TD(s, P_DR_LAYER, perc[0] && perc[1] ? DLAYER_SPLIT : perc[0] ? DLAYER_L2 : DLAYER_L1);
+        TD(s, P_DR_LAYER, perc[0] && perc[1] ? DLAYER_SPLIT : perc[0] ? DLAYER_L1 : DLAYER_L2);
 }
 
 /* Drum Kit chooses one of eight genre parents deterministically from the roll seed. */

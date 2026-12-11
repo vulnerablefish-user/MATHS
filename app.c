@@ -1132,7 +1132,7 @@ static void param_name(int id, char *b, int max)
     case P_G1_RATE: case P_G2_RATE: n = ui_func(id >= P_V2_CENTER) == GEN_PERC ? "Body" : "Rate"; break;
     case P_G1_A: case P_G1_B: case P_G2_A: case P_G2_B: {
         int l = id >= P_V2_CENTER;
-        n = gen_ab_name(pint(&S, LP(l, P_G1_FUNC)), id == LP(l, P_G1_B));
+        n = gen_ab_name(ui_func(l), id == LP(l, P_G1_B));
     } break;
     case P_DR_ON: n = "Drums"; break;
     case P_DR_LEVEL: n = "Drum level"; break;
@@ -1336,7 +1336,7 @@ static void value_text(int id, float n, char *b, int max)
         }
     } else if (id == P_G1_A || id == P_G1_B || id == P_G2_A || id == P_G2_B) {
         int l = id >= P_V2_CENTER;
-        gen_ab_text(pint(&S, LP(l, P_G1_FUNC)), id == LP(l, P_G1_B), n, t, sizeof t);
+        gen_ab_text(ui_func(l), id == LP(l, P_G1_B), n, t, sizeof t);
     } else if (id == P_V1_CENTER || id == P_V2_CENTER) {          /* the partial the bank is centred on */
         float c = 1.0f + 11.0f * fm_powf(n, 1.6f);
         text_cpy(t, "Partial ", sizeof t); { char u[8]; fix_text(c, 1, u); text_cat(t, u); }
