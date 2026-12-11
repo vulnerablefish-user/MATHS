@@ -1739,11 +1739,15 @@ static const page_t PAGES[NPG] = {
     {"Patches", B_SAVE, 0, 0, 0},        /* a SAVE tap: the banks, the slots, the settings (draw_patches) */
 };
 
-/* the performance keys, on the white keys while PLAY is held */
-enum { PK_S1, PK_S2, PK_S3, PK_S4, PK_TAP, PK_FILL, PK_FREEZE, PK_LATCH, PK_MBANK, PK_MPAD, PK_MSEQ, PK_MDRUM, PK_UNDO,
-       PK_PANIC, PK_DKEYS, PK_LOCK, PK_NONE };
-static const char *const PK_N[] = {"Scene 1", "Scene 2", "Scene 3", "Scene 4", "Tap", "Fill", "Freeze",
-                                   "Latch", "Layer 1", "Layer 2", "Generators", "Drums", "Undo", "Panic", "Drum keys", "Lock"};
+/* The PLAY-held white keys, in 4x4 screen order: rows, left to right. */
+enum { PK_MBANK, PK_MPAD, PK_MDRUM, PK_MSEQ,
+       PK_S1, PK_S2, PK_S3, PK_S4,
+       PK_FILL, PK_LATCH, PK_FREEZE, PK_LOCK,
+       PK_TAP, PK_DKEYS, PK_PANIC, PK_UNDO, PK_NONE };
+static const char *const PK_N[] = {"Layer 1", "Layer 2", "Drums", "Generators",
+                                   "Scene 1", "Scene 2", "Scene 3", "Scene 4",
+                                   "Fill", "Latch", "Freeze", "Lock",
+                                   "Tap", "Drum keys", "Panic", "Undo"};
 static const uint8_t WK[16] = PLAT_WHITE_KEYS;
 static const uint8_t BK[11] = PLAT_BLACK_KEYS;
 
@@ -2647,13 +2651,14 @@ static void fill(int on)
 static void perf_key(int pk, int down)
 {
     if (pk >= PK_S1 && pk <= PK_S4) {
+        int scene = pk - PK_S1;
         if (down) {
-            ui.scene_down_t[pk] = plat_ms() | 1u;
-            ui.scene_stored[pk] = 0;
+            ui.scene_down_t[scene] = plat_ms() | 1u;
+            ui.scene_stored[scene] = 0;
         } else {
-            if (!ui.scene_stored[pk])
-                scene_recall(pk);
-            ui.scene_down_t[pk] = 0;
+            if (!ui.scene_stored[scene])
+                scene_recall(scene);
+            ui.scene_down_t[scene] = 0;
         }
         return;
     }
@@ -2736,6 +2741,29 @@ static int perf_key_of(uint32_t k)       /* key k's performance role (white keys
     return PK_NONE;
 }
 
+static int perf_key_active(int pk)
+{
+    if (pk >= PK_MBANK && pk <= PK_MPAD)
+        return ui.mute[pk - PK_MBANK];
+    if (pk == PK_MDRUM)
+        return !pint(&S, P_DR_ON);
+    if (pk == PK_MSEQ)
+        return ui.mute[2];
+    if (pk >= PK_S1 && pk <= PK_S4)
+        return scene_cur == pk - PK_S1;
+    if (pk == PK_FILL)
+        return ui.fill;
+    if (pk == PK_LATCH)
+        return ui.latch;
+    if (pk == PK_FREEZE)
+        return S.target[P_RV_FREEZE] >= 0.5f;
+    if (pk == PK_LOCK)
+        return pint(&S, P_RH_ENGINE) == RH_LOCK;
+    if (pk == PK_DKEYS)
+        return set.keys_to == 3;
+    return 0;
+}
+
 static int page_of_button(uint32_t b)
 {
     int p;
@@ -2816,7 +2844,8 @@ static void keys_in(uint32_t keys)
             }
         } else if (!(keys & bit) && (ui.keys & bit)) {
             int pk = perf_key_of(k);
-            if (pk == PK_FILL || pk == PK_LOCK || (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk]))
+            if (pk == PK_FILL || pk == PK_LOCK ||
+                (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk - PK_S1]))
                 perf_key(pk, 0);          /* fill, Lock and scenes act on release, wherever PLAY is */
             if (key_node[k] >= 0 && !(latched & bit)) {
                 cmd(C_NOTE, 0, (uint32_t)key_node[k], 0.0f, 0);
@@ -4002,7 +4031,7 @@ static void draw_home(void)
     /* Nine uniform slots; the scene indicator occupies the centre position. */
     {
         static const char *const CH[] = {
-            "LAT", "FRZ", "FILL", "LOCK", "SCN", "L1", "L2", "GEN", "DRM"
+            "L1", "L2", "DRM", "GEN", "SCN", "FILL", "LAT", "FRZ", "LOCK"
         };
         int32_t x = 4;
         for (i = 0; i < 9; i++) {
@@ -4013,23 +4042,25 @@ static void draw_home(void)
             uint16_t colour;
             const char *label = CH[i];
 
-            if (i == 0) off = !ui.latch;
-            else if (i == 1) off = S.target[P_RV_FREEZE] < 0.5f;
-            else if (i == 2) off = !ui.fill;
-            else if (i == 3) off = pint(&S, P_RH_ENGINE) != RH_LOCK;
+            if (i == 0) off = ui.mute[0];
+            else if (i == 1) off = ui.mute[1];
+            else if (i == 2) {
+                int d;
+                off = !pint(&S, P_DR_ON);
+                for (d = 0; d < NUM_DRUMS; d++)
+                    if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
+            } else if (i == 3) off = ui.mute[2];
             else if (i == 4) off = scene_cur >= NSCENE;
-            else {
-                int m = i - 5;
-                off = m < 3 ? ui.mute[m] : !pint(&S, P_DR_ON);
-                if (m == 3) {
-                    int d;
-                    for (d = 0; d < NUM_DRUMS; d++)
-                        if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
-                }
-                recording = m < NUM_LAYERS && ui.vocab_recording &&
+            else if (i == 5) off = !ui.fill;
+            else if (i == 6) off = !ui.latch;
+            else if (i == 7) off = S.target[P_RV_FREEZE] < 0.5f;
+            else off = pint(&S, P_RH_ENGINE) != RH_LOCK;
+
+            if (i < NUM_LAYERS) {
+                int m = i;
+                recording = ui.vocab_recording &&
                             (ui.vocab_targets & (1u << m));
-                constrained = m < NUM_LAYERS && !recording &&
-                              S.layer[m].vocab_on;
+                constrained = !recording && S.layer[m].vocab_on;
             }
 
             if (i == 4 && scene_cur < NSCENE) {
@@ -4045,7 +4076,7 @@ static void draw_home(void)
             colour = recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
                      constrained ? C_WHITE :
                      fl > 0.5f ? C_HI :
-                     i >= 5 ? C_AMB : C_HI;
+                     i <= 3 ? C_AMB : C_HI;
 
             if (off) {
                 /* Inactive: black interior, inset grey outline, grey text. */
@@ -4363,18 +4394,10 @@ static void draw_perf_map(void)          /* PLAY held: what each white key does,
     int i;
     cv_begin(240, 144, C_BLACK);
     for (i = 0; i < PK_NONE; i++) {
-        int32_t x = 2 + (i % 4) * 60, y = (i / 4) * 36, on = 0;
-        int mute = i >= PK_MBANK && i <= PK_MDRUM;
+        int32_t x = 2 + (i % 4) * 60, y = (i / 4) * 36;
+        int on = perf_key_active(i);
+        int mute = i == PK_MBANK || i == PK_MPAD || i == PK_MSEQ || i == PK_MDRUM;
         char k[4];
-        if (i <= PK_S4)
-            on = scene_cur == i;
-        else if (i == PK_FILL) on = ui.fill;
-        else if (i == PK_FREEZE) on = (S.target[P_RV_FREEZE] >= 0.5f);
-        else if (i == PK_LATCH) on = ui.latch;
-        else if (i == PK_LOCK) on = pint(&S, P_RH_ENGINE) == RH_LOCK;
-        else if (i == PK_MDRUM) on = !pint(&S, P_DR_ON);
-        else if (i == PK_DKEYS) on = set.keys_to == 3;
-        else if (mute) on = ui.mute[i - PK_MBANK];
         cv_rect(x, y, 56, 33, on ? C_HI : C_LINE);
         int_text(i + 1, k);
         cv_text(x + 4, y + 2, &FONT_T, k, on ? C_BLACK : C_DIM);
@@ -4616,10 +4639,7 @@ static void lights(void)
             keys |= 1u << WK[k];
     } else if (ui.btn >> B_PLAY & 1u) {  /* the performance keys: the ones that do something, the ones on */
         for (k = 0; k < PK_NONE; k++) {
-            int on = k <= PK_S4 ? scene_cur == k : k == PK_FILL ? ui.fill : k == PK_FREEZE ? (S.target[P_RV_FREEZE] >= 0.5f) :
-                     k == PK_LATCH ? ui.latch : k == PK_LOCK ? pint(&S, P_RH_ENGINE) == RH_LOCK :
-                     (k >= PK_MBANK && k <= PK_MSEQ) ? ui.mute[k - PK_MBANK] :
-                     k == PK_MDRUM ? !pint(&S, P_DR_ON) : k == PK_DKEYS ? set.keys_to == 3 : 0;
+            int on = perf_key_active((int)k);
             if (on)
                 keys |= 1u << WK[k];
             else
