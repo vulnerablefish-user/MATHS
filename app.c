@@ -4638,33 +4638,56 @@ static void draw_footer(void)
     cv_blit(0, 180);
 }
 
-static void draw_mod_overlay(void)
+static uint16_t lfo_route_text(int i, char *line, int max)
+{
+    const ModSlot *m = &S.slot[i];
+    int empty = !m->src || m->src >= NUM_SRC;
+    int off = !empty && (S.mod_bypass & (1u << i));
+    char n[4], dst[40];
+    int_text(i + 1, n);
+    text_cpy(line, n, max);
+    text_cat(line, ". ");
+    if (empty) {
+        text_cat(line, "Empty");
+    } else {
+        text_cat(line, MXS_N[m->src]);
+        text_cat(line, " > ");
+        mx_dst_name(m->dst, dst, sizeof dst);
+        text_cat(line, dst);
+    }
+    return empty || off ? C_GRAY : C_WHITE;
+}
+
+static void draw_lfo_routes(void)       /* the eight performance routes, one per white key */
 {
     int i;
     cv_begin(240, 144, C_BLACK);
-    cv_rect(1, 1, 238, 142, C_LINE);
-    cv_text(6, 3, &FONT_T, "MODULATION ROUTES", C_WHITE);
     for (i = 0; i < 8; i++) {
-        const ModSlot *m = &S.slot[i];
-        int32_t x = 4 + (i & 1) * 118;
-        int32_t y = 19 + (i >> 1) * 30;
-        int empty = !m->src || m->src >= NUM_SRC;
-        int off = !empty && (S.mod_bypass & (1u << i));
-        uint16_t bg = empty ? C_LINE : off ? C_DIM : C_HI;
-        char n[4], dst[40];
-        cv_rect(x, y, 112, 27, bg);
-        int_text(i + 1, n);
-        cv_text(x + 3, y + 2, &FONT_T, n, empty ? C_GRAY : off ? C_WHITE : C_BLACK);
-        if (empty) {
-            cv_text(x + 23, y + 8, &FONT_XS, "Empty", C_GRAY);
-        } else {
-            mx_dst_name(m->dst, dst, sizeof dst);
-            clip_text(x + 22, y + 1, 66, &FONT_XS, MXS_N[m->src], off ? C_WHITE : C_BLACK);
-            rtext(x + 108, y + 1, &FONT_T, off ? "OFF" : "ON", off ? C_AMB : C_BLACK);
-            clip_text(x + 22, y + 14, 86, &FONT_XS, dst, off ? C_WHITE : C_BLACK);
-        }
+        char line[80];
+        uint16_t color = lfo_route_text(i, line, sizeof line);
+        clip_text(6, 4 + i * 17, 228, &FONT_B, line, color);
     }
     cv_blit(0, 36);
+}
+
+static void draw_lfo_routes_map(void)  /* same list over the full-height map area */
+{
+    int band, i;
+
+    /* The map is drawn in three 80-pixel strips to stay within the display buffer. */
+    for (band = 0; band < 3; band++) {
+        int32_t y0 = band * 80;
+        cv_begin(240, 80, C_BLACK);
+        for (i = 0; i < 8; i++) {
+            int32_t y = 4 + i * 26;
+            if (y >= y0 && y < y0 + 80) {
+                char line[80];
+                uint16_t color = lfo_route_text(i, line, sizeof line);
+                clip_text(6, y - y0, 228, &FONT_B, line, color);
+            }
+        }
+        cv_blit(0, (uint32_t)(y0 + 36));
+    }
 }
 
 static int perf_map_shown(void)
@@ -4674,7 +4697,9 @@ static int perf_map_shown(void)
 
 static void draw_main(void)
 {
-    if (perf_map_shown())
+    if (lfo_overlay_shown())
+        draw_lfo_routes();
+    else if (perf_map_shown())
         draw_perf_map();
     else if (ui.page == PG_HOME)
         draw_home();
@@ -4688,18 +4713,12 @@ static void draw_main(void)
 
 static void draw(void)
 {
-    if (lfo_overlay_shown()) {
-        if (ui.map_view) {
+    if (ui.page == PG_HOME && ui.map_view && !perf_map_shown()) {
+        if (lfo_overlay_shown())
+            draw_lfo_routes_map();
+        else
             draw_full_map();
-            draw_mod_overlay();
-        } else {
-            draw_header();
-            draw_mod_overlay();
-            draw_footer();
-        }
-    } else if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
-        draw_full_map();
-    else {
+    } else {
         draw_header();
         draw_main();
         draw_footer();
@@ -4909,17 +4928,17 @@ void app_frame(void)
             else if (parts & 2u) draw_main();
             else draw_footer();
             parts &= (uint8_t)(parts - 1u);
-        } else if ((ui.page == PG_HOME && !ui.map_view && !map &&
+        } else if ((lfo_overlay_shown() && now - last_draw >= (slow ? 250u : 100u)) ||
+                   (ui.page == PG_HOME && !ui.map_view && !map &&
                     home_env_enabled && home_env_active() &&
                     now - last_draw >= (slow ? 250u : 10u)) ||
                    (ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
             last_draw = now;
-            if (lfo_overlay_shown())
+            if (lfo_overlay_shown() ||
+                (ui.page == PG_HOME && ui.map_view && !perf_map_shown()))
                 draw();
-            else if (ui.page == PG_HOME && ui.map_view && !perf_map_shown())
-                draw_full_map();
             else
                 draw_main();
         }
