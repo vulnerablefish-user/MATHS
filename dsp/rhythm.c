@@ -47,6 +47,10 @@
 #include "mstring.h"
 
 static const uint8_t RH_K[RH_NH] = {1, 2, 4, 8, 16, 32, 3, 6, 12, 24, 18, 4};
+/* Linear pulse fractions: weighted by their occurrence in the eligible pattern corpus. */
+#define NPD 17
+static const uint8_t PD_K[NPD] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 32};
+static const uint16_t PD_W[NPD] = {111, 91, 8, 194, 4, 6, 6, 308, 6, 4, 7, 1, 241, 1, 2, 0, 10};
 /* (1.0.14) the phrases: their length and each bar's kind (0 A, 1 A', 2 B, 3 C) */
 static const uint8_t PH_LEN[NUM_PHRASES] = {1, 2, 3, 4, 4, 4, 4};
 static const uint8_t PH_T[NUM_PHRASES][4] = {{0}, {0, 2}, {0, 1, 2}, {0, 1, 0, 2}, {0, 2, 0, 2}, {0, 1, 2, 0}, {0, 2, 0, 3}};
@@ -72,12 +76,53 @@ const PatLine *pat_line(const Synth *s, int d) {
 
 /* (1.0.14) a bar's kind in the phrase, and whether it is the phrase's last
    (1 bar: every fourth, so existing one-bar fills retain their cadence). */
+void rhythm_pulses_of(uint8_t seed, uint8_t *k) {
+    for (int i = 0; i < RH_NH; i++) k[i] = RH_K[i];
+    if (!seed) return;
+    uint32_t h = (uint32_t)seed * 2654435761u + 0x50554C53u;
+    int tot = 0;
+    for (int q = 0; q < NPD; q++) tot += PD_W[q];
+    for (int i = 0; i < RH_NH - 1; i++) {
+        int x = (int)(frand(&h) * (float)tot), q = 0;
+        while (q < NPD - 1 && (x -= PD_W[q]) >= 0) q++;
+        k[i] = PD_K[q];
+    }
+}
+static __attribute__((noinline)) void rh_pulses(Synth *s) {
+    uint8_t k[RH_NH];
+    rhythm_pulses_of(s->pulse_seed, k);
+    for (int i = 0; i < RH_NH; i++) s->rkf[i] = (float)k[i];
+    s->rk_for = s->pulse_seed;
+}
 static __attribute__((noinline)) int rh_bar(const Synth *s, uint32_t bar, int *last) {
+    if (s->rkf[0] <= 0.f || s->rk_for != s->pulse_seed) rh_pulses((Synth *)s);
     int p = pint(s, P_RH_PHRASE);
     if (p < 0 || p >= NUM_PHRASES) p = 0;
     uint32_t n = PH_LEN[p], q = bar % n;
     *last = n == 1 ? (bar & 3u) == 3u : q == n - 1u;
     return PH_T[p][q];
+}
+
+/* Seeded pulse weights; the last entry remains the swing off-beat. */
+static __attribute__((noinline)) void rh_wdrawn(Synth *s, float g1, float g2, float g3,
+                                                   float sw, float turn, float fill) {
+    Rhythm *m = &s->meter;
+    float top = 0.f, top0 = 0.f;
+    for (int i = 0; i < RH_NH - 1; i++) {
+        int k = (int)s->rkf[i], two = !(k & (k - 1));
+        float w = .4f * (k >= 18 ? g3 : k >= 12 ? g2 : k >= 7 ? g1 : 1.f)
+                  * (fill > 0.f && k >= 8 ? 1.f + .5f * fill : 1.f);
+        m->w[i] = two && k >= 8 ? w * (1.f - sw) : w;
+        m->w0[i] = w;
+        m->ph[i] = two ? 0.f : (float)k * turn * (1.f / 3.f);
+        top += m->w[i];
+        top0 += m->w0[i];
+    }
+    m->w[RH_NH - 1] = .34f * g1 * sw;
+    m->w0[RH_NH - 1] = 0.f;
+    m->ph[RH_NH - 1] = .5f + .25f * pval(s, P_RH_SWING);
+    m->top = top + m->w[RH_NH - 1];
+    m->top0 = top0;
 }
 
 /* A B or C bar uses the nearest related pattern line: same meter and length,
@@ -167,7 +212,7 @@ DSP_CTL float rhythm_slow(const Synth *s, int q, float ph) {
 
 DSP_CTL float rhythm_R(const Synth *s, float tau) {
     const Rhythm *m = &s->meter; float r = 0.f;
-    for (int i = 0; i < RH_NH; i++) if (m->w[i] > 1e-4f) r += m->w[i] * bump((float)RH_K[i] * tau - m->ph[i]);
+    for (int i = 0; i < RH_NH; i++) if (m->w[i] > 1e-4f) r += m->w[i] * bump(s->rkf[i] * tau - m->ph[i]);
     return m->top > 1e-6f ? r / m->top : 0.f;
 }
 
@@ -181,6 +226,9 @@ DSP_CTL static void weights(Synth *s) {
     m->bk = (uint8_t)bk;
     float fill = last && m->tau >= .5f && pint(s, P_RH_PHRASE) ? pval(s, P_RH_FILL) : 0.f;
     if (bk == 3) turn += .25f;
+    if (s->pulse_seed) {
+        DSP_FAR(rh_wdrawn)(s, g1, g2, g3, sw, turn, fill);
+    } else {
     float *w = m->w;
     w[0] = .5f; w[1] = .45f; w[2] = .4f;
     w[3] = .45f * a * g1 * (1.f - sw);
@@ -210,6 +258,7 @@ DSP_CTL static void weights(Synth *s) {
         v[8] = .28f * b * g2; v[9] = .13f * b * g3; v[11] = 0.f;
         for (int i = 0; i < RH_NH; i++) t0 += v[i];
         m->top0 = t0;
+    }
     }
     /* the threshold: Density, the long form, a generator's motion */
     float d = 1.f - pval(s, P_RH_DENS), th = .03f + .6f * d * d;
@@ -352,7 +401,7 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
             int gh = (int)(L->ghost >> bit & 1u);
             /* the gate: odd-meter accents follow the step within the pattern's own cycle */
             float u = (float)((pat_meter(L) ? bit : n) & 15) * (1.f / 16.f), r0 = 0.f;
-            for (int i = 0; i < RH_NH; i++) if (m->w0[i] > 1e-4f) r0 += m->w0[i] * bump((float)RH_K[i] * u - m->ph[i]);
+            for (int i = 0; i < RH_NH; i++) if (m->w0[i] > 1e-4f) r0 += m->w0[i] * bump(s->rkf[i] * u - m->ph[i]);
             r0 = m->top0 > 1e-6f ? r0 / m->top0 : 0.f;
             float gate = gh ? thn : .5f * thn;
             if (r0 < gate) continue;

@@ -353,6 +353,7 @@ void  clock_in(struct Synth *s, uint32_t st, int port, int lossy);
 void  clock_age(struct Synth *s);
 void  clock_transport(struct Synth *s, int on);
 float rhythm_R(const struct Synth *s, float tau);          /* the stream at bar fraction tau (this bar), 0..1 of top */
+void rhythm_pulses_of(uint8_t seed, uint8_t *k);             /* deterministic pulse fractions for a seed */
 float rhythm_slow(const struct Synth *s, int q, float ph); /* cos 2 pi (x / q - ph): a function at 1/q of the bar rate */
 
 /* ------------------------------------------------------------------ */
@@ -631,6 +632,10 @@ typedef struct Synth {
     float fbus[NUM_LAYERS][2][2][SUB];
     float fby[NUM_LAYERS][2][2];
     float fbv[NUM_LAYERS][2 * SUB];
+    /* (1.0.15) deterministic Linear pulse fractions; appended to preserve existing offsets. */
+    uint8_t pulse_seed;             /* 0: fixed set; 1..255: drawn pulse fractions */
+    uint8_t rk_for;                 /* seed currently represented by rkf */
+    float rkf[RH_NH];               /* pulse fractions, including the fixed off-beat */
 } Synth;
 
 /* API */

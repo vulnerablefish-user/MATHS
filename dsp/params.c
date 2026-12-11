@@ -1703,6 +1703,11 @@ static void roll_part(Synth *s, int part, uint32_t seed, int kit) {
         cat_roll(s);                     /* (1.0.14) sound categories */
         series_roll(s);                  /* (1.0.14) Partials, biased by category */
         phrase_roll(s);                  /* (1.0.14) phrase arrangement, by style */
+        if (!s->locked[SEC_METER]) {
+            uint32_t h = s->rng * 2246822519u + 0x50554C53u;
+            h ^= h >> 15; h *= 2654435761u; h ^= h >> 13;
+            s->pulse_seed = s->style == STYLE_GROOVE ? (uint8_t)(1u + h % 255u) : 0;
+        }
         if (!s->locked[SEC_KNOBS]) kpath_fit(s);
         /* Wild: a quarter of the rolls take patterns too, from any genre's tree */
         if (s->style == STYLE_WILD && !s->locked[SEC_DRUMS] && frand(r) < .25f) {
