@@ -3479,7 +3479,7 @@ static void draw_header(void)
     uint32_t now = plat_ms();
     char t[24];
     int32_t x;
-    cv_begin(240, 32, C_BLACK);
+    cv_begin(240, 36, C_BLACK);
     if (ui.seed_entry) {
         int32_t x;
         int_text((int32_t)ui.seed_value, t);
