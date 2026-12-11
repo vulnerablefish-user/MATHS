@@ -1792,7 +1792,7 @@ static struct {
     uint32_t envseq_down_t, envseq_flash_t;
     /* LFO: short tap navigates; a 450 ms Home hold exposes the route overlay. */
     uint8_t lfo_pending, lfo_long;
-    uint32_t lfo_down_t;
+    uint32_t lfo_down_t, lfo_release_t; /* debounce a transient false release sample */
     uint8_t envfx_pending, envfx_combo;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t map_tempo_show;
@@ -3072,6 +3072,7 @@ static void buttons_in(uint32_t btn)
                 ui.lfo_pending = 1;
                 ui.lfo_long = 0;
                 ui.lfo_down_t = now;
+                ui.lfo_release_t = 0;
                 ui.redraw = 1;
                 break;
             }
@@ -3144,19 +3145,25 @@ static void buttons_in(uint32_t btn)
     if (ui.lfo_pending && (down & ~(1u << B_LFO))) {
         ui.lfo_pending = 0;
         ui.lfo_long = 0;
+        ui.lfo_release_t = 0;
         ui.redraw = 1;
     }
-    /* LFO: a short Home press opens the matrix; a 450 ms hold exposes eight performance routes. */
+    /* LFO: debounce release so a transient false button sample cannot dismiss the overlay. */
     if (ui.lfo_pending) {
         uint32_t bit = 1u << B_LFO;
-        if ((btn & bit) && !ui.lfo_long && now - ui.lfo_down_t >= 450u) {
-            ui.lfo_long = 1;
-            ui.redraw = 1;
-        }
-        if (up & bit) {
+        if (btn & bit) {
+            ui.lfo_release_t = 0;
+            if (!ui.lfo_long && now - ui.lfo_down_t >= 450u) {
+                ui.lfo_long = 1;
+                ui.redraw = 1;
+            }
+        } else if (!ui.lfo_release_t) {
+            ui.lfo_release_t = now;
+        } else if (now - ui.lfo_release_t >= 80u) {
             uint8_t was_long = ui.lfo_long;
             ui.lfo_pending = 0;
             ui.lfo_long = 0;
+            ui.lfo_release_t = 0;
             if (!was_long)
                 go_page(PG_LFO);
             ui.redraw = 1;
