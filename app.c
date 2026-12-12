@@ -4566,7 +4566,7 @@ static void draw_perf_map(void)          /* PLAY held: what each white key does,
         clip_text(x + 4, y + 14, 50, &FONT_XS, PK_N[i], on ? C_BLACK : C_WHITE);
         if (mute)
             rtext(x + 52, y + 2, &FONT_T, "MUTE", on ? C_BLACK : C_DIM);
-        if (i <= PK_S4 && (scene_set >> i & 1u))
+        if (i >= PK_S1 && i <= PK_S4 && (scene_set >> (i - PK_S1) & 1u))
             rtext(x + 52, y + 2, &FONT_T, "SET", on ? C_BLACK : C_HI);
     }
     cv_blit(0, 36);
