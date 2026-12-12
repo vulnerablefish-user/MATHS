@@ -1828,6 +1828,9 @@ static struct {
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t map_tempo_show;
     uint32_t map_tempo_t;
+    uint8_t map_info_show;
+    uint32_t map_info_t;
+    char map_info_text[40];
     uint8_t oct_pending, oct_combo;     /* defer OCT +/- until release; both together form a gesture */
     uint8_t sel_oct_combo;              /* SEL + one OCT: scale navigation */
     char msg[2][40];
@@ -3061,6 +3064,12 @@ static void scale_step(int det)
     }
     value_text(P_SCALE, norm_of(P_SCALE), t, sizeof t);
     app_say("Scale", t);
+    if (ui.map_view) {
+        text_cpy(ui.map_info_text, t, sizeof ui.map_info_text);
+        ui.map_info_t = plat_ms();
+        ui.map_info_show = 1;
+        ui.redraw = 1;
+    }
     ui.redraw = 1;
 }
 
@@ -3282,6 +3291,7 @@ static void buttons_in(uint32_t btn)
             if (ui.page == PG_HOME) {
                 if (ui.map_view) {
                     ui.map_view = 0;
+                    ui.map_info_show = 0;
                     ui.redraw = 1;
                     app_say("Perform", "");
                 } else {
@@ -3581,6 +3591,12 @@ static void encoders_in(void)
         ui.roll_pend = 1;
         ui.roll_t = plat_ms();
         app_say("Style", STYLE_N[set.style]);
+        if (ui.map_view) {
+            text_cpy(ui.map_info_text, STYLE_N[set.style], sizeof ui.map_info_text);
+            ui.map_info_t = plat_ms();
+            ui.map_info_show = 1;
+            ui.redraw = 1;
+        }
     }
     if (e[EN_ALGO]) {
         char t[12] = "#";
@@ -4272,7 +4288,10 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
     static uint8_t trail_started;
     uint32_t trail_now = plat_ms();
     int sample_trail = 0;
+    int map_info_active;
     ui.pf_cpu = plat_cpu_pct();
+    map_info_active = ui.map_info_show &&
+        (uint32_t)(trail_now - ui.map_info_t) < 1500u;
 
     /* If the full-screen map was hidden, start with a clean history. */
     if (!trail_started || (uint32_t)(trail_now - trail_last_ms) > 300u) {
@@ -4434,8 +4453,19 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 }
         }
 
+        /* A temporary style/scale name replaces the complete chromatic strip. */
+        if (band == 2 && map_info_active) {
+            int tw = text_w(&FONT_B, ui.map_info_text);
+            int32_t tx = (240 - tw) / 2;
+            cv_rect(0, 56, 240, 24, C_BLACK);
+            if (tx < 4)
+                clip_text(4, 60, 232, &FONT_B, ui.map_info_text, C_WHITE);
+            else
+                cv_text(tx, 60, &FONT_B, ui.map_info_text, C_WHITE);
+        }
+
         /* Chromatic reference: scale, selected vocabulary, sounding notes. */
-        if (band == 2) {
+        if (band == 2 && !map_info_active) {
             static const char * const note_name[12] = {
                 "C", "Db", "D", "Eb", "E", "F",
                 "Gb", "G", "Ab", "A", "Bb", "B"
@@ -4509,11 +4539,13 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 char points[16], part[8];
                 int32_t chromatic_y = Y0 + H + 4 - y0;
 
-                int_text(S.layer[0].g.npts, points);
-                text_cat(points, "/");
-                int_text(S.layer[1].g.npts, part);
-                text_cat(points, part);
-                cv_text(2, chromatic_y, &FONT_S, points, C_WHITE);
+                if (!map_info_active) {
+                    int_text(S.layer[0].g.npts, points);
+                    text_cat(points, "/");
+                    int_text(S.layer[1].g.npts, part);
+                    text_cat(points, part);
+                    cv_text(2, chromatic_y, &FONT_S, points, C_WHITE);
+                }
 
                 /* Temporary Map tempo readout, styled like the CPU value on the right. */
                 if (ui.map_tempo_show) {
@@ -4531,8 +4563,9 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                 }
 
                 /* Current performance-key destination, aligned with the chromatic note row. */
-                cv_text(238 - text_w(&FONT_S, KEYS_SHORT_N[S.keys_to]),
-                        chromatic_y, &FONT_S, KEYS_SHORT_N[S.keys_to], C_WHITE);
+                if (!map_info_active)
+                    cv_text(238 - text_w(&FONT_S, KEYS_SHORT_N[S.keys_to]),
+                            chromatic_y, &FONT_S, KEYS_SHORT_N[S.keys_to], C_WHITE);
 
                 /* CPU load appears above the key destination only when it is high. */
                 if (ui.pf_cpu >= 75u) {
