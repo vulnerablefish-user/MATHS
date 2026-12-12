@@ -305,8 +305,8 @@ static void push(Synth *s, int node, float vel, int on) {
     if (s->eng.n_nodes == 0) return;
     node %= s->eng.n_nodes;
     vel = fclamp(vel, 0.f, 1.f);
-    if (s->keys_to == 3) {                     /* drum keys: key k plays drum k mod 4, tuned to its note */
-        if (on) { drums_hit(s, node % NUM_DRUMS, node, vel < .05f ? .7f : vel); s->last_vel = vel; }
+    if (s->keys_to == 3) {                     /* manual Keys Play destination: keyboard percussion */
+        if (on) { drums_key(s, node, vel < .05f ? .7f : vel); s->last_vel = vel; }
         return;
     }
     for (int l = 0; l < NUM_LAYERS; l++)
@@ -333,7 +333,7 @@ void synth_key_note(Synth *s, int node, float velocity, uint8_t route, int on) {
     velocity = fclamp(velocity, 0.f, 1.f);
     if (route & 4u) {
         if (on) {
-            drums_hit(s, node % NUM_DRUMS, node, velocity < .05f ? .7f : velocity);
+            drums_key(s, node, velocity < .05f ? .7f : velocity);
             s->last_vel = velocity;
         }
         return;

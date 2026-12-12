@@ -189,6 +189,44 @@ DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
 }
 
 #include "ctl_off.h"
+#ifndef DRUM_KEYS
+#define DRUM_KEYS 27              /* FM-1 keybed: F3 .. G5 */
+#endif
+/* The keybed is split by pitch into kick, tom, snare and hat zones. Each key strikes its own note. */
+void drums_key(Synth *s, int node, float vel) {
+    int N = s->eng.n_nodes;
+    if (N < 1 || node < 0 || node >= N) return;
+    int rank = 0, span = N < DRUM_KEYS ? N : DRUM_KEYS;
+    float lr = s->eng.node[node].lr;
+    for (int i = 0; i < N; i++)
+        if (s->eng.node[i].lr < lr || (s->eng.node[i].lr == lr && i < node)) rank++;
+    static const uint8_t ZONE[4] = {0, 3, 1, 2}; /* kick, tom, snare, hat */
+    int z = rank * 4 / span;
+    if (z > 3) z = 3;
+    int d = ZONE[z];
+    DrumV *v = &s->dr.v[d];
+    int l = DSP_FAR(pick_layer)(s, d);
+    if (v->on && (node != v->node || l != v->layer)) {
+        DSP_FAR(memcpy)(&v->old, &v->cur, sizeof v->old);
+        v->ls = 0.f;
+        v->cur.h1 = 0.f;
+    } else {
+        v->ls = v->on ? v->env : 0.f;
+    }
+    v->node = node;
+    v->layer = l;
+    v->g = fclamp(vel, 0.f, 1.f);
+    v->delay = 0;
+    v->pend = 1;
+    s->dr.hits++;
+    s->dr.hs[d] = s->nsamp;
+    s->dr.hn[d]++;
+    s->dr.flash[d] = 1.f;
+    DSP_FAR(hit_spec)(s, d, l, node, 0.f);
+    s->key_hd = (uint8_t)d;
+    s->key_hq++;
+}
+
 void drums_hit(Synth *s, int d, int node, float vel) { (void)node; if (d >= 0 && d < NUM_DRUMS) DSP_FAR(hit)(s, d, vel, 0); }
 
 #include "ctl_on.h"

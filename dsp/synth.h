@@ -636,6 +636,9 @@ typedef struct Synth {
     /* Performance-only bypass state for modulation routes 1-8; never part of patch_t. */
     uint8_t mod_bypass;               /* bit k: route k is bypassed */
     uint8_t stem_render;              /* runtime: render stem-only drum splits only during recording */
+    /* Keyboard percussion event tracking; appended to preserve existing Synth offsets. */
+    uint8_t key_hq, key_hd;           /* event count and most recently struck drum */
+    uint8_t key_seen[NUM_LAYERS];     /* last key event consumed by each Percussion layer */
 } Synth;
 
 /* API */
@@ -832,8 +835,8 @@ const char *pmute_name(int m);
 /* drums (drums.c) */
 void drums_tick(Synth *s, float dt);        /* per control tick: the triggers */
 float layer_wave(const Synth *s, int l, float ph, float f);   /* layer l's waveform (its bright table) at phase ph, for pitch f */
-void drums_hit(Synth *s, int d, int node, float vel);   /* a hit now (the keys in drum mode; node unused: the drum
-                                                           rides what its layer is playing) */
+void drums_hit(Synth *s, int d, int node, float vel);   /* immediate hit using the drum's Follow/Fixed note */
+void drums_key(Synth *s, int node, float vel);          /* 1.1.0: keyboard zone selects drum; key selects note */
 const char *drum_name(int d);
 const char *drum_src_name(int v);
 const char *drum_layer_name(int v);

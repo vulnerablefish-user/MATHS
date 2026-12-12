@@ -846,6 +846,7 @@ static void rh_tick(Synth *s, int l, float dt) {
         for (int i = 0; i < MAX_NODES; i++) E[i] = 0.f;
         for (int d = 0; d < NUM_DRUMS; d++) t->seen[d] = s->dr.hn[d];
         t->nev = (uint16_t)s->meter.nev; t->ring = .4f; t->init = 1;
+        s->key_seen[l] = s->key_hq;
         for (int j = 0; j < MAX_PTS; j++) t->pn[j] = (uint8_t)(N > 0 ? (j * 5) % N : 0);
         for (int i = 0; i < MAX_NODES; i++) { t->sdr[i] = 5; t->sag[i] = 60.f; t->sfr[i] = 0; }
     }
@@ -854,7 +855,17 @@ static void rh_tick(Synth *s, int l, float dt) {
         for (int i = 0; i < N; i++) { float x = 1.f - k * (.8f + .3f * s->eng.node[i].lr); E[i] = x > 0.f ? E[i] * x : 0.f; if (E[i] < 1e-5f) E[i] = 0.f; }
         for (int i = N; i < MAX_NODES; i++) E[i] = 0.f;
         for (int i = 0; i < MAX_NODES; i++) if (t->sag[i] < 60.f) t->sag[i] += dt; }   /* (each strike's age) */
-    float st = 0.f; int hit = run ? rh_hit(s, t, &st) : -1;
+    float st = 0.f;
+    int kh = s->key_hq != s->key_seen[l];
+    int hit = -1;
+    if (kh) {
+        s->key_seen[l] = s->key_hq;
+        hit = s->key_hd;
+        st = fclamp(s->dr.v[hit].g, .2f, 1.f);
+        t->seen[hit] = s->dr.hn[hit];
+    } else {
+        hit = run ? rh_hit(s, t, &st) : -1;
+    }
     if (!run) { for (int d = 0; d < NUM_DRUMS; d++) t->seen[d] = s->dr.hn[d]; t->nev = (uint16_t)s->meter.nev; }
     if (func == GEN_PERC) {
         t->q = 2.f * fexp2(A * 7.64f);                        /* (test12) A: Q, 2 (a thud, a click) .. 400 (it rings, tuned) */
@@ -864,7 +875,7 @@ static void rh_tick(Synth *s, int l, float dt) {
         if (hit >= 0) {
             /* (test12) each drum strikes the note the drums give it (Follow or Fixed, as they choose), else (the stream's
                events) a place in the layer's span by drum */
-            int dn = pint(s, P_DR_ON) ? s->dr.v[hit].node : -1;
+            int dn = (pint(s, P_DR_ON) || kh) ? s->dr.v[hit].node : -1;
             if (dn < 0 || dn >= N) dn = rh_at(s, DR_P[hit], 0.f);
             float kS = 4.f * fexp2(-3.f * B), wo = DR_W[hit] * (.6f + .8f * B);
             strike(s, l, dn, st, kS, wo, hit, DR_RG[hit] * (.6f + 1.4f * B) * (.5f + t->q * (1.f / 80.f)));   /* (the ring: as
