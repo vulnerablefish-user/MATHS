@@ -1738,6 +1738,7 @@ static const sub_t SUB_LFO[] = {             /* the matrix first: a route at a t
     {"LFO 6", {P_LFO6_RATE, P_LFO6_SHAPE, P_LFO6_SYNC, P_LFO_COUPLE}},
 };
 static const sub_t SUB_FX[] = {
+    {"Fuzz", {P_FZ_MIX, P_FZ_SUSTAIN, P_FZ_TONE, _}},
     {"Filter", {P_FLT_CUT, P_FLT_RES, P_FLT_MORPH, _}},
     {"Delay", {P_DL_SEND, P_DL_TIME, P_DL_FB, P_DL_TONE}},
     {"Delay 2", {P_DL_TAP, P_DL_TO_RV, _, _}},
@@ -2249,7 +2250,13 @@ static float item_value(int it, char *b, int max)
     }
     case V_BT_LINK: text_cpy(b, bta_state_text(bta_state()), max); return -1.0f;
     case V_BT_AUTO: text_cpy(b, set.bt_auto ? "On" : "Off", max); return -1.0f;
-    case V_KEYS: text_cpy(b, PICK(KEYS_N, set.keys_to), max); return -1.0f;
+    case V_KEYS:
+        text_cpy(b,
+                 set.keys_to == 2 &&
+                 pint(&S, P_G1_FUNC) == GEN_PERC &&
+                 pint(&S, P_G2_FUNC) == GEN_PERC ?
+                 "Drums (Perc)" : PICK(KEYS_N, set.keys_to), max);
+        return -1.0f;
     case V_DRUM_MIDI: text_cpy(b, set.drum_midi ? "MIDI only" : "Sound", max); return -1.0f;
     case V_GEN_STILL: text_cpy(b, set.gen_still ? "Still" : "Moving", max); return -1.0f;
     case V_KEY_LOCK: text_cpy(b, set.key_lock ? "On" : "Off", max); return -1.0f;

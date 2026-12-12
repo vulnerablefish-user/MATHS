@@ -1377,7 +1377,7 @@ static const uint8_t MOD_DST[][2] = {     /* the place, its most (hundredths) */
     {P_G1_ENERGY, 40}, {P_G1_SPREAD, 60}, {P_G1_CONTOUR, 50}, {P_G2_A, 70}, {P_G2_B, 70}, {P_G2_REACH, 50}, {P_G2_SPREAD, 60},
     {P_PATH_SCALE, 40}, {P_PATH_ROT, 80}, {P_PATH_X, 50}, {P_PATH_Y, 50}, {P_RH_DENS, 35}, {P_RH_SWING, 40}, {P_RH_FINE, 40},
     {P_RH_THREES, 40}, {P_RH_TURN, 50}, {P_RH_GRIP, 60}, {P_D1_DECAY, 40}, {P_D3_DECAY, 50}, {P_D2_SNAP, 50}, {P_D3_BRIGHT, 30},
-    {P_D2_BRIGHT, 30}, {P_D4_VOICE, 50}, {P_D3_VOICE, 40}, {P_FLT_CUT, 30}, {P_FLT_RES, 40}, {P_DL_SEND, 50},
+    {P_D2_BRIGHT, 30}, {P_D4_VOICE, 50}, {P_D3_VOICE, 40}, {P_FLT_CUT, 30}, {P_FLT_RES, 40}, {P_FZ_MIX, 40}, {P_DL_SEND, 50},
     {P_DL_TIME, 30}, {P_DL_TONE, 50}, {P_RV_SEND, 50}, {P_RV_SIZE, 40}, {P_RV_MOD, 60}, {P_RV_DAMP, 50}, {P_CMP_PUMP, 40},
     {P_V1_ODDEVEN, 50}, {P_V2_ODDEVEN, 50}, {P_V1_PLUCK, 40}, {P_V2_PLUCK, 40}, {P_D2_OE, 40}, {P_D3_OE, 40},   /* (1.0.5) */
     {P_V1_DEPTH, 40}, {P_V2_DEPTH, 40},
@@ -1928,6 +1928,7 @@ void synth_describe(Synth *s, char *buf, int len) {
         static const char *const LN[NUM_DLAYERS] = {"on layer 1", "on layer 2", "split"};
         snprintf(buf + n, len - n, " | drums %s, %s", LN[pint(s, P_DR_LAYER) % NUM_DLAYERS], rh_assign_name(pint(s, P_RH_ASSIGN)));
     }
+    if (pval(s, P_FZ_MIX) > .01f) { int n = slen(buf); snprintf(buf + n, len - n, " | fuzz %d%%", (int)(pval(s, P_FZ_MIX) * 100.f + .5f)); }
     int mi = gen_modulator(s);
     if (mi >= 0) {
         int n = slen(buf);

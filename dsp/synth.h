@@ -143,7 +143,7 @@ typedef enum {
     /* each layer's Balance: how its motion's energy is shared among the notes, Dark (toward the bass) .. Balanced
        (every note alike, whatever the motion favours) .. Bright (toward the middle) */
     P_G1_BAL, P_G2_BAL,
-    P_DRY,                     /* (1.0.6) the effects out: filter, delay, reverb; the Space knob is Shape */
+    P_DRY,                     /* (1.0.6) the effects out: fuzz, filter, delay, reverb; the Space knob is Shape */
     P_DR_NOTES,                /* (1.0.6) the drums' notes, Follow (0: the motion's sounding ones) .. Fixed (1: a kit at
                                   set pitches); between, a drum rides a sounding note near its pitch, else its own */
     P_V1_WEIGHT, P_V2_WEIGHT, /* Weight: bass lift and additional high-register compensation */
@@ -490,6 +490,9 @@ typedef struct { float ic1, ic2; } Svf;
 
 typedef struct {
     Svf   morph[2];
+    /* fuzz: two soft-clipping stages, each with its filters, then the tone; all at the sample rate */
+    float dc_x[2], dc_y[2];
+    float fz_hp[2], fz_l1[2], fz_h1[2], fz_l2[2], fz_tl[2], fz_th[2], fz_thx[2];
     /* BBD delay */
     int16_t dbuf[16384];      /* (1.0.7: 16-bit floats, fx.c to16 / fr16) */
     int    dw; float dacc, dD, dlp1, dlp2, dout_lp[2], dfb_hp;
