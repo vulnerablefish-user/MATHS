@@ -1818,8 +1818,9 @@ static struct {
     float fill_dens, fill_rat;
     uint32_t tap_t[4];
     int ntap;
-    uint32_t scene_down_t[NSCENE];       /* a scene key held a second stores the scene */
+    uint32_t scene_down_t[NSCENE];       /* raw press timestamps; zero is a valid timestamp */
     uint8_t scene_stored[NSCENE];
+    uint8_t scene_down_mask;             /* scene keys currently held with PLAY */
     /* Bluetooth */
     int bt_sel;
     /* the matrix page: the route shown */
@@ -2700,12 +2701,15 @@ static void perf_key(int pk, int down)
 {
     if (pk >= PK_S1 && pk <= PK_S4) {
         int scene = pk - PK_S1;
+        uint8_t bit = (uint8_t)(1u << scene);
         if (down) {
-            ui.scene_down_t[scene] = plat_ms() | 1u;
+            ui.scene_down_t[scene] = plat_ms(); /* never bias a time used for elapsed-time subtraction */
+            ui.scene_down_mask |= bit;
             ui.scene_stored[scene] = 0;
         } else {
-            if (!ui.scene_stored[scene])
+            if ((ui.scene_down_mask & bit) && !ui.scene_stored[scene])
                 scene_recall(scene);
+            ui.scene_down_mask &= (uint8_t)~bit;
             ui.scene_down_t[scene] = 0;
         }
         return;
@@ -2941,7 +2945,8 @@ static void keys_in(uint32_t keys)
             if (pk < PK_NONE && (ui.play_perf_keys & (uint16_t)(1u << pk))) {
                 ui.play_perf_keys &= (uint16_t)~(1u << pk);
                 if (pk == PK_FILL || pk == PK_LOCK ||
-                    (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk - PK_S1]))
+                    (pk >= PK_S1 && pk <= PK_S4 &&
+                     (ui.scene_down_mask & (1u << (pk - PK_S1)))))
                     perf_key(pk, 0);
             }
             if (key_node[k] >= 0 && !(latched & bit)) {
@@ -2954,7 +2959,8 @@ static void keys_in(uint32_t keys)
         }
     }
     for (k = 0; k < NSCENE; k++)                 /* a scene key held a second: store */
-        if (ui.scene_down_t[k] && !ui.scene_stored[k] && plat_ms() - ui.scene_down_t[k] > 1000u)
+        if ((ui.scene_down_mask & (1u << k)) && !ui.scene_stored[k] &&
+            (uint32_t)(plat_ms() - ui.scene_down_t[k]) >= 1000u)
             scene_store((int)k);
     ui.keys = keys;
 }
@@ -3326,6 +3332,8 @@ static void buttons_in(uint32_t btn)
         ui.sel_used = 0;
     }
     if (up >> B_PLAY & 1u) {                         /* PLAY: a tap runs / stops; held, the performance keys */
+        /* A scene-key gesture is valid only while its PLAY modifier remains held. */
+        ui.scene_down_mask = 0;
         if (!ui.play_used && now - ui.play_t < 400u) {   /* (held longer to look at the map: nothing) */
             cmd(C_TRANSPORT, !S.transport, 0, 0.0f, 0);
             app_say("Sequencer", S.transport ? "Stopped" : "Running");
