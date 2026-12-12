@@ -909,7 +909,7 @@ static int patch_read(int slot, patch_t *p)
     }
     return 1;
 }
-/* the power-on scale: the 1-3-5-9 hexany, unrotated, its ding on A1 (MIDI 33) */
+/* the power-on scale: Hijaz, unrotated, its ding on A1 (MIDI 33) */
 static void start_set(int id, float v)
 {
     S.target[id] = S.base[id] = S.mod[id] = v;
@@ -923,15 +923,9 @@ static int name_is(const char *a, const char *b)
 static Scale scale_tmp __attribute__((section(".pool")));                 /* main loop only: a scale for the screen, or looked up by name */
 static void start_scale(void)
 {
-    Scale *sc = &scale_tmp;
-    int i, n = scale_count();
-    for (i = 0; i < n; i++) {
-        scale_get(i, sc);
-        if (name_is(sc->name, "Hexany 1-3-5-9")) {
-            start_set(P_SCALE, ((float)i + 0.5f) / g_param_meta[P_SCALE].hi);
-            break;
-        }
-    }
+    int i = scale_find("Hijaz");
+    if (i >= 0)
+        start_set(P_SCALE, ((float)i + 0.5f) / g_param_meta[P_SCALE].hi);
     start_set(P_ROTATE, 0.5f / g_param_meta[P_ROTATE].hi);
     start_set(P_ROOT, (33.0f - g_param_meta[P_ROOT].lo) / (g_param_meta[P_ROOT].hi - g_param_meta[P_ROOT].lo));
 }
@@ -1027,49 +1021,18 @@ void app_init(void)
         if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_DISK_MAGIC)
             patch_here |= 1ull << i;
     }
-    if (set.last_patch >= 0)
-        bank = (uint8_t)(set.last_patch / 16);   /* the bank of the patch coming back */
-    synth_set_style(&S, set.style);
-    if (set.last_patch >= 0 && patch_read(set.last_patch, &pbuf)) {
-        for (i = 0; i < NUM_PARAMS; i++)
-            S.base[i] = S.target[i] = S.mod[i] = pbuf.p[i];
-        memcpy(S.slot, pbuf.slot, sizeof S.slot);
-        memcpy(S.kpath, pbuf.kpath, sizeof S.kpath);
-        memcpy(S.macro, pbuf.macro, sizeof S.macro);
-        memcpy(S.locked, pbuf.locked, sizeof S.locked);
-        /* Restore the saved Vocabulary / Sequence phrase on cold boot too. */
-        for (k = 0; k < NUM_LAYERS; k++) {
-            S.layer[k].vocab_mask = pbuf.vocab_mask[k];
-            S.layer[k].vocab_count = pbuf.vocab_count[k];
-            memcpy(S.layer[k].vocab_notes, pbuf.vocab_notes[k], sizeof S.layer[k].vocab_notes);
-            S.layer[k].vocab_on = S.layer[k].vocab_count != 0;
-            S.layer[k].vocab_revision++;
-        }
-        S.vocab_generation++;
-        {
-            uint8_t formula = pbuf.rsv[0] & 0x0Fu;
-            uint8_t voicing = pbuf.rsv[1] & 0x03u;
-            seq_formula_ui = formula < NUM_SEQ_CHORDS ? formula : 0u;
-            seq_voicing_ui = voicing < NUM_SEQ_VOICINGS ? voicing : 0u;
-        }
-        S.seq_chord_formula = seq_formula_ui;
-        S.seq_voicing = seq_voicing_ui;
-        S.style = pbuf.style;
-        S.pulse_seed = pbuf.pulse_seed;
-        S.seed = pbuf.seed;
-        synth_restart(&S, pbuf.seed);
-        scenes_from(&pbuf);
-    } else {                             /* power-on: a fresh Groove roll, on the 1-3-5-9 hexany at A1 */
+    /* Cold boot always starts fresh. Saved patch slots remain available for manual loading. */
+    set.last_patch = -1;
+    {
         uint32_t sd = plat_ticks24();    /* (when the boot reached here, in 24 MHz ticks, with the last roll's seed) */
         sd ^= sd >> 16;
         sd *= 0x45D9F3Bu;
         sd ^= set.seed * 0x9E3779B1u;
         sd ^= sd >> 15;
         sd %= 100000u;
-        set.last_patch = -1;
-        set.style = STYLE_GROOVE;
+        set.style = STYLE_BOOM_BAP;
         set.seed = sd;
-        synth_set_style(&S, STYLE_GROOVE);
+        synth_set_style(&S, STYLE_BOOM_BAP);
         synth_randomize(&S, sd, 0.0f);
         start_scale();
     }
