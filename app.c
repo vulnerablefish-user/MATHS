@@ -1388,6 +1388,28 @@ static void octs_text(int i, char *t, int max)
     }
 }
 
+/* True when this exact P_OCTAVES value displays "Keys in a row". */
+static int octs_is_keys_in_row(int i)
+{
+    uint8_t dg[MAX_NODES], og[MAX_NODES];
+    uint16_t pp[MAX_NODES];
+    int ng, n;
+    float root;
+
+    if (i < 0) i = 0;
+    if (i > 9) i = 9;
+    if (S.scale.series || i < 4 || i >= 8)
+        return 0;
+
+    root = 440.0f * fm_exp2f((fm_floorf(S.val[P_ROOT] + 0.5f) - 69.0f) / 12.0f);
+    n = node_plan(&S.scale, root, i, dg, og, pp, &ng);
+    {
+        int deg = S.scale.n > 0 ? S.scale.n : 1;
+        int sp = n > 18 ? (int)og[18] - 18 / deg : 0;
+        return sp <= 0;
+    }
+}
+
 static int octs_step(int k, int32_t det)
 {
     int pos = 0, dir = det > 0 ? 1 : -1, n = det > 0 ? (int)det : (int)-det;
@@ -2995,7 +3017,8 @@ static void oct_step(int b)             /* a single OCT press, applied on releas
             app_say("Keyboard mode", t);
             return;
         }
-        if (b == B_OCTUP && !strcmp(t, "Keys in a row")) {
+        if (b == B_OCTUP &&
+            octs_is_keys_in_row((int)real_of(P_OCTAVES, norm_of(P_OCTAVES)))) {
             split_mode = 1;
             app_say("Keyboard mode", "Split");
             return;
