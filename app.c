@@ -1839,6 +1839,7 @@ static struct {
     uint32_t edit_t[4];
     /* performance */
     uint8_t latch, mute[4], fill, keys_prev;
+    uint16_t play_perf_keys;          /* keys pressed as PLAY performance modifiers; release only those */
     uint8_t vocab_recording, vocab_targets, vocab_full;
     uint8_t roll_pend;                  /* 1: a style roll waits for PRESET to rest; 2: a seed for ALGO */
     uint32_t roll_t, seed_pend;
@@ -2896,8 +2897,11 @@ static void keys_in(uint32_t keys)
                 }
             }
             if (mod_play) {                         /* PLAY held: the performance keys */
+                int pk = perf_key_of(k);
                 ui.play_used = 1;
-                perf_key(perf_key_of(k), 1);
+                if (pk < PK_NONE)
+                    ui.play_perf_keys |= (uint16_t)(1u << pk);
+                perf_key(pk, 1);
                 continue;
             }
             if (mod_save && k < 16u) {             /* SAVE + key: the active bank's slot */
@@ -2957,9 +2961,12 @@ static void keys_in(uint32_t keys)
             }
         } else if (!(keys & bit) && (ui.keys & bit)) {
             int pk = perf_key_of(k);
-            if (pk == PK_FILL || pk == PK_LOCK ||
-                (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk - PK_S1]))
-                perf_key(pk, 0);          /* fill, Lock and scenes act on release, wherever PLAY is */
+            if (pk < PK_NONE && (ui.play_perf_keys & (uint16_t)(1u << pk))) {
+                ui.play_perf_keys &= (uint16_t)~(1u << pk);
+                if (pk == PK_FILL || pk == PK_LOCK ||
+                    (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk - PK_S1]))
+                    perf_key(pk, 0);
+            }
             if (key_node[k] >= 0 && !(latched & bit)) {
                 if (key_layer[k] && key_layer[k] != 4u)
                     cmd(C_KEY_NOTE, 0, (uint32_t)key_node[k], 0.0f, key_layer[k]);
