@@ -199,6 +199,7 @@ static int8_t scene_macro[NSCENE][NUM_MACRO];
 static uint8_t scene_set, scene_cur = 0xFF;
 static float scene_buf[NUM_PARAMS], scene_mbuf[NUM_MACRO] __attribute__((section(".pool")));
 static volatile uint8_t scene_busy;
+static uint8_t scene_redraw_pending; /* redraw after the audio thread applies a recalled scene */
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_KEY_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
@@ -996,7 +997,9 @@ void app_init(void)
         key_node[k] = -1;
         key_layer[k] = 0;
     }
-    split_mode = (uint8_t)(set.keys_to == 2);
+    /* MATHS startup advertises the Both + Split keyboard feature; session changes remain available. */
+    set.keys_to = 2;
+    split_mode = 1;
     plat_cpu2_set(1);                    /* the second core: only now may it start (power-on, before the audio) */
     synth_init(&S, set.seed);
     S.clock = plat_ticks24;
@@ -2629,6 +2632,7 @@ static void scene_recall(int k)
         scene_busy = 0;
         return;
     }
+    scene_redraw_pending = 1; /* wait for C_SCENE to apply the macros before refreshing either view */
     scene_cur = (uint8_t)k;
     app_say("Scene", t);
 }
@@ -4960,6 +4964,11 @@ void app_frame(void)
     }
     input();
     ann_tick(now);
+    /* C_SCENE changes S.macro on the audio thread; redraw only after that update is complete. */
+    if (scene_redraw_pending && !scene_busy) {
+        scene_redraw_pending = 0;
+        ui.redraw = 1;
+    }
     if (ui.page == PG_HOME && !ui.map_view) {
         static uint32_t cpu_display_t;
         if ((uint32_t)(now - cpu_display_t) >= 250u) {
