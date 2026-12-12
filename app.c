@@ -68,8 +68,8 @@ typedef struct {
     uint32_t seed;                       /* the last roll: the same patch at the next power-on */
     int8_t vel;                          /* (1.0.12) key velocity: 0 Soft, 1 Normal, 2 Hard, 3 Fixed */
     uint8_t style;
-    uint8_t cap_pad, cap_uni, cap_nodes; /* (1.0.15: caps no longer settings; bytes kept for layout) */
-    uint8_t ws_os, rv_full, cpu2;     /* (ws_os, rv_full and cap_uni: unused since build F, the cuts are fixed) */
+    uint8_t cap_pad, cap_uni, cap_nodes; /* cap_uni stores split point (lower-key count) */
+    uint8_t ws_os, rv_full, cpu2;     /* rv_full stores split lower-layer: 0=L1, 1=L2 */
     uint8_t midi_ch;                     /* 0 = omni, 1..16 */
     int8_t last_patch;                   /* -1: none loaded; boot rolls set.seed */
     uint8_t theme;
@@ -78,7 +78,7 @@ typedef struct {
     uint8_t setup_sub;                   /* the setup page last shown (HOME twice lands there) */
     uint8_t cap_harm;                    /* (1.0.15: partial cap gone; byte kept for layout) */
     uint8_t keys_to;                     /* the keys play layer 1 (0), layer 2 (1), both (2) or the drums (3) */
-    uint8_t ver;                         /* settings version: 5 keys on both layers; 6 MIDI out; 7 Velocity; 8 EQ; 9 Setup */
+    uint8_t ver;                         /* settings version: 5 keys; 6 MIDI; 7 Velocity; 8 EQ; 9 Setup; 10 Split */
     /* (1.0.6) MIDI out */
     uint8_t mo_mpe;                      /* the notes as MPE (just pitches) */
     uint8_t mo_drums;                    /* 0 off, 1 the kit's notes, 2 pitched (the note each hit lands on) */
@@ -201,7 +201,7 @@ static float scene_buf[NUM_PARAMS], scene_mbuf[NUM_MACRO] __attribute__((section
 static volatile uint8_t scene_busy;
 
 /* ------------------------------------------------------------------ the queue --- */
-enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
+enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_KEY_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
        C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
@@ -225,10 +225,7 @@ static int cmd(uint8_t op, uint32_t a, uint32_t b, float f, uint32_t u)
 
 static void release_all(void)
 {
-    int i;
-    for (i = 0; i < MAX_NODES; i++)
-        if (S.held[i])
-            synth_note(&S, i, 0.0f, 0);
+    synth_release_all(&S);
 }
 
 static void drain(void)                  /* audio interrupt, start of a block */
@@ -243,6 +240,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_MUTATE: synth_mutate(&S, c->f); break;
         case C_STYLE: synth_set_style(&S, c->a); break;
         case C_NOTE: synth_note(&S, c->b, c->f, c->a); break;
+        case C_KEY_NOTE: synth_key_note(&S, c->b, c->f, (uint8_t)c->u, c->a); break;
         case C_TRANSPORT: S.transport = c->a; clock_transport(&S, c->a); break;
         case C_LOCK: S.locked[c->a % NUM_SECTIONS] = (uint8_t)c->b; break;
         case C_LAYER: S.lay_t[c->a & 1u] = c->f; break;
@@ -385,6 +383,8 @@ static int n_order;
 static uint32_t built_seen = 0xFFFFFFFFu;
 static uint32_t builds;
 static int8_t key_node[NKEYS];           /* the node each held key plays (its note off goes to the same) */
+static uint8_t key_layer[NKEYS];        /* captured route: layer mask 1..3, or 4 for drums */
+static uint8_t split_mode = 1;          /* preferred keyboard mode when Keys play is Both */
 static uint32_t latched;                 /* keys held by LATCH (bit k: key k's node still sounding) */
 static int8_t midi_node[128];
 
@@ -668,11 +668,11 @@ static void settings_defaults(void)
     set.seed = 501u;
     set.style = STYLE_COSMIC;
     set.cap_pad = MAX_VOICES;
-    set.cap_uni = 1;
+    set.cap_uni = 12;
     set.cap_nodes = GOV_MAX_ACTIVE;
     set.cap_harm = MAX_HARM;
     set.ws_os = 1;
-    set.rv_full = 1;
+    set.rv_full = 0;
     set.cpu2 = 1;
     set.last_patch = -1;
     set.theme = 5;                  /* Sunset: factory default */
@@ -988,11 +988,21 @@ void app_init(void)
             set.setup_sub--;
         set.ver = 9;
     }
+    if (set.ver < 10) {
+        set.cap_uni = 12;          /* first 12 physical keys are the lower half */
+        set.rv_full = 0;           /* lower half defaults to Layer 1 */
+        set.ver = 10;
+    }
+    if (set.cap_uni < 1 || set.cap_uni > 26) set.cap_uni = 12;
+    if (set.rv_full > 1) set.rv_full = 0;
     mo_reset();                          /* (MIDI out: nothing held) */
     for (k = 0; k < 128; k++)
         midi_node[k] = -1;
-    for (k = 0; k < (int)NKEYS; k++)
+    for (k = 0; k < (int)NKEYS; k++) {
         key_node[k] = -1;
+        key_layer[k] = 0;
+    }
+    split_mode = (uint8_t)(set.keys_to == 2);
     plat_cpu2_set(1);                    /* the second core: only now may it start (power-on, before the audio) */
     synth_init(&S, set.seed);
     S.clock = plat_ticks24;
@@ -1632,7 +1642,7 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
-       V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD };
+       V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD, V_SPLIT_POINT, V_SPLIT_LOWER };
 /* Runtime-only: USB starts in stereo on every boot; not part of saved settings. */
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
@@ -1733,6 +1743,7 @@ static const sub_t SUB_SETUP[] = {
     {"MIDI out drum notes", {V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4}},
     {"EQ", {V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR}},
     {"USB", {V_USB_RECORD, _, _, _}},
+    {"Split", {V_SPLIT_POINT, V_SPLIT_LOWER, _, _}},
 };
 #undef _
 
@@ -1860,13 +1871,14 @@ void app_say(const char *a, const char *b)
     }
 }
 
-static void vocab_note(int nd)
+static void vocab_note(int nd, uint8_t layer_mask)
 {
     if (!ui.vocab_recording || nd < 0 || nd >= MAX_NODES)
         return;
+    layer_mask &= ui.vocab_targets;
     for (int l = 0; l < NUM_LAYERS; l++) {
         uint8_t bit = (uint8_t)(1u << l);
-        if (!(ui.vocab_targets & bit))
+        if (!(layer_mask & bit))
             continue;
         if (vocab_count[l] < VOCAB_MAX) {
             vocab_notes[l][vocab_count[l]++] = (uint8_t)nd;
@@ -2127,7 +2139,7 @@ static void item_name(int it, char *b, int max)
                                     "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
-                                    "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode"};
+                                    "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode", "Split point", "Lower half"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
     else if (it >= 0)
@@ -2148,6 +2160,8 @@ static float item_value(int it, char *b, int max)
         return norm_of(it);
     }
     switch (it) {
+    case V_SPLIT_POINT: int_text(set.cap_uni, b); return -1.0f;
+    case V_SPLIT_LOWER: text_cpy(b, set.rv_full ? "Layer 2" : "Layer 1", max); return -1.0f;
     case V_THEME: text_cpy(b, THEMES[set.theme % NTHEMES].name, max); return (float)set.theme / (float)(NTHEMES - 1);
     case V_VEL: text_cpy(b, PICK(VEL_N, set.vel), max); return -1.0f;
     case V_MIDI_CH:
@@ -2379,6 +2393,14 @@ static void edit_item(int it, int32_t det)
         return;
     }
     switch (it) {
+    case V_SPLIT_POINT:
+        set.cap_uni = (uint8_t)clamp((int)set.cap_uni + d, 1, 26);
+        set_dirty = 1;
+        break;
+    case V_SPLIT_LOWER:
+        set.rv_full = (uint8_t)(set.rv_full ? 0 : 1);
+        set_dirty = 1;
+        break;
     case V_THEME:
         set.theme = (uint8_t)((set.theme + NTHEMES + d) % NTHEMES);
         theme_apply(set.theme);
@@ -2422,7 +2444,12 @@ static void edit_item(int it, int32_t det)
             bta_hangup();
         break;
     case V_BT_AUTO: set.bt_auto = d > 0; set_dirty = 1; break;
-    case V_KEYS: set.keys_to = (uint8_t)clamp(set.keys_to + d, 0, 3); cmd(C_KEYS, set.keys_to, 0, 0.0f, 0); set_dirty = 1; break;
+    case V_KEYS:
+        set.keys_to = (uint8_t)clamp(set.keys_to + d, 0, 3);
+        split_mode = (uint8_t)(set.keys_to == 2);
+        cmd(C_KEYS, set.keys_to, 0, 0.0f, 0);
+        set_dirty = 1;
+        break;
     case V_DRUM_MIDI: set.drum_midi = d > 0; perf_send(); break;
     case V_GEN_STILL: set.gen_still = d > 0; perf_send(); break;
     case V_KEY_LOCK: set.key_lock = d > 0; perf_send(); break;
@@ -2717,9 +2744,11 @@ static void perf_key(int pk, int down)
         if (!ui.latch)                   /* latch off: what it held lets go */
             for (k = 0; k < NKEYS; k++)
                 if ((latched >> k & 1u) && key_node[k] >= 0) {
-                    cmd(C_NOTE, 0, (uint32_t)key_node[k], 0.0f, 0);
+                    if (key_layer[k] && key_layer[k] != 4u)
+                        cmd(C_KEY_NOTE, 0, (uint32_t)key_node[k], 0.0f, key_layer[k]);
                     mo_key((int)k, -1, 0, 0);
                     key_node[k] = -1;
+                    key_layer[k] = 0;
                 }
         latched = 0;
         app_say("Latch", ui.latch ? "On: keys hold" : "Off");
@@ -2869,9 +2898,11 @@ static void keys_in(uint32_t keys)
                 }
             }
             if (ui.latch && (latched & bit) && key_node[k] >= 0) {   /* latched: a second press lets it go */
-                cmd(C_NOTE, 0, (uint32_t)key_node[k], 0.0f, 0);
+                if (key_layer[k] && key_layer[k] != 4u)
+                    cmd(C_KEY_NOTE, 0, (uint32_t)key_node[k], 0.0f, key_layer[k]);
                 mo_key((int)k, -1, 0, 0);
                 key_node[k] = -1;
+                key_layer[k] = 0;
                 latched &= ~bit;
                 continue;
             }
@@ -2880,10 +2911,25 @@ static void keys_in(uint32_t keys)
                 uint32_t v = vel_of(touch_vel(k));
                 if (nd < 0 || S.build_req)
                     continue;
-                key_node[k] = (int8_t)nd;
-                if (cmd(C_NOTE, 1, (uint32_t)nd, (float)(v ? v : 100u) * (1.0f / 127.0f), 0))
-                    vocab_note(nd);
-                mo_key((int)k, nd, (int)(v ? v : 100u), 1);
+                {
+                    float velocity = (float)(v ? v : 100u) * (1.0f / 127.0f);
+                    uint8_t route;
+                    if (set.keys_to == 3)
+                        route = 4u;
+                    else if (set.keys_to == 2 && split_mode) {
+                        int lower_layer = set.rv_full ? 1 : 0;
+                        int layer = ((int)k < (int)set.cap_uni) ? lower_layer : (1 - lower_layer);
+                        route = (uint8_t)(1u << layer);
+                    } else if (set.keys_to == 2)
+                        route = 3u;
+                    else
+                        route = (uint8_t)(1u << set.keys_to);
+                    key_node[k] = (int8_t)nd;
+                    key_layer[k] = route;
+                    if (cmd(C_KEY_NOTE, 1, (uint32_t)nd, velocity, route) && route != 4u)
+                        vocab_note(nd, route);
+                    mo_key((int)k, nd, (int)(v ? v : 100u), 1);
+                }
                 if (ui.latch)
                     latched |= bit;
             }
@@ -2893,9 +2939,11 @@ static void keys_in(uint32_t keys)
                 (pk >= PK_S1 && pk <= PK_S4 && ui.scene_down_t[pk - PK_S1]))
                 perf_key(pk, 0);          /* fill, Lock and scenes act on release, wherever PLAY is */
             if (key_node[k] >= 0 && !(latched & bit)) {
-                cmd(C_NOTE, 0, (uint32_t)key_node[k], 0.0f, 0);
+                if (key_layer[k] && key_layer[k] != 4u)
+                    cmd(C_KEY_NOTE, 0, (uint32_t)key_node[k], 0.0f, key_layer[k]);
                 mo_key((int)k, -1, 0, 0);
                 key_node[k] = -1;
+                key_layer[k] = 0;
             }
         }
     }
@@ -2937,9 +2985,25 @@ static void oct_step(int b)             /* a single OCT press, applied on releas
 {
     char t[24];
     if (ui.page == PG_PATCH) { bank_step(b == B_OCTUP ? 1 : -1); return; }
+    value_text(P_OCTAVES, norm_of(P_OCTAVES), t, sizeof t);
+    if (set.keys_to == 2) {
+        if (split_mode) {
+            split_mode = 0;
+            if (b == B_OCTUP)
+                edit_param(P_OCTAVES, 1);
+            value_text(P_OCTAVES, norm_of(P_OCTAVES), t, sizeof t);
+            app_say("Keyboard mode", t);
+            return;
+        }
+        if (b == B_OCTUP && !strcmp(t, "Keys in a row")) {
+            split_mode = 1;
+            app_say("Keyboard mode", "Split");
+            return;
+        }
+    }
     edit_param(P_OCTAVES, b == B_OCTUP ? 1 : -1);
     value_text(P_OCTAVES, norm_of(P_OCTAVES), t, sizeof t);
-    app_say("Octaves", t);
+    app_say(set.keys_to == 2 ? "Keyboard mode" : "Octaves", t);
 }
 
 static void scale_step(int det)

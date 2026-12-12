@@ -317,6 +317,47 @@ void synth_strike(Synth *s, int node, float velocity) { push(s, node, velocity, 
 void synth_note(Synth *s, int node, float velocity, int on) {
     if (s->eng.n_nodes == 0) return;
     node %= s->eng.n_nodes;
-    s->held[node] = (uint8_t)(on != 0);
+    if (on)
+        s->held[node] = 1;
     push(s, node, velocity, on);
+    if (!on)
+        s->held[node] = (uint8_t)(s->layer[0].g.held[node] || s->layer[1].g.held[node]);
+}
+
+/* Physical split-keyboard notes bypass the global keys_to destination.
+ * route is captured by the input side at note-on and reused at note-off.
+ * Bits 0-1 select synth layers; bit 2 selects the drum keyboard. */
+void synth_key_note(Synth *s, int node, float velocity, uint8_t route, int on) {
+    if (s->eng.n_nodes == 0) return;
+    node %= s->eng.n_nodes;
+    velocity = fclamp(velocity, 0.f, 1.f);
+    if (route & 4u) {
+        if (on) {
+            drums_hit(s, node % NUM_DRUMS, node, velocity < .05f ? .7f : velocity);
+            s->last_vel = velocity;
+        }
+        return;
+    }
+    /* Protect the node before a note-on reaches the generator. */
+    if (on)
+        s->held[node] = 1;
+    for (int l = 0; l < NUM_LAYERS; l++)
+        if (route & (1u << l)) gen_key(s, l, node, velocity, on);
+    /* On note-off, keep protection if the other layer still holds it. */
+    if (!on)
+        s->held[node] = (uint8_t)(s->layer[0].g.held[node] || s->layer[1].g.held[node]);
+    if (on) s->last_vel = velocity;
+}
+
+/* Release nodes held globally or in either layer, across both layers. */
+void synth_release_all(Synth *s) {
+    for (int node = 0; node < MAX_NODES; node++) {
+        if (!s->held[node] &&
+            !s->layer[0].g.held[node] &&
+            !s->layer[1].g.held[node])
+            continue;
+        for (int l = 0; l < NUM_LAYERS; l++)
+            gen_key(s, l, node, 0.f, 0);
+        s->held[node] = 0;
+    }
 }

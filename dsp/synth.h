@@ -653,7 +653,9 @@ void synth_describe(Synth *s, char *buf, int len);
 void synth_set_style(Synth *s, int style);
 int synth_kit_genre(uint32_t seed);              /* 1.0.14: Drum Kit genre selected by roll seed */
 void synth_strike(Synth *s, int node, float velocity);              /* a tap: a push that is let go at once */
-void synth_note(Synth *s, int node, float velocity, int on);        /* a held push: key down / up */
+void synth_note(Synth *s, int node, float velocity, int on);
+void synth_key_note(Synth *s, int node, float velocity, uint8_t route, int on);
+void synth_release_all(Synth *s);        /* a held push: key down / up */
 void synth_restart(Synth *s, uint32_t seed);                        /* the generators and the meter from the top */
 enum { PROF_SEQ, PROF_CTRL, PROF_PAD, PROF_BANK, PROF_FX, PROF_TOTAL, PROF_PADWORK, PROF_N };   /* SEQ: generators; BANK: layer 1; PAD: layer 2 */
 void synth_build_now(Synth *s);
