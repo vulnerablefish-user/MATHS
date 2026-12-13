@@ -1072,7 +1072,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         float duration = (k == 0 ? .030f : .015f) * fexp2(4.0589f * dn_norm);
         float decay = fexp2((-5.77f / (duration * SR)) * 1.44269504f);
         float alpha = .10f + .89f * ((float)dn->tone * (1.f / 255.f));
-        float amount = (k == 0 ? .22f : .16f) * ((float)dn->amount * (1.f / 128.f));
+        /* Follow the existing Snare (P_D2_LEVEL) / Hat (P_D3_LEVEL) level knob. */
+        float drum_level = pval(s, DP(k + 1, P_D1_LEVEL));
+        float amount = (k == 0 ? .22f : .16f) * ((float)dn->amount * (1.f / 128.f)) * drum_level;
         for (int t = 0; t < n; t++) {
             if (t == fire && env < dn->vel) env = dn->vel;
             if (env > 1e-6f) {
