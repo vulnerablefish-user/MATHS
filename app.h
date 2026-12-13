@@ -67,8 +67,8 @@ static inline int manifold_patch_magic(const unsigned char *p, unsigned n)
     (OBJ_P16 + 16), (OBJ_P16 + 17), (OBJ_P16 + 18), (OBJ_P16 + 19), (OBJ_P16 + 20), (OBJ_P16 + 21), (OBJ_P16 + 22), (OBJ_P16 + 23), \
     (OBJ_P16 + 24), (OBJ_P16 + 25), (OBJ_P16 + 26), (OBJ_P16 + 27), (OBJ_P16 + 28), (OBJ_P16 + 29), (OBJ_P16 + 30), (OBJ_P16 + 31), \
     (OBJ_P16 + 32), (OBJ_P16 + 33), (OBJ_P16 + 34), (OBJ_P16 + 35), (OBJ_P16 + 36), (OBJ_P16 + 37), (OBJ_P16 + 38), (OBJ_P16 + 39), \
-    (OBJ_P16 + 40), (OBJ_P16 + 41), (OBJ_P16 + 42), (OBJ_P16 + 43), (OBJ_P16 + 44), (OBJ_P16 + 45), (OBJ_P16 + 46), (OBJ_P16 + 47)
-}
+    (OBJ_P16 + 40), (OBJ_P16 + 41), (OBJ_P16 + 42), (OBJ_P16 + 43), (OBJ_P16 + 44), (OBJ_P16 + 45), (OBJ_P16 + 46), (OBJ_P16 + 47) }
+
 #define APP_BACKUP_MAGIC 0x5348544Du /* "MTHS" in the backup header */
 #define APP_BACKUP_VERSION 1u
 #define APP_BACKUP_WHAT "replaces the 64 saved patches"
