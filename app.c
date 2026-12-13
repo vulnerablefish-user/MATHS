@@ -2156,6 +2156,10 @@ static void mx_edit(int it, int32_t det)
 
 static void item_name(int it, char *b, int max)
 {
+    if (it == P_SN_FBAM || it == P_HH_FBAM) {
+        text_cpy(b, "FBAM amount", max);
+        return;
+    }
     static const char *const N[] = {"Color theme", "Velocity", "MIDI channel", "Notes", "Bluetooth",
                                     "Device", "Connection", "Reconnect at power-on", "Second core", "Peak",
                                     "Style", "Keys play", "Route", "Source", "Destination", "Depth",
@@ -2186,7 +2190,7 @@ static float item_value(int it, char *b, int max)
     switch (it) {
     case V_SN_NOISE_AMOUNT: case V_HH_NOISE_AMOUNT: {
         int k = it == V_SN_NOISE_AMOUNT ? 0 : 1;
-        int pc = (int)(noise_ui[k][0] * (200.0f / 255.0f) + 0.5f);
+        int pc = (int)(noise_ui[k][0] * (100.0f / 255.0f) + 0.5f);
         int_text(pc, b); text_cat(b, "%"); return (float)noise_ui[k][0] / 255.0f;
     }
     case V_SN_NOISE_TONE: case V_HH_NOISE_TONE: {
@@ -2197,7 +2201,7 @@ static float item_value(int it, char *b, int max)
     case V_SN_NOISE_DECAY: case V_HH_NOISE_DECAY: {
         int k = it == V_SN_NOISE_DECAY ? 0 : 1;
         float u = (float)noise_ui[k][2] * (1.0f / 255.0f);
-        float ms = (k == 0 ? 30.0f : 15.0f) * fm_exp2f(4.0589f * u) * 1000.0f;
+        float ms = (k == 0 ? 30.0f : 15.0f) * fm_exp2f(4.0589f * u);
         int_text((int32_t)(ms + 0.5f), b); text_cat(b, " ms"); return u;
     }
     case V_SPLIT_POINT: int_text(set.cap_uni, b); return -1.0f;
@@ -5104,6 +5108,7 @@ void app_frame(void)
                     now - last_draw >= (slow ? 250u : 10u)) ||
                    (ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
+                   (ui.page == PG_SEQ && ui.sub[PG_SEQ] == 0 && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
             last_draw = now;
             if (lfo_overlay_shown() ||
