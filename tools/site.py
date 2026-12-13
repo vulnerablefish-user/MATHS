@@ -111,13 +111,36 @@ def write_offline_files(out):
     launcher = r"""@echo off
 setlocal
 cd /d "%~dp0"
-where python >nul 2>nul
-if errorlevel 1 (
-  echo Python 3 was not found. Install Python 3 and try again.
+
+rem Find Python even when installed per-user and absent from PATH.
+set "PYTHON_EXE="
+if defined LOCALAPPDATA (
+  for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python*") do (
+    if not defined PYTHON_EXE if exist "%%~fD\python.exe" set "PYTHON_EXE=%%~fD\python.exe"
+  )
+)
+if not defined PYTHON_EXE if exist "%ProgramFiles%\Python38-32\python.exe" set "PYTHON_EXE=%ProgramFiles%\Python38-32\python.exe"
+if not defined PYTHON_EXE if exist "%ProgramFiles(x86)%\Python38-32\python.exe" set "PYTHON_EXE=%ProgramFiles(x86)%\Python38-32\python.exe"
+if not defined PYTHON_EXE (
+  for /f "delims=" %%P in ('where python.exe 2^>nul') do if not defined PYTHON_EXE set "PYTHON_EXE=%%P"
+)
+if not defined PYTHON_EXE (
+  echo Python 3 was not found.
+  echo Checked per-user Python installations and the Windows PATH.
+  echo Install Python 3, or add its installation folder to PATH, then try again.
   pause
   exit /b 1
 )
-start "MATHS Offline Toolset Server" cmd /k "python -m http.server 8765 --bind 127.0.0.1"
+
+"%PYTHON_EXE%" --version
+if errorlevel 1 (
+  echo The detected Python executable could not be started:
+  echo "%PYTHON_EXE%"
+  pause
+  exit /b 1
+)
+
+start "MATHS Offline Toolset Server" cmd /k ""%PYTHON_EXE%" -m http.server 8765 --bind 127.0.0.1"
 timeout /t 2 /nobreak >nul
 start "" "http://127.0.0.1:8765/"
 """
@@ -132,7 +155,7 @@ start "" "http://127.0.0.1:8765/"
 
 REQUIREMENTS
 - Windows 8.1 or later.
-- Python 3 available as the 'python' command.
+- Python 3 installed (the launcher checks common per-user locations and PATH).
 - A current Chrome or Edge browser for USB/Web MIDI and firmware installation.
 - The FM-1 must be connected by USB for updater and patch backup/restore.
 
