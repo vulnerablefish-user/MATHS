@@ -15,7 +15,7 @@ permissions:
 jobs:
   firmware:
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Check out MANIFOLD
@@ -32,7 +32,7 @@ jobs:
           sudo apt-get install --yes build-essential curl xz-utils libfribidi0
 
           python -m pip install --upgrade pip
-          python -m pip install Pillow
+          python -m pip install Pillow ziglang
 
           python -c "from PIL import features; print('RAQM:', features.check('raqm')); assert features.check('raqm')"
 
@@ -79,6 +79,33 @@ jobs:
           p.write_text(s)
           print("Animated MATHS splash installed (five 100 ms stages per letter).")
           PYBUILD
+
+      - name: Configure Zig WebAssembly compiler
+        if: github.ref == 'refs/heads/fx-preread-port'
+        run: |
+          chmod +x tools/emcc-zig/emcc
+          echo "$GITHUB_WORKSPACE/tools/emcc-zig" >> "$GITHUB_PATH"
+
+      - name: Build browser emulator
+        if: github.ref == 'refs/heads/fx-preread-port'
+        working-directory: fm1-base
+        run: |
+          python tools/build.py .. --web --release 1.0.8-pitch1
+
+      - name: Verify WebAssembly build
+        if: github.ref == 'refs/heads/fx-preread-port'
+        run: |
+          test -s build/emu/app.wasm
+          test -s build/emu/index.html
+          test -s build/emu/worklet.js
+
+          echo "WebAssembly size:"
+          ls -lh build/emu/app.wasm
+          sha256sum build/emu/app.wasm
+
+          printf 'Source commit: %s\n' "$GITHUB_SHA" > build/emu/BUILD_INFO.txt
+          printf 'Firmware version: 1.0.8-pitch1\n' >> build/emu/BUILD_INFO.txt
+          printf 'Built: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> build/emu/BUILD_INFO.txt
 
       - name: Download and verify JieLi toolchain
         run: |
@@ -212,6 +239,25 @@ jobs:
           ls -lh build/manifold-1.0.8-pitch1.fwsc
           cat build/SHA256SUMS
 
+      - name: Build complete website and offline ZIP
+        if: github.ref == 'refs/heads/fx-preread-port'
+        run: |
+          python tools/site.py fm1-base build/manifold-1.0.8-pitch1.fwsc 1.0.8-pitch1 build/site
+
+          test -s build/site/index.html
+          test -s build/site/emu/app.wasm
+          test -s build/site/backup/index.html
+          test -s build/site/install/index.html
+          test -s build/site/manual/index.html
+          test -s build/site/firmware/manifold-1.0.8-pitch1.fwsc
+          test -s build/site/START-OFFLINE.bat
+          test -s build/site/OFFLINE-README.txt
+          test -s build/site/downloads/manifold-offline-toolset.zip
+
+          echo "Complete site output:"
+          du -sh build/site
+          ls -lh build/site/downloads/manifold-offline-toolset.zip
+
       - name: Upload FM-1 firmware
         uses: actions/upload-artifact@v6
         with:
@@ -220,5 +266,14 @@ jobs:
             build/manifold-1.0.8-pitch1.fwsc
             build/SHA256SUMS
             build/manifold.ram.dis
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload website and offline toolset
+        if: github.ref == 'refs/heads/fx-preread-port'
+        uses: actions/upload-artifact@v6
+        with:
+          name: maths-github-pages-site
+          path: build/site/
           if-no-files-found: error
           retention-days: 14

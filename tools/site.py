@@ -4,7 +4,7 @@
 
   index.html, fonts/, img/        the front page (site/), {{VERSION}}, {{PKG}} and {{REPO}} filled in
   manual/index.html, manual/img/  the user guide (docs/MANUAL.md, rendered by fm1-base's tools/manual_html.py)
-  emu/                            the firmware in the browser (emu/ in this repository), restyled
+  emu/                            the freshly built browser emulator (build/emu), restyled
   install/index.html              fm1-base's web installer (web/installer.html), as tools/make_site.py makes it
   firmware/                       the package, m-bootloader (MIT) and the licence texts that ship with the firmware
 
@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
@@ -91,6 +92,60 @@ def restyle(path, css=DARK):
     path.write_text(html.replace("</head>", css + "</head>", 1), encoding="utf-8")
 
 
+
+def write_offline_files(out):
+    """Add a Windows localhost launcher and a self-contained offline ZIP."""
+    launcher = r"""@echo off
+setlocal
+cd /d "%~dp0"
+where python >nul 2>nul
+if errorlevel 1 (
+  echo Python 3 was not found. Install Python 3 and try again.
+  pause
+  exit /b 1
+)
+start "MATHS Offline Toolset Server" cmd /k "python -m http.server 8765 --bind 127.0.0.1"
+timeout /t 2 /nobreak >nul
+start "" "http://127.0.0.1:8765/"
+"""
+    readme = """MATHS OFFLINE TOOLSET
+=====================
+
+1. Extract this folder completely (do not run the tools from inside the ZIP).
+2. Double-click START-OFFLINE.bat.
+3. Your browser opens http://127.0.0.1:8765/.
+4. Keep the black server window open while using the tools.
+5. Close that server window when finished.
+
+REQUIREMENTS
+- Windows 8.1 or later.
+- Python 3 available as the 'python' command.
+- A current Chrome or Edge browser for USB/Web MIDI and firmware installation.
+- The FM-1 must be connected by USB for updater and patch backup/restore.
+
+The site, emulator, fonts, manual, installer, firmware package and backup page
+are included locally. An internet connection is not required after extraction.
+The local server is bound to 127.0.0.1 and is not exposed to the network.
+
+If port 8765 is already in use, close the other local server and run the
+launcher again.
+"""
+    with (out / "START-OFFLINE.bat").open("w", encoding="utf-8", newline="") as f:
+        f.write(launcher.replace(chr(10), chr(13) + chr(10)))
+    with (out / "OFFLINE-README.txt").open("w", encoding="utf-8", newline="") as f:
+        f.write(readme.replace(chr(10), chr(13) + chr(10)))
+
+    downloads = out / "downloads"
+    downloads.mkdir(parents=True, exist_ok=True)
+    archive = downloads / "manifold-offline-toolset.zip"
+    with zipfile.ZipFile(str(archive), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for path in sorted(out.rglob("*")):
+            if path.is_file() and path.resolve() != archive.resolve():
+                zf.write(str(path), path.relative_to(out).as_posix())
+    if not archive.is_file() or archive.stat().st_size == 0:
+        raise SystemExit("offline ZIP was not created")
+
+
 def main(base, pkg, version, out):
     base, pkg, out = Path(base).resolve(), Path(pkg).resolve(), Path(out).resolve()
     sys.path.insert(0, str(base / "tools"))
@@ -145,11 +200,32 @@ def main(base, pkg, version, out):
     shutil.copytree(APP / "docs" / "img", out / "manual" / "img")
     restyle(out / "manual" / "index.html")
     restyle(out / "install" / "index.html", DARK_INSTALL)
-    if (APP / "emu" / "app.wasm").exists():           # the firmware in the browser (emu/: tools/emcc-zig)
-        shutil.copytree(APP / "emu", out / "emu", ignore=shutil.ignore_patterns("README.md"))
-        restyle(out / "emu" / "index.html", DARK_EMU)
+    # The browser emulator is built in this workflow from the pinned fm1-base
+    # source. Never fall back to the repository's possibly stale emu/ directory.
+    emu_src = APP / "build" / "emu"
+    for required in ("app.wasm", "index.html", "worklet.js"):
+        if not (emu_src / required).is_file() or (emu_src / required).stat().st_size == 0:
+            raise SystemExit(f"{emu_src}: missing or empty required emulator file {required}")
+    shutil.copytree(emu_src, out / "emu", ignore=shutil.ignore_patterns("README.md"))
+    restyle(out / "emu" / "index.html", DARK_EMU)
+
+    # Use fm1-base's own page generator: it fills the USB-MIDI backup UI from
+    # APP_BACKUP_* in app.h and the backup settings in fm1.toml.
+    if not conf.get("backup"):
+        raise SystemExit("fm1.toml must set backup = true to generate backup/index.html")
+    generated = ms.tool_pages(APP, conf)
+    if "backup/index.html" not in generated:
+        raise SystemExit("fm1-base did not generate backup/index.html")
+    for rel, content in generated.items():
+        page = out / rel
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(content, encoding="utf-8")
+        if rel == "backup/index.html":
+            restyle(page, DARK)
+
     (out / ".nojekyll").write_text("")
-    print(f"site: {out}: index.html, manual/, install/ ({product}), firmware/{name} ({len(raw)} B)")
+    write_offline_files(out)
+    print(f"site: {out}: emulator, backup/, manual/, install/, firmware/{name} ({len(raw)} B)")
 
 
 if __name__ == "__main__":
