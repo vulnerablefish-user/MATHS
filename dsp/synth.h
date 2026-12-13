@@ -406,6 +406,7 @@ typedef struct {
     uint32_t rng;              /* independent xorshift state */
     float env, lp, vel;        /* noise envelope, one-pole filter, trigger velocity */
     uint8_t layer, off, pending, reserved;
+    uint8_t amount, tone, decay;   /* patch-controlled, compact 0..255 settings */
 } DrumNoise;
 typedef struct {
     DrumV v[NUM_DRUMS];

@@ -1067,10 +1067,12 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         if (!dn->rng) dn->rng = 0x9e3779b9u ^ (uint32_t)(k + 1) * 0x85ebca6bu;
         uint32_t rng = dn->rng;
         float env = dn->env, lp = dn->lp;
-        /* Duration is the approximate time to -50 dB; hat is shorter and brighter. */
-        float decay = fexp2((k == 0 ? -5.77f / (.180f * SR) : -5.77f / (.090f * SR)) * 1.44269504f);
-        float alpha = k == 0 ? .78f : .94f;
-        float amount = k == 0 ? .22f : .16f;
+        /* The compact controls are mapped once per block, not in the sample loop. */
+        float dn_norm = (float)dn->decay * (1.f / 255.f);
+        float duration = (k == 0 ? .030f : .015f) * fexp2(4.0589f * dn_norm);
+        float decay = fexp2((-5.77f / (duration * SR)) * 1.44269504f);
+        float alpha = .10f + .89f * ((float)dn->tone * (1.f / 255.f));
+        float amount = (k == 0 ? .22f : .16f) * ((float)dn->amount * (1.f / 128.f));
         for (int t = 0; t < n; t++) {
             if (t == fire && env < dn->vel) env = dn->vel;
             if (env > 1e-6f) {
@@ -1082,6 +1084,11 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                 float sample = lp * env * amount;
                 Lo[t] += sample;
                 Ro[t] += sample;
+                /* The same dry noise is removed from the layer stem and added to Drum L/R. */
+                if (s->stem_render) {
+                    s->hit_l[l][t] += sample;
+                    s->hit_r[l][t] += sample;
+                }
                 env *= decay;
             }
         }

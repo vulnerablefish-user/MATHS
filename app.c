@@ -140,6 +140,7 @@ typedef struct {
     uint32_t vocab_mask[NUM_LAYERS];
     uint8_t vocab_count[NUM_LAYERS];
     uint8_t vocab_notes[NUM_LAYERS][16];
+    uint8_t noise_cfg[2][3];       /* snare/hat: amount, tone, decay; six bytes total */
 } patch_t;
 /* Flash stores the same patch fields, but each matrix depth is IEEE-754 binary16.
    The live Synth/ModSlot representation remains float and is never quantized. */
@@ -157,6 +158,7 @@ typedef struct {
     uint32_t vocab_mask[NUM_LAYERS];
     uint8_t vocab_count[NUM_LAYERS];
     uint8_t vocab_notes[NUM_LAYERS][16];
+    uint8_t noise_cfg[2][3];       /* snare/hat: amount, tone, decay; six bytes total */
 } patch_disk_t;
 typedef char patch_slot_disk_fits[sizeof(patch_slot_disk_t) == 4u ? 1 : -1];
 typedef char patch_disk_slot_offset[offsetof(patch_t, slot) == offsetof(patch_disk_t, slot) ? 1 : -1];
@@ -203,7 +205,8 @@ static uint8_t scene_redraw_pending; /* redraw after the audio thread applies a 
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_KEY_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
-       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS };
+       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS,
+       C_NOISE };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
 static cmd_t q[QN];
@@ -288,6 +291,14 @@ static void drain(void)                  /* audio interrupt, start of a block */
                     S.mod_bypass &= (uint8_t)~(1u << c->a);
             }
             break;
+        case C_NOISE:
+            if (c->a < 2u) {
+                DrumNoise *dn = &S.dr.noise[c->a];
+                if (c->b == 0u) dn->amount = (uint8_t)c->u;
+                else if (c->b == 1u) dn->tone = (uint8_t)c->u;
+                else if (c->b == 2u) dn->decay = (uint8_t)c->u;
+            }
+            break;
         case C_LOAD: {
             int i, structural = 0;
             for (i = 0; i < KEY_LOCK_N; i++)
@@ -302,6 +313,11 @@ static void drain(void)                  /* audio interrupt, start of a block */
                     S.base[i] = pbuf.p[i];
             }
             memcpy(S.slot, pbuf.slot, sizeof S.slot);
+            for (i = 0; i < 2; i++) {
+                S.dr.noise[i].amount = pbuf.noise_cfg[i][0];
+                S.dr.noise[i].tone = pbuf.noise_cfg[i][1];
+                S.dr.noise[i].decay = pbuf.noise_cfg[i][2];
+            }
             if (c->a) {
                 /* A whole patch load starts every programmed route enabled. */
                 S.mod_bypass = 0;
@@ -502,6 +518,7 @@ void app_overload(void)
    and MIDI first, from the flash (rare work, calls into the flash; and the platform's interrupt calls app_render
    directly, which RAM is out of reach of) */
 static uint8_t usb_recording_mode;
+static uint8_t noise_ui[2][3] = {{128u, 195u, 162u}, {128u, 241u, 162u}};
 #define APP_FAR(fn) ((__typeof__(&fn))app_far((void *)&fn))
 #ifdef PLAT_HOST
 #define APP_RAM
@@ -684,6 +701,13 @@ static void settings_defaults(void)
     mo_defaults();
 }
 
+/* Defaults preserve the Stage 1 sound for patches written before the compact noise controls existed. */
+static void patch_noise_defaults(patch_t *p)
+{
+    static const uint8_t d[2][3] = {{128u, 195u, 162u}, {128u, 241u, 162u}};
+    memcpy(p->noise_cfg, d, sizeof d);
+}
+
 /* an MNP9 (or MNP8) patch read into a patch_t's room, laid out as one in place: each field moved to its new place,
    the last first (every field only moves later), then the new parameters at their defaults (in the patch, its scenes
    and its knobs' paths) and the matrix's routes to the knobs moved past them */
@@ -711,6 +735,7 @@ static void FN(patch_t *p) \
     } \
     for (k = 0; k < MOD_SLOTS; k++) \
         if (p->slot[k].src && p->slot[k].dst >= (NP)) p->slot[k].dst = (uint8_t)(p->slot[k].dst + (NUM_PARAMS - (NP))); \
+    patch_noise_defaults(p); \
     p->nparams = NUM_PARAMS; \
 }
 PATCH_UP(patch_up9, patch9_t, NUM_PARAMS_9)
@@ -880,6 +905,7 @@ static int patch_read_b(int slot, patch_t *p)   /* an MNPB patch, its drum-hit p
     }
     for (k = 0; k < NUM_MACRO; k++) p->macro[k] = o.macro[k];
     for (k = 0; k < NUM_SECTIONS; k++) p->locked[k] = o.locked[k];
+    patch_noise_defaults(p);
     for (k = 0; k < NSCENE; k++) for (i = 0; i < NUM_MACRO; i++) p->scene_macro[k][i] = o.scene_macro[k][i];
     return 1;
 }
@@ -1630,7 +1656,9 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
-       V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD, V_SPLIT_POINT, V_SPLIT_LOWER };
+       V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD, V_SPLIT_POINT, V_SPLIT_LOWER,
+       V_SN_NOISE_AMOUNT, V_SN_NOISE_TONE, V_SN_NOISE_DECAY,
+       V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY };
 /* Runtime-only: USB starts in stereo on every boot; not part of saved settings. */
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
@@ -1683,10 +1711,11 @@ static const sub_t SUB_METER[] = {           /* the rhythm and the drums it play
     {"Mutes", {P_D1_MUTE, P_D2_MUTE, P_D3_MUTE, P_D4_MUTE}},
     {"Kick sound", {P_D1_BRIGHT, P_D1_SETTLE, P_D1_SNAP, P_D1_HPLUCK}},
     {"Snare sound", {P_D2_BRIGHT, P_D2_SETTLE, P_D2_SNAP, P_D2_HPLUCK}},
+    {"Snare noise", {V_SN_NOISE_AMOUNT, V_SN_NOISE_TONE, V_SN_NOISE_DECAY, P_SN_FBAM}},
     {"Hat sound", {P_D3_BRIGHT, P_D3_SETTLE, P_D3_SNAP, P_D3_HPLUCK}},
+    {"Hat noise", {V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY, P_HH_FBAM}},
     {"Tom sound", {P_D4_BRIGHT, P_D4_SETTLE, P_D4_SNAP, P_D4_HPLUCK}},
     {"Odd / even", {P_D1_OE, P_D2_OE, P_D3_OE, P_D4_OE}},          /* (1.0.5: the hit's push on its note's colour) */
-    {"FBAM", {_, P_SN_FBAM, P_HH_FBAM, _}},
 };
 static const sub_t SUB_GEN2[] = {
     {"Motion", {P_G2_FUNC, P_G2_A, P_G2_B, P_G2_RATE}},
@@ -2133,7 +2162,8 @@ static void item_name(int it, char *b, int max)
                                     "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
-                                    "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode", "Split point", "Lower half"};
+                                    "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode", "Split point", "Lower half",
+                                    "Snare amount", "Snare tone", "Snare decay", "Hat amount", "Hat tone", "Hat decay"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
     else if (it >= 0)
@@ -2154,6 +2184,22 @@ static float item_value(int it, char *b, int max)
         return norm_of(it);
     }
     switch (it) {
+    case V_SN_NOISE_AMOUNT: case V_HH_NOISE_AMOUNT: {
+        int k = it == V_SN_NOISE_AMOUNT ? 0 : 1;
+        int pc = (int)(noise_ui[k][0] * (200.0f / 255.0f) + 0.5f);
+        int_text(pc, b); text_cat(b, "%"); return (float)noise_ui[k][0] / 255.0f;
+    }
+    case V_SN_NOISE_TONE: case V_HH_NOISE_TONE: {
+        int k = it == V_SN_NOISE_TONE ? 0 : 1;
+        int pc = (int)(noise_ui[k][1] * (100.0f / 255.0f) + 0.5f);
+        int_text(pc, b); text_cat(b, "%"); return (float)noise_ui[k][1] / 255.0f;
+    }
+    case V_SN_NOISE_DECAY: case V_HH_NOISE_DECAY: {
+        int k = it == V_SN_NOISE_DECAY ? 0 : 1;
+        float u = (float)noise_ui[k][2] * (1.0f / 255.0f);
+        float ms = (k == 0 ? 30.0f : 15.0f) * fm_exp2f(4.0589f * u) * 1000.0f;
+        int_text((int32_t)(ms + 0.5f), b); text_cat(b, " ms"); return u;
+    }
     case V_SPLIT_POINT: int_text(set.cap_uni, b); return -1.0f;
     case V_SPLIT_LOWER: text_cpy(b, set.rv_full ? "Layer 2" : "Layer 1", max); return -1.0f;
     case V_THEME: text_cpy(b, THEMES[set.theme % NTHEMES].name, max); return (float)set.theme / (float)(NTHEMES - 1);
@@ -2393,6 +2439,15 @@ static void edit_item(int it, int32_t det)
         return;
     }
     switch (it) {
+    case V_SN_NOISE_AMOUNT: case V_SN_NOISE_TONE: case V_SN_NOISE_DECAY:
+    case V_HH_NOISE_AMOUNT: case V_HH_NOISE_TONE: case V_HH_NOISE_DECAY: {
+        int k = it >= V_HH_NOISE_AMOUNT ? 1 : 0;
+        int field = (it - (k ? V_HH_NOISE_AMOUNT : V_SN_NOISE_AMOUNT));
+        int next = clamp((int)noise_ui[k][field] + (int)det, 0, 255);
+        if (next != noise_ui[k][field] && cmd(C_NOISE, (uint32_t)k, (uint32_t)field, 0.0f, (uint32_t)next))
+            noise_ui[k][field] = (uint8_t)next;
+        break;
+    }
     case V_SPLIT_POINT:
         set.cap_uni = (uint8_t)clamp((int)set.cap_uni + d, 1, 26);
         set_dirty = 1;
@@ -2507,6 +2562,7 @@ static void fill_patch(patch_t *p)
         p->vocab_count[l] = S.layer[l].vocab_count;
         memcpy(p->vocab_notes[l], S.layer[l].vocab_notes, sizeof p->vocab_notes[l]);
     }
+    memcpy(p->noise_cfg, noise_ui, sizeof p->noise_cfg);
 }
 
 static int load_from(const patch_t *src, int whole)
@@ -2521,6 +2577,7 @@ static int load_from(const patch_t *src, int whole)
         pbuf_busy = 0;
         return 0;
     }
+    memcpy(noise_ui, pbuf.noise_cfg, sizeof noise_ui);
     if (whole) {
         uint8_t formula = pbuf.rsv[0] & 0x0Fu;
         uint8_t voicing = pbuf.rsv[1] & 0x03u;
