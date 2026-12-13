@@ -87,6 +87,19 @@ try { const T = {Glacier:["64,168,232","168,226,255"],Ember:["232,128,32","255,1
 
 def restyle(path, css=DARK):
     html = path.read_text(encoding="utf-8")
+    # The upstream emulator and backup pages include Google Fonts links.
+    # These pages already receive the locally bundled Barlow SC faces below,
+    # so remove the remote links (including preconnect hints) for true offline use.
+    html = re.sub(
+        r"(?is)<link\b(?=[^>]*\bhref\s*=\s*[\"']https?://fonts\.(?:googleapis|gstatic)\.com(?:/|[\"']))[^>]*>\s*",
+        "",
+        html,
+    )
+    html = re.sub(
+        r"(?is)@import\s+(?:url\(\s*)?[\"']?https?://fonts\.(?:googleapis|gstatic)\.com(?:/|[\"'])[^;]*;",
+        "",
+        html,
+    )
     if "</head>" not in html:
         raise SystemExit(f"{path}: no </head>")
     path.write_text(html.replace("</head>", css + "</head>", 1), encoding="utf-8")
@@ -206,7 +219,7 @@ def main(base, pkg, version, out):
     for required in ("app.wasm", "index.html", "worklet.js"):
         if not (emu_src / required).is_file() or (emu_src / required).stat().st_size == 0:
             raise SystemExit(f"{emu_src}: missing or empty required emulator file {required}")
-    shutil.copytree(emu_src, out / "emu", ignore=shutil.ignore_patterns("README.md"))
+    shutil.copytree(emu_src, out / "emu", ignore=shutil.ignore_patterns("README.md", "*.o"))
     restyle(out / "emu" / "index.html", DARK_EMU)
 
     # Use fm1-base's own page generator: it fills the USB-MIDI backup UI from
