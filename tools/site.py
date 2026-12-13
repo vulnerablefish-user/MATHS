@@ -112,7 +112,7 @@ def write_offline_files(out):
 setlocal
 cd /d "%~dp0"
 
-rem Find Python even when installed per-user and absent from PATH.
+rem Find Python in the per-user installation folder first.
 set "PYTHON_EXE="
 if defined LOCALAPPDATA (
   for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python*") do (
@@ -125,24 +125,37 @@ if not defined PYTHON_EXE (
   for /f "delims=" %%P in ('where python.exe 2^>nul') do if not defined PYTHON_EXE set "PYTHON_EXE=%%P"
 )
 if not defined PYTHON_EXE (
-  echo Python 3 was not found.
-  echo Checked per-user Python installations and the Windows PATH.
-  echo Install Python 3, or add its installation folder to PATH, then try again.
+  echo Python 3 was not found. Checked common installation folders and PATH.
   pause
   exit /b 1
 )
 
 "%PYTHON_EXE%" --version
 if errorlevel 1 (
-  echo The detected Python executable could not be started:
+  echo Python could not be started:
   echo "%PYTHON_EXE%"
   pause
   exit /b 1
 )
 
-start "MATHS Offline Toolset Server" cmd /k ""%PYTHON_EXE%" -m http.server 8765 --bind 127.0.0.1"
-timeout /t 2 /nobreak >nul
-start "" "http://127.0.0.1:8765/"
+rem Start Python directly in its own console. Avoid nested CMD quoting.
+start "MATHS Offline Toolset Server" "%PYTHON_EXE%" -m http.server 8765 --bind 127.0.0.1
+
+rem Wait briefly using ping; timeout.exe is absent on some older setups.
+ping 127.0.0.1 -n 3 >nul
+
+rem Prefer Chrome by its normal per-user or machine-wide install path.
+set "CHROME_EXE="
+if defined LOCALAPPDATA if exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" set "CHROME_EXE=%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"
+if not defined CHROME_EXE if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" set "CHROME_EXE=%ProgramFiles%\Google\Chrome\Application\chrome.exe"
+if not defined CHROME_EXE if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" set "CHROME_EXE=%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"
+
+if defined CHROME_EXE (
+  start "" "%CHROME_EXE%" "http://127.0.0.1:8765/"
+) else (
+  rem Last resort: use the Windows default HTTP handler.
+  start "" "http://127.0.0.1:8765/"
+)
 """
     readme = """MATHS OFFLINE TOOLSET
 =====================
