@@ -1,8 +1,9 @@
 /*
- * The drums: four (kick, snare, hat, tom). They make no sound of their own and pick no notes: a hit puts a drum's
+ * The drums: four (kick, snare, hat, tom). Their pitched/body contribution picks no notes: a hit puts a drum's
  * envelope and character on a note the synth's own motion is already playing, on the drum layer (Drum layer: one,
- * or Split, kick and tom on the layer sounding lower, snare and hat on the higher). Build F (v8): this replaced the
- * per-sample drum synthesis (partial banks, noise combs, a resonator, shapers), for the device's budget.
+ * or Split, kick and tom on the layer sounding lower, snare and hat on the higher). Snare and hat also have independent
+ * noise transients mixed into the layer output; these are not synth voices. Build F (v8) removed the older, expensive
+ * per-sample drum synthesis (partial banks, noise combs, a resonator, shapers).
  *
  * Triggers. The rhythm (rhythm.c) finds the events (peaks of its stream over the threshold: when, how strongly) and
  * decides which drum each one plays (Select, Count), or runs its four coupled oscillators (Lock); it calls
@@ -183,6 +184,13 @@ DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
     v->node = node; v->layer = l;
     v->g = fclamp(vel, 0.f, 1.f);
     v->delay = delay < 0 ? 0 : delay > SUB - 1 ? SUB - 1 : delay;
+    if ((d == 1 || d == 2) && !s->drum_midi) {
+        DrumNoise *noise = &s->dr.noise[d - 1];
+        noise->layer = (uint8_t)l;
+        noise->off = (uint8_t)v->delay;
+        noise->vel = v->g;
+        noise->pending = 1;
+    }
     v->pend = 1;
     s->dr.hits++; s->dr.hs[d] = s->nsamp + (uint32_t)v->delay; s->dr.hn[d]++; s->dr.flash[d] = 1.f;
     hit_spec(s, d, l, node, fx);
@@ -217,6 +225,13 @@ void drums_key(Synth *s, int node, float vel) {
     v->layer = l;
     v->g = fclamp(vel, 0.f, 1.f);
     v->delay = 0;
+    if ((d == 1 || d == 2) && !s->drum_midi) {
+        DrumNoise *noise = &s->dr.noise[d - 1];
+        noise->layer = (uint8_t)l;
+        noise->off = 0;
+        noise->vel = v->g;
+        noise->pending = 1;
+    }
     v->pend = 1;
     s->dr.hits++;
     s->dr.hs[d] = s->nsamp;

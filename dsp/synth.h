@@ -403,7 +403,13 @@ typedef struct {
     int32_t qt[DQ]; float qv[DQ]; int16_t qn[DQ]; int nq;   /* the queue: samples from now, velocity, note (unused) */
 } DrumV;
 typedef struct {
+    uint32_t rng;              /* independent xorshift state */
+    float env, lp, vel;        /* noise envelope, one-pole filter, trigger velocity */
+    uint8_t layer, off, pending, reserved;
+} DrumNoise;
+typedef struct {
     DrumV v[NUM_DRUMS];
+    DrumNoise noise[2];        /* runtime-only: snare and hi-hat; never saved in patches */
     uint32_t hits;             /* hits so far (the tests watch it) */
     float flash[NUM_DRUMS];    /* the screen: a hit's light */
     float shape, shape_tgt;    /* Shape by: the layer's envelope, glided */
