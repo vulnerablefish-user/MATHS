@@ -58,6 +58,25 @@ static inline int manifold_patch_magic(const unsigned char *p, unsigned n)
     0xA7000u, 0xA9000u, 0xAB000u, 0xAD000u, 0xAF000u, 0xB1000u, 0xB3000u, 0xB5000u, \
     0xDE000u}
 
+/* fm1-base USB backup: all 64 MATHS patch slots. Panel calibration and Bluetooth pairing are unit-specific / unused. */
+#define APP_BACKUP_OBJS { \
+    OBJ_P0, OBJ_P1, OBJ_P2, OBJ_P3, OBJ_P4, OBJ_P5, OBJ_P6, OBJ_P7, \
+    OBJ_P8, OBJ_P9, OBJ_P10, OBJ_P11, OBJ_P12, OBJ_P13, OBJ_P14, OBJ_P15, \
+    (OBJ_P16 + 0), (OBJ_P16 + 1), (OBJ_P16 + 2), (OBJ_P16 + 3), (OBJ_P16 + 4), (OBJ_P16 + 5), (OBJ_P16 + 6), (OBJ_P16 + 7), \
+    (OBJ_P16 + 8), (OBJ_P16 + 9), (OBJ_P16 + 10), (OBJ_P16 + 11), (OBJ_P16 + 12), (OBJ_P16 + 13), (OBJ_P16 + 14), (OBJ_P16 + 15), \
+    (OBJ_P16 + 16), (OBJ_P16 + 17), (OBJ_P16 + 18), (OBJ_P16 + 19), (OBJ_P16 + 20), (OBJ_P16 + 21), (OBJ_P16 + 22), (OBJ_P16 + 23), \
+    (OBJ_P16 + 24), (OBJ_P16 + 25), (OBJ_P16 + 26), (OBJ_P16 + 27), (OBJ_P16 + 28), (OBJ_P16 + 29), (OBJ_P16 + 30), (OBJ_P16 + 31), \
+    (OBJ_P16 + 32), (OBJ_P16 + 33), (OBJ_P16 + 34), (OBJ_P16 + 35), (OBJ_P16 + 36), (OBJ_P16 + 37), (OBJ_P16 + 38), (OBJ_P16 + 39), \
+    (OBJ_P16 + 40), (OBJ_P16 + 41), (OBJ_P16 + 42), (OBJ_P16 + 43), (OBJ_P16 + 44), (OBJ_P16 + 45), (OBJ_P16 + 46), (OBJ_P16 + 47)
+}
+#define APP_BACKUP_MAGIC 0x5348544Du /* "MTHS" in the backup header */
+#define APP_BACKUP_VERSION 1u
+#define APP_BACKUP_WHAT "replaces the 64 saved patches"
+int app_backup_playing(void);
+void app_backup_flush(void);
+void app_backup_hold(int on);
+void app_backup_restored(void);
+
 /* the contract: the platform calls these */
 void app_init(void);
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12);

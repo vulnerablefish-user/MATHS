@@ -183,6 +183,7 @@ static uint8_t undo_ok;
 static uint32_t rolls;                   /* rolls sent to the engine (the host's tests count them) */
 static volatile uint8_t pbuf_busy;       /* 1: the render has a load queued from pbuf */
 static uint64_t patch_here;              /* bit k: slot k holds a patch (slots 0..63: bank k / 16, key k % 16) */
+static uint8_t backup_hold;              /* fm1-base backup: freeze persistent writes during the stream */
 static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE + key and HOME + key use its 16 slots */
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
 {
@@ -2337,6 +2338,8 @@ static void item_say(int it)
 
 static void save_settings(void)
 {
+    if (backup_hold)
+        return;
     if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0)
         set_dirty = 0;
 }
@@ -2594,6 +2597,10 @@ static int load_from(const patch_t *src, int whole)
 static void patch_save(int slot)
 {
     char t[24] = "Slot ", n[8];
+    if (backup_hold) {
+        app_say("Backup busy", "try again");
+        return;
+    }
     if (pbuf_busy) {
         app_say("Busy", "try again");
         return;
@@ -5121,6 +5128,36 @@ void app_frame(void)
     lights();
 }
 
+/* fm1-base USB backup hooks. The backup contains all 64 MATHS patch objects. */
+int app_backup_playing(void)
+{
+    return S.transport != 0 || pbuf_busy != 0;
+}
+
+void app_backup_flush(void)
+{
+    /* Patch saves are synchronous; this backup does not include settings. */
+}
+
+void app_backup_hold(int on)
+{
+    backup_hold = (uint8_t)(on != 0);
+}
+
+void app_backup_restored(void)
+{
+    uint32_t i;
+    /* Rebuild the UI's 64-bit availability map from the restored flash objects. */
+    patch_here = 0;
+    for (i = 0; i < N_PATCH; i++) {
+        uint32_t magic;
+        if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_DISK_MAGIC)
+            patch_here |= 1ull << i;
+    }
+    scene_cur = 0xFF;
+    ui.redraw = 1;
+}
+
 #ifdef PLAT_HOST
 #include <stdio.h>
 static uint32_t dr_last;
@@ -5150,7 +5187,7 @@ static int FN(int sl) \
     o.slot[MOD_SLOTS - 1].src = SRC_LFO1; o.slot[MOD_SLOTS - 1].dst = (uint8_t)((NP) + 1); o.slot[MOD_SLOTS - 1].depth = .5f; \
     memcpy(o.macro, pbuf.macro, sizeof o.macro); memcpy(o.locked, pbuf.locked, sizeof o.locked); \
     memcpy(o.scene_macro, pbuf.scene_macro, sizeof o.scene_macro); \
-    if (plat_store_save(patch_obj(sl), &o, sizeof o) != 0) return 0; \
+    if (backup_hold || plat_store_save(patch_obj(sl), &o, sizeof o) != 0) return 0; \
     patch_here |= 1ull << sl; \
     return 1; \
 }

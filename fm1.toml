@@ -12,6 +12,7 @@ words = "words.tsv"
 ble = false                    # Bluetooth disabled for RAM optimisation test
 ble_stack = "own"              # fm1-base's own stack (bt/): no JieLi library; what bt_audio needs
 bt_audio = false               # Bluetooth audio disabled for RAM optimisation test
+backup = true                  # USB backup/restore of the 64 MATHS patches
 bt_log = true                  # the audio set-up step by step on the radio's log (the installer's "Read the crash report")
 tagline = "a manifold of just-intonation resonators, struck, bowed and breathed by a generative rhythm section"
 repo = "https://github.com/stets43/Manifold"
