@@ -39,9 +39,9 @@ void synth_init(Synth *s, uint32_t seed) {
     s->rng = seed * 2654435761u + 7u; s->seed = seed;
     s->duck = s->duck_tgt = 1.f;
     s->dr.dk0 = s->dr.dk1 = 1.f; s->dr.shape = s->dr.shape_tgt = 1.f;   /* (no duck yet; Shape by at rest) */
-    /* Preserve Stage 1's sound at the control defaults: 100% amount, existing tone and decay. */
-    s->dr.noise[0].amount = 128u; s->dr.noise[0].tone = 195u; s->dr.noise[0].decay = 162u;
-    s->dr.noise[1].amount = 128u; s->dr.noise[1].tone = 241u; s->dr.noise[1].decay = 162u;
+    /* Snare and hat noise are off at startup; tone and decay retain their defaults. */
+    s->dr.noise[0].amount = 0u; s->dr.noise[0].tone = 195u; s->dr.noise[0].decay = 162u;
+    s->dr.noise[1].amount = 0u; s->dr.noise[1].tone = 241u; s->dr.noise[1].decay = 162u;
     s->style = STYLE_AMBIENT;
     s->cap_pad_voices = MAX_VOICES;  s->cap_nodes = MAX_VOICES; s->cap_harm = MAX_HARM;
     s->transport = 1;

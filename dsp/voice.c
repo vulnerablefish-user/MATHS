@@ -1053,6 +1053,8 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     for (int k = 0; k < 2; k++) {
         DrumNoise *dn = &s->dr.noise[k];
         if (dn->layer != l) continue;
+        /* Amount zero disables the generator entirely, not just its output level. */
+        if (!dn->amount) { dn->env = 0.f; dn->pending = 0; continue; }
         if (s->drum_midi) { dn->env = 0.f; dn->pending = 0; continue; }
         int fire = -1;
         if (dn->pending) {

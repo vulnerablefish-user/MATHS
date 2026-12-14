@@ -27,6 +27,9 @@ static const char *const SEQ_VOICING_N[] = {"Close", "Spread", "Open"};
 static const char *const SEQ_ARP_N[] = {
     "Off", "As played", "Up", "Down", "Up-Down", "Random", "Oct up", "Oct down"
 };
+static const char *const SEQ_NOTE_N[12] = {
+    "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"
+};
 #define NUM_SEQ_CHORDS ((int)(sizeof SEQ_CHORD_N / sizeof SEQ_CHORD_N[0]))
 #define NUM_SEQ_VOICINGS ((int)(sizeof SEQ_VOICING_N / sizeof SEQ_VOICING_N[0]))
 
@@ -1816,12 +1819,11 @@ static struct {
     uint32_t rec_t, home_t, save_t, play_t, rec_tap;   /* rec_tap: a REC tap waiting to see if a second follows */
     uint8_t rec_used, home_used, save_used, play_used;
     uint8_t sel_pending, sel_used;
-    /* Shared Home Perform long-press mode: 0 none, 1 ENV, 2 SEQ. */
-    uint8_t envseq_pending, envseq_mode, envseq_long, envseq_moved;
-    uint32_t envseq_down_t, envseq_flash_t;
-    /* LFO: PLAY-style held-button timestamp; short tap navigates, 450 ms hold shows routes. */
+    /* Home Perform modes: 0 normal, 1 envelopes, 2 arpeggiator, 3 drums, 4 LFO routes. */
+    uint8_t perf_mode, perf_moved;
+    uint32_t perf_flash_t;
+    /* Map retains its existing LFO-held overlay gesture. */
     uint32_t lfo_t;
-    uint8_t envfx_pending, envfx_combo;
     uint8_t map_view;                 /* full-screen map is a Perform display mode */
     uint8_t map_tempo_show;
     uint32_t map_tempo_t;
@@ -1860,8 +1862,7 @@ static struct {
     uint32_t pf_us[PROF_N], pf_peak_us, pf_peak_hold, pf_cpu;
 } ui;
 
-/* Home Perform envelope-history graphics; enabled by default. */
-static uint8_t home_env_enabled = 1;
+/* Home Perform envelope-history graphics are sampled only in ENV mode. */
 static uint8_t home_env_clear = 1;
 
 #define VOCAB_MAX 16
@@ -2898,7 +2899,11 @@ static int page_of_button(uint32_t b)
 /* LFO uses PLAY's direct held-button/timestamp test; no separate pending or debounce state. */
 static int lfo_overlay_shown(void)
 {
-    return ui.page == PG_HOME && (ui.btn >> B_LFO & 1u) && ui.lfo_t &&
+    if (ui.page != PG_HOME)
+        return 0;
+    if (!ui.map_view)
+        return ui.perf_mode == 4u;
+    return (ui.btn >> B_LFO & 1u) && ui.lfo_t &&
            (uint32_t)(plat_ms() - ui.lfo_t) >= 450u;
 }
 
@@ -2942,8 +2947,9 @@ static void keys_in(uint32_t keys)
                             app_say("Route", bypass ? "Bypassed" : "Enabled");
                     }
                     ui.redraw = 1;
-                    continue;
                 }
+                /* The whole keyboard is reserved while the LFO route page is active. */
+                continue;
             }
             if (mod_play) {                         /* PLAY held: the performance keys */
                 int pk = perf_key_of(k);
@@ -3039,6 +3045,8 @@ static void go_page(int pg)
 {
     if (pg != PG_HOME)
         ui.map_view = 0;
+    else
+        ui.perf_mode = 0;
     ui.page = pg;
     ui.redraw = 1;
     if (pg == PG_SETUP)
@@ -3126,29 +3134,6 @@ static void buttons_in(uint32_t btn)
     uint32_t b, now = plat_ms() | 1u;
     uint32_t down = btn & ~ui.btn, up = ui.btn & ~btn;
     uint32_t oct_mask = (1u << B_OCTDN) | (1u << B_OCTUP);
-    uint32_t envfx_mask = (1u << B_ENV) | (1u << B_FX);
-
-    /* ENV + FX toggles the Home Perform envelope-history graphics.
-       Defer either button's individual action so either press order works. */
-    if (ui.envfx_combo && !(btn & envfx_mask))
-        ui.envfx_combo = 0;
-    if (!ui.envfx_combo && ui.page == PG_HOME && !ui.map_view &&
-        !(btn & (1u << B_SAVE)) && (btn & envfx_mask) == envfx_mask &&
-        (down & envfx_mask)) {
-        ui.envfx_combo = 1;
-        ui.envfx_pending = 0;
-        if (ui.envseq_pending == 1u) {
-            ui.envseq_pending = 0;
-            ui.envseq_mode = 0;
-            ui.envseq_long = 0;
-            ui.envseq_moved = 0;
-            ui.envseq_flash_t = 0;
-        }
-        home_env_enabled = (uint8_t)!home_env_enabled;
-        home_env_clear = 1;
-        ui.redraw = 1;
-        app_say("Envelopes", home_env_enabled ? "Graphics on" : "Graphics off");
-    }
 
     /* SEL + one OCT: scale navigation. The two-OCT Vocabulary gesture
        keeps priority when both OCT buttons are pressed together. */
@@ -3175,8 +3160,6 @@ static void buttons_in(uint32_t btn)
     for (b = 0; b < NB; b++) {
         int pg;
         if (!(down >> b & 1u))
-            continue;
-        if (ui.envfx_combo && (b == B_ENV || b == B_FX))
             continue;
         switch (b) {
         case B_REC: ui.rec_t = now; ui.rec_used = 0; break;
@@ -3217,12 +3200,21 @@ static void buttons_in(uint32_t btn)
                 ui.redraw = 1;
                 break;
             }
-            if (ui.page == PG_HOME && !ui.map_view && b == B_FX &&
-                !(btn & (1u << B_SAVE)) && !(btn & (1u << B_ENV))) {
-                ui.envfx_pending = 1;
+            if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
+                !(btn & (1u << B_SAVE)) &&
+                (b == B_ENV || b == B_ARP || b == B_LFO || b == B_SEQ)) {
+                ui.perf_mode = b == B_ENV ? 1u : b == B_ARP ? 2u :
+                               b == B_SEQ ? 3u : 4u;
+                ui.perf_moved = 0;
+                ui.perf_flash_t = 0;
+                if (ui.perf_mode == 1u) home_env_clear = 1;
+                ui.redraw = 1;
+                app_say(ui.perf_mode == 1u ? "Envelopes" :
+                        ui.perf_mode == 2u ? "Arpeggiator" :
+                        ui.perf_mode == 3u ? "Drum patterns" : "Modulation", "");
                 break;
             }
-            if (b == B_LFO && ui.page == PG_HOME &&
+            if (b == B_LFO && ui.page == PG_HOME && ui.map_view &&
                 !(btn & ((1u << B_REC) | (1u << B_SAVE)))) {
                 ui.lfo_t = now;
                 ui.redraw = 1;
@@ -3231,17 +3223,6 @@ static void buttons_in(uint32_t btn)
             pg = page_of_button(b);
             if (pg < 0)
                 break;
-            if (ui.page == PG_HOME && !ui.rec_t && !ui.save_t &&
-                !(btn & (1u << B_SAVE)) && (b == B_ENV || b == B_SEQ)) {
-                ui.envseq_pending = b == B_ENV ? 1u : 2u;
-                ui.envseq_mode = 0;
-                ui.envseq_long = 0;
-                ui.envseq_moved = 0;
-                ui.envseq_down_t = now;
-                ui.envseq_flash_t = 0;
-                ui.redraw = 1;
-                break;
-            }
             if (b == B_SEL && ui.sel_oct_combo)
                 break;                              /* consumed by SEL + OCT scale navigation */
             if (b == B_SEL && !ui.rec_t && !ui.save_t) {
@@ -3266,49 +3247,16 @@ static void buttons_in(uint32_t btn)
             break;
         }
     }
-    /* ENV / SEQ: a long press reveals contextual labels; a short press navigates. */
-    if (ui.envseq_pending) {
-        uint32_t bit = 1u << (ui.envseq_pending == 1u ? B_ENV : B_SEQ);
-        if ((btn & bit) && !ui.envseq_long && now - ui.envseq_down_t >= 450u) {
-            ui.envseq_long = 1;
-            ui.envseq_mode = ui.envseq_pending;
-            ui.envseq_moved = 0;
-            ui.envseq_flash_t = 0;
-            ui.redraw = 1;
-        }
-        if (up & bit) {
-            uint8_t which = ui.envseq_pending;
-            uint8_t was_long = ui.envseq_long;
-            ui.envseq_pending = 0;
-            ui.envseq_mode = 0;
-            ui.envseq_long = 0;
-            ui.envseq_moved = 0;
-            ui.envseq_flash_t = 0;
-            if (!was_long) {
-                if (which == 2u) ui.sub[PG_SEQ] = 0;
-                go_page(which == 1u ? PG_EXCITE : PG_SEQ);
-            }
-            ui.redraw = 1;
-        }
-    }
-
-    /* Match PLAY: another panel-button press cancels this standalone gesture. */
-    if (ui.lfo_t && (down & ~(1u << B_LFO))) {
+    /* Map retains its original held-LFO route overlay. */
+    if (ui.map_view && ui.lfo_t && (down & ~(1u << B_LFO))) {
         ui.lfo_t = 0;
         ui.redraw = 1;
     }
-    if (up & (1u << B_LFO)) {
+    if (ui.map_view && (up & (1u << B_LFO))) {
         if (ui.lfo_t && now - ui.lfo_t < 450u)
             go_page(PG_LFO);
         ui.lfo_t = 0;
         ui.redraw = 1;
-    }
-
-    /* A standalone FX tap on Home navigates after the combo window closes. */
-    if (ui.envfx_pending && (up & (1u << B_FX))) {
-        ui.envfx_pending = 0;
-        if (!ui.envfx_combo)
-            go_page(PG_FX);
     }
 
     /* REC: a tap rolls everything (on the Bluetooth page, it scans); held 0.7 s, a mutation */
@@ -3340,6 +3288,11 @@ static void buttons_in(uint32_t btn)
                 if (ui.map_view) {
                     ui.map_view = 0;
                     ui.map_info_show = 0;
+                    ui.redraw = 1;
+                    app_say("Perform", "");
+                } else if (ui.perf_mode) {
+                    ui.perf_mode = 0;
+                    ui.perf_moved = 0;
                     ui.redraw = 1;
                     app_say("Perform", "");
                 } else {
@@ -3562,11 +3515,10 @@ static void encoders_in(void)
             }
         }
     }
-    /* ENV / SEQ contextual mode owns K1-K4 while its modifier is held.
-       ENV edits the selected layer's Envelope page; Both / Drums safely consume
-       movement without changing either layer or the ordinary performance macros. */
-    if (ui.page == PG_HOME && ui.envseq_mode &&
-        (ui.btn & (1u << (ui.envseq_mode == 1u ? B_ENV : B_SEQ)))) {
+    /* Persistent Home Perform modes own K1-K4 until another mode is selected.
+       Both / Drums still consume ENV and ARP turns without changing either layer. */
+    if (ui.page == PG_HOME && !ui.map_view &&
+        (ui.perf_mode == 1u || ui.perf_mode == 2u || ui.perf_mode == 3u)) {
         int moved = 0;
         int dest = (int)set.keys_to;
         int ids[4];
@@ -3576,12 +3528,15 @@ static void encoders_in(void)
         ids[3] = dest == 0 ? P_G1_ROUTE : P_G2_ROUTE;
         for (k = 0; k < 4u; k++) {
             int32_t d = e[EN_K1 + k];
-            if (d) {
-                moved = 1;
-                if (ui.envseq_mode == 1u && (dest == 0 || dest == 1)) {
+            if (!d) continue;
+            moved = 1;
+            if (ui.perf_mode == 1u) {
+                if (dest == 0 || dest == 1) {
                     edit_param(ids[k], d);
                     item_say(ids[k]);
-                } else if (ui.envseq_mode == 2u && (dest == 0 || dest == 1)) {
+                }
+            } else if (ui.perf_mode == 2u) {
+                if (dest == 0 || dest == 1) {
                     int layer = dest & 1;
                     int func_id = layer ? P_G2_FUNC : P_G1_FUNC;
                     int rate_id = layer ? P_G2_RATE : P_G1_RATE;
@@ -3623,12 +3578,15 @@ static void encoders_in(void)
                         item_say(rate_id);
                     }
                 }
-                e[EN_K1 + k] = 0;
+            } else if (ui.perf_mode == 3u) {
+                edit_item(P_D1_PAT + (int)k, d);
+                ui.edit_t[k] = plat_ms();
             }
+            e[EN_K1 + k] = 0;
         }
-        if (moved && !ui.envseq_moved) {
-            ui.envseq_moved = 1;
-            ui.envseq_flash_t = plat_ms();
+        if (moved && !ui.perf_moved) {
+            ui.perf_moved = 1;
+            ui.perf_flash_t = plat_ms();
             ui.redraw = 1;
         }
     }
@@ -4219,13 +4177,59 @@ static void draw_home_envelope_traces(void)
     }
 }
 
+static void draw_home_sequences(void)
+{
+    static const int32_t ROW_Y[4] = { 12, 34, 62, 84 };
+    uint32_t now = plat_ms();
+    int l, row, i;
+    for (l = 0; l < NUM_LAYERS; l++) {
+        const Layer *L = &S.layer[l];
+        const GenSt *g = &L->g;
+        uint16_t base = l == 0 ? C_HI : C_AMB;
+        for (row = 0; row < 2; row++) {
+            int first = row * 8;
+            int count = (int)L->vocab_count - first;
+            int32_t x = 26;
+            if (count < 0) count = 0;
+            if (count > 8) count = 8;
+            if (row == 0)
+                cv_text(3, ROW_Y[l * 2 + row], &FONT_T, l == 0 ? "L1" : "L2", base);
+            else
+                cv_text(3, ROW_Y[l * 2 + row], &FONT_T, "  ", base);
+            for (i = 0; i < count; i++) {
+                int node = (int)L->vocab_notes[first + i];
+                int pc = 0;
+                char note[8];
+                uint16_t colour = base;
+                if (node >= 0 && node < S.eng.n_nodes && node < MAX_NODES) {
+                    int root = (int)(real_of(P_ROOT, norm_of(P_ROOT)) + 0.5f);
+                    int semi = (int)(S.eng.node[node].lre * 12.0f + 0.5f);
+                    pc = ((root + semi) % 12 + 12) % 12;
+                    if (pint(&S, l == 0 ? P_G1_FUNC : P_G2_FUNC) == GEN_SEQUENCE &&
+                        g->a[node] > 0.003f && ((now / 180u) & 1u))
+                        colour = C_WHITE;
+                }
+                text_cpy(note, SEQ_NOTE_N[pc], sizeof note);
+                cv_text(x, ROW_Y[l * 2 + row], &FONT_B, note, colour);
+                x += 26;
+            }
+        }
+    }
+}
+
 static void draw_home(void)
 {
     int i;
     char t[48];
     cv_begin(240, 144, C_BLACK);
-    if (home_env_enabled)
+    if (ui.perf_mode == 1u)
         draw_home_envelope_traces();
+    else if (ui.perf_mode == 2u)
+        draw_home_sequences();
+    else if (ui.perf_mode == 3u) {
+        draw_items(&SUB_METER[0]);
+        return;
+    }
 
     /* Rotating information stripe, centred above the performance-key chips. */
     if (home_info_index == 0) {
@@ -4759,23 +4763,33 @@ static void draw_footer(void)
         int i;
         for (i = 0; i < 4; i++) {
             int hot = plat_ms() - ui.edit_t[i] < 600u;
-            draw_macro_knob(30 + i * 60, S.macro[i], S.kmod[i],
-                            hot, knob_name(i));
+            float value = S.macro[i];
+            float mod = S.kmod[i];
+            const char *name = knob_name(i);
+            if (ui.perf_mode == 3u) {
+                value = norm_of(P_D1_PAT + i) * 2.0f - 1.0f;
+                mod = 0.0f;
+                name = i == 0 ? "Kick" : i == 1 ? "Snare" : i == 2 ? "Hat" : "Tom";
+            }
+            draw_macro_knob(30 + i * 60, value, mod, hot, name);
         }
-        if (ui.envseq_mode) {
+        if (ui.perf_mode == 1u || ui.perf_mode == 2u || ui.perf_mode == 3u) {
             static const char *const ENV_LABELS[4] = {
                 "Envelope", "Rate", "Contour", "Route"
             };
-            static const char *const SEQ_LABELS[4] = {
+            static const char *const ARP_LABELS[4] = {
                 "Chord", "Voicing", "Arp", "Rate"
             };
-            const char *const *labels =
-                ui.envseq_mode == 1u ? ENV_LABELS : SEQ_LABELS;
-            int flash = ui.envseq_moved &&
-                        (uint32_t)(plat_ms() - ui.envseq_flash_t) < 120u;
+            static const char *const DRUM_LABELS[4] = {
+                "Kick", "Snare", "Hat", "Tom"
+            };
+            const char *const *labels = ui.perf_mode == 1u ? ENV_LABELS :
+                                       ui.perf_mode == 2u ? ARP_LABELS : DRUM_LABELS;
+            int flash = ui.perf_moved &&
+                        (uint32_t)(plat_ms() - ui.perf_flash_t) < 120u;
             for (i = 0; i < 4; i++) {
                 int32_t x = 5 + i * 60;
-                uint16_t bg = flash ? C_WHITE :
+                uint16_t bg = ui.perf_mode == 3u ? C_WHITE : flash ? C_WHITE :
                               (set.keys_to == 0u ? C_HI :
                                set.keys_to == 1u ? C_AMB :
                                (i == 0 ? C_HI : C_DIM));
@@ -4873,7 +4887,7 @@ static int perf_map_shown(void)
 
 static void draw_main(void)
 {
-    if (lfo_overlay_shown())
+    if (lfo_overlay_shown() && !ui.map_view)
         draw_lfo_routes();
     else if (perf_map_shown())
         draw_perf_map();
@@ -4936,6 +4950,11 @@ static void lights(void)
         keys = 0;                         /* do not let currently held non-digit keys override the dim mask */
         for (k = 0; k < 10u; k++)
             keys |= 1u << WK[k];
+    } else if (lfo_overlay_shown() && !ui.map_view) {
+        for (k = 0; k < 8u; k++)
+            keys |= 1u << WK[k];
+        for (k = 8u; k < NKEYS; k++)
+            dimk |= 1u << WK[k];
     } else if (ui.btn >> B_PLAY & 1u) {  /* the performance keys: the ones that do something, the ones on */
         for (k = 0; k < PK_NONE; k++) {
             int on = perf_key_active((int)k);
@@ -5111,8 +5130,11 @@ void app_frame(void)
             parts &= (uint8_t)(parts - 1u);
         } else if ((lfo_overlay_shown() && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map &&
-                    home_env_enabled && home_env_active() &&
+                    ui.perf_mode == 1u && home_env_active() &&
                     now - last_draw >= (slow ? 250u : 10u)) ||
+                   (ui.page == PG_HOME && !ui.map_view && !map &&
+                    (ui.perf_mode == 2u || ui.perf_mode == 3u) && S.transport &&
+                    now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_SEQ && ui.sub[PG_SEQ] == 0 && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
