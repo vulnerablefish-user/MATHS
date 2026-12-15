@@ -208,6 +208,14 @@ static float scene_buf[NUM_PARAMS], scene_mbuf[NUM_MACRO] __attribute__((section
 static volatile uint8_t scene_busy;
 static uint8_t scene_redraw_pending; /* redraw after the audio thread applies a recalled scene */
 
+/* MATHS SONG MODE STAGE 1: a small application-layer arrangement director. */
+#define SONG_MAX_SECTIONS 7u
+static uint8_t song_active, song_loop, song_stop_pending;
+static uint8_t song_wait_transport, song_wait_scene;
+static uint8_t song_section, song_nsections;
+static uint8_t song_scene[SONG_MAX_SECTIONS], song_bars[SONG_MAX_SECTIONS];
+static uint32_t song_section_bar;
+
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_KEY_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
        C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS,
@@ -2807,6 +2815,140 @@ static void scene_recall(int k)
     app_say("Scene", t);
 }
 
+/* Build a deterministic arrangement from occupied scene slots. Empty slots are
+   ignored. With two or three scenes, the first scene supplies the intro/outro
+   source material. Stage 1 recalls scenes only; later stages add variation. */
+static int song_build_arrangement(void)
+{
+    uint8_t s[NSCENE];
+    unsigned n = 0, i;
+    song_nsections = 0;
+    for (i = 0; i < NSCENE; ++i)
+        if (scene_set & (1u << i))
+            s[n++] = (uint8_t)i;
+    if (n < 2u)
+        return 0;
+
+    if (n == 2u) {
+        static const uint8_t ix[] = {0, 0, 1, 0, 1, 0};
+        static const uint8_t bars[] = {4, 16, 16, 16, 16, 4};
+        song_nsections = (uint8_t)(sizeof ix / sizeof ix[0]);
+        for (i = 0; i < song_nsections; ++i) {
+            song_scene[i] = s[ix[i]];
+            song_bars[i] = bars[i];
+        }
+    } else if (n == 3u) {
+        static const uint8_t ix[] = {0, 0, 1, 2, 1, 0};
+        static const uint8_t bars[] = {4, 16, 16, 8, 16, 4};
+        song_nsections = (uint8_t)(sizeof ix / sizeof ix[0]);
+        for (i = 0; i < song_nsections; ++i) {
+            song_scene[i] = s[ix[i]];
+            song_bars[i] = bars[i];
+        }
+    } else {
+        static const uint8_t ix[] = {0, 1, 2, 1, 2, 3};
+        static const uint8_t bars[] = {4, 16, 16, 16, 16, 4};
+        song_nsections = (uint8_t)(sizeof ix / sizeof ix[0]);
+        for (i = 0; i < song_nsections; ++i) {
+            song_scene[i] = s[ix[i]];
+            song_bars[i] = bars[i];
+        }
+    }
+    return 1;
+}
+
+static void song_request_stop(void)
+{
+    uint8_t need_stop = (uint8_t)(S.transport || song_wait_transport);
+    song_active = 0;
+    song_wait_transport = 0;
+    song_wait_scene = 0;
+    /* If Start is still queued, queue Stop behind it rather than leaving transport running. */
+    if (need_stop && !cmd(C_TRANSPORT, 0, 0, 0.0f, 0))
+        song_stop_pending = 1;
+    else
+        song_stop_pending = 0;
+    ui.redraw = 1;
+}
+
+static void song_start(uint8_t loop)
+{
+    if (song_active) {
+        song_request_stop();
+        app_say("Song Mode", "Stopping");
+        return;
+    }
+    if (!song_build_arrangement()) {
+        app_say("Song Mode", "Store at least 2 scenes");
+        return;
+    }
+    song_loop = loop ? 1u : 0u;
+    song_section = 0;
+    song_section_bar = S.meter.bar;
+    song_wait_scene = 1;
+    song_wait_transport = 0;
+    song_stop_pending = 0;
+    song_active = 1;
+    if (!S.transport) {
+        if (!cmd(C_TRANSPORT, 1, 0, 0.0f, 0)) {
+            song_active = 0;
+            app_say("Song Mode", "Command queue busy");
+            return;
+        }
+        song_wait_transport = 1;
+    }
+    app_say("Song Mode", loop ? "Loop arrangement" : "Play once");
+    ui.redraw = 1;
+}
+
+static void song_tick(void)
+{
+    if (song_stop_pending) {
+        if (cmd(C_TRANSPORT, 0, 0, 0.0f, 0))
+            song_stop_pending = 0;
+    }
+    if (!song_active)
+        return;
+    if (song_wait_transport) {
+        /* The transport command is consumed by the audio thread at the next block. */
+        if (!S.transport)
+            return;
+        song_section_bar = S.meter.bar;
+        song_wait_transport = 0;
+    }
+    /* An external Stop (including MIDI Stop) ends the arrangement cleanly. */
+    if (!S.transport) {
+        song_active = 0;
+        song_wait_scene = 0;
+        return;
+    }
+    if (song_wait_scene) {
+        if (!scene_busy) {
+            scene_recall((int)song_scene[song_section]);
+            if (scene_busy)
+                song_wait_scene = 0;
+        }
+        return;
+    }
+    if ((uint32_t)(S.meter.bar - song_section_bar) < song_bars[song_section])
+        return;
+    /* Do not queue a second recall while the audio thread is applying the first. */
+    if (scene_busy)
+        return;
+    if ((uint8_t)(song_section + 1u) >= song_nsections) {
+        if (!song_loop) {
+            song_request_stop();
+            app_say("Song Mode", "Finished");
+            return;
+        }
+        song_section = 0;
+    } else {
+        song_section++;
+    }
+    song_section_bar = S.meter.bar;
+    song_wait_scene = 1;
+}
+
 static void roll(uint32_t mask, const char *what)
 {
     uint32_t seed = rnd() % 100000u;
@@ -3278,6 +3420,7 @@ static void buttons_in(uint32_t btn)
         case B_REC: ui.rec_t = now; ui.rec_used = 0; break;
         case B_HOME:
             ui.home_t = now; ui.home_used = 0;
+            if (ui.play_t) ui.home_used = 1; /* HOME+PLAY is the Song Mode Once gesture */
             if (ui.rec_t) { ui.rec_used = 1; ui.home_used = 1; roll(ROLL_KNOBS, "Roll the knobs"); }   /* REC + HOME: the knobs */
             else if (ui.save_t) {                    /* SAVE + HOME: lock the knobs */
                 int on = !S.locked[SEC_KNOBS];
@@ -3286,8 +3429,15 @@ static void buttons_in(uint32_t btn)
                 app_say("Knobs", on ? "Locked: rolls leave them" : "Unlocked");
             }
             break;
-        case B_SAVE: ui.save_t = now; ui.save_used = 0; break;
-        case B_PLAY: ui.play_t = now; ui.play_used = 0; ui.redraw = 1; break;
+        case B_SAVE:
+            ui.save_t = now; ui.save_used = 0;
+            if (ui.play_t) ui.save_used = 1; /* SAVE+PLAY is the Song Mode Loop gesture */
+            break;
+        case B_PLAY:
+            ui.play_t = now; ui.play_used = 0; ui.redraw = 1;
+            if (btn & (1u << B_HOME)) ui.home_used = 1;
+            if (btn & (1u << B_SAVE)) ui.save_used = 1;
+            break;
         case B_OCTDN: case B_OCTUP:
             if (ui.sel_oct_combo || ui.oct_combo) break;
             if (ui.save_t || (btn & (1u << B_SAVE))) {
@@ -3458,12 +3608,18 @@ static void buttons_in(uint32_t btn)
         ui.sel_pending = 0;
         ui.sel_used = 0;
     }
-    if (up >> B_PLAY & 1u) {                         /* PLAY: a tap runs / stops; held, the performance keys */
+    if (up >> B_PLAY & 1u) {                         /* PLAY tap: transport; long PLAY: Song Mode */
         /* A scene-key gesture is valid only while its PLAY modifier remains held. */
         ui.scene_down_mask = 0;
-        if (!ui.play_used && now - ui.play_t < 400u) {   /* (held longer to look at the map: nothing) */
+        if (!ui.play_used && now - ui.play_t < 400u) {
             cmd(C_TRANSPORT, !S.transport, 0, 0.0f, 0);
             app_say("Sequencer", S.transport ? "Stopped" : "Running");
+        } else if (!ui.play_used && now - ui.play_t >= 400u) {
+            if (btn & (1u << B_HOME))
+                song_start(0u); /* HOME+PLAY: Once */
+            else if (btn & (1u << B_SAVE))
+                song_start(1u); /* SAVE+PLAY: Loop */
+            /* Long PLAY alone retains its existing map-hold behaviour. */
         }
         ui.play_t = 0;
         ui.redraw = 1;
@@ -5172,6 +5328,7 @@ void app_frame(void)
         ui.redraw = 1;
     }
     input();
+    song_tick();
     ann_tick(now);
     /* C_SCENE changes S.macro on the audio thread; redraw only after that update is complete. */
     if (scene_redraw_pending && !scene_busy) {
@@ -5343,6 +5500,14 @@ int app_expect(const char *what, int *got)
         *got = ui.sub[ui.page];
     else if (!strcmp(what, "transport"))
         *got = S.transport;
+    else if (!strcmp(what, "song_active"))
+        *got = song_active;
+    else if (!strcmp(what, "song_loop"))
+        *got = song_loop;
+    else if (!strcmp(what, "song_section"))
+        *got = song_active ? song_section : -1;
+    else if (!strcmp(what, "song_sections"))
+        *got = song_nsections;
     else if (!strcmp(what, "mo_ons"))               /* MIDI out (1.0.6): note-ons and note-offs sent, notes out now */
         *got = (int)mo.ons;
     else if (!strcmp(what, "mo_offs"))
