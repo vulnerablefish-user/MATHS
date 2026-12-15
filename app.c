@@ -223,6 +223,11 @@ static uint8_t song_mute_mask, song_route_owned, song_route_index;
 static uint8_t song_points_changed, song_applied_scene;
 static uint8_t song_base_mute[3], song_route_base, song_route_state;
 static float song_freeze_base;
+/* MATHS SONG MODE STAGE 3: style profile, private RNG and phrase-event decisions. */
+enum { SONG_PROFILE_SPACIOUS, SONG_PROFILE_DANCE, SONG_PROFILE_GROOVE, SONG_PROFILE_CYCLIC };
+static uint8_t song_profile;
+static uint32_t song_rng;
+static uint16_t song_event_decided, song_event_choice;
 /* MATHS SONG MODE FILL QUEUE FIX: retry G2 if the command queue is temporarily full. */
 /* MATHS SONG MODE DASHBOARD: short-lived event cue for the Home Perform display. */
 static uint8_t song_event_code;
@@ -2827,12 +2832,138 @@ static void scene_recall(int k)
     app_say("Scene", t);
 }
 
-/* Build a deterministic arrangement from occupied scene slots. Empty slots are
-   ignored. With two or three scenes, the first scene supplies the intro/outro
-   source material. Stage 2 adds timed performance events within these fixed sections. */
+/* Build a style-aware arrangement from occupied scene slots. Empty slots are
+   ignored. Scene roles remain fixed; section lengths and performance events vary
+   with the patch style, each scene's stored phrase, and the Song Roll. */
+static uint8_t song_style_profile(void)
+{
+    int st = S.style;
+    if (st == STYLE_AMBIENT || st == STYLE_COSMIC)
+        return SONG_PROFILE_SPACIOUS;
+    if (st == STYLE_GAMELAN ||
+        (st >= STYLE_GAMELAN_GONG_CYCLES && st <= STYLE_GAMELAN_DANCE_PROCESSION) ||
+        st == STYLE_IQA || (st >= STYLE_IQA_4_4 && st <= STYLE_IQA_GNAWA))
+        return SONG_PROFILE_CYCLIC;
+    if (st == STYLE_HOUSE || (st >= STYLE_CHICAGO_HOUSE && st <= STYLE_DISCO) ||
+        st == STYLE_BREAKS || (st >= STYLE_CLASSIC_BREAKS && st <= STYLE_NUSKOOL_ELECTRO_BREAKS) ||
+        st == STYLE_DNB || st == STYLE_LATIN ||
+        (st >= STYLE_DUB && st <= STYLE_DUB_SOUND_SYSTEM) ||
+        (st >= STYLE_AFROBEAT && st <= STYLE_AFRO_ELECTRONIC))
+        return SONG_PROFILE_DANCE;
+    return SONG_PROFILE_GROOVE;
+}
+
+static uint32_t song_random(void)
+{
+    song_rng ^= song_rng << 13;
+    song_rng ^= song_rng >> 17;
+    song_rng ^= song_rng << 5;
+    return song_rng;
+}
+
+static uint8_t song_chance(unsigned percent)
+{
+    return (uint8_t)((song_random() % 100u) < percent);
+}
+
+static uint8_t song_event_wants(uint16_t bit, unsigned percent)
+{
+    if (!(song_event_decided & bit)) {
+        song_event_decided |= bit;
+        if (song_chance(percent))
+            song_event_choice |= bit;
+    }
+    return (uint8_t)((song_event_choice & bit) != 0u);
+}
+
+static void song_event_reset(void)
+{
+    song_event_mask = 0;
+    song_event_decided = 0;
+    song_event_choice = 0;
+}
+
+/* The rhythm engine's seven phrase choices have lengths 1, 2, 3 or 4 bars.
+   Read the phrase stored in the scene that this section will actually recall. */
+static unsigned song_scene_phrase_bars(unsigned scene_index)
+{
+    static const uint8_t phrase_bars[NUM_PHRASES] = {1, 2, 3, 4, 4, 4, 4};
+    float norm = (float)scene[scene_index][P_RH_PHRASE] * (1.0f / 65535.0f);
+    unsigned phrase = (unsigned)real_of(P_RH_PHRASE, norm);
+    return phrase_bars[phrase < NUM_PHRASES ? phrase : 0u];
+}
+
+/* MATHS SONG MODE STAGE 3 PHRASE-END ALIGNMENT.
+   Section durations must end on the same global phrase grid used by rh_bar().
+   The start bar may be part-way through a phrase, so a multiple of phrase length
+   alone is not sufficient. This is called after the scene morph has completed. */
+static void song_align_section_end(void)
+{
+    unsigned phrase = song_scene_phrase_bars(song_scene[song_section]);
+    unsigned first = phrase - (song_section_bar % phrase);
+    unsigned bars = song_bars[song_section];
+    if (bars < first)
+        bars = first;
+    else
+        bars = first + ((bars - first + phrase - 1u) / phrase) * phrase;
+    song_bars[song_section] = (uint8_t)bars;
+}
+
+static uint8_t song_choose_bars(unsigned section)
+{
+    static const uint8_t spacious[6][3] = {
+        {8, 12, 12}, {16, 24, 24}, {16, 24, 24},
+        {12, 16, 16}, {16, 24, 24}, {8, 12, 12}
+    };
+    static const uint8_t dance[6][3] = {
+        {4, 8, 8}, {8, 16, 16}, {8, 16, 16},
+        {8, 12, 12}, {8, 16, 16}, {4, 8, 8}
+    };
+    static const uint8_t groove[6][3] = {
+        {4, 8, 8}, {8, 12, 16}, {8, 12, 16},
+        {4, 8, 12}, {8, 12, 16}, {4, 8, 8}
+    };
+    static const uint8_t cyclic[6][3] = {
+        {4, 8, 8}, {8, 12, 12}, {8, 12, 12},
+        {4, 8, 8}, {8, 12, 12}, {4, 8, 8}
+    };
+    const uint8_t (*choices)[3];
+    unsigned phrase_bars, bars, pick;
+    if (section >= 6u) section = 5u;
+    switch (song_profile) {
+    case SONG_PROFILE_SPACIOUS: choices = spacious; break;
+    case SONG_PROFILE_DANCE: choices = dance; break;
+    case SONG_PROFILE_CYCLIC: choices = cyclic; break;
+    default: choices = groove; break;
+    }
+    pick = (song_random() >> 8) % 3u;
+    phrase_bars = song_scene_phrase_bars(song_scene[section]);
+    bars = choices[section][pick];
+    bars = ((bars + phrase_bars - 1u) / phrase_bars) * phrase_bars;
+    if (bars > 24u) bars = 24u; /* 24 is divisible by every supported phrase length. */
+    return (uint8_t)bars;
+}
+
+static int song_set_route_bypass(unsigned route, uint8_t bypass);
+
+static int song_toggle_first_route(void)
+{
+    unsigned r;
+    for (r = 0; r < 8u; ++r)
+        if (S.slot[r].src && S.slot[r].src < NUM_SRC) break;
+    if (r >= 8u) return 1; /* no configured route is not a queue failure */
+    song_route_index = (uint8_t)r;
+    song_route_owned = song_set_route_bypass(r, (uint8_t)!(song_route_state & (1u << r)));
+    return song_route_owned;
+}
+
 static int song_build_arrangement(void)
 {
     uint8_t s[NSCENE];
+    static const uint8_t ix2[] = {0, 0, 1, 0, 1, 0};
+    static const uint8_t ix3[] = {0, 0, 1, 2, 1, 0};
+    static const uint8_t ix4[] = {0, 1, 2, 1, 2, 3};
+    const uint8_t *ix;
     unsigned n = 0, i;
     song_nsections = 0;
     for (i = 0; i < NSCENE; ++i)
@@ -2841,30 +2972,16 @@ static int song_build_arrangement(void)
     if (n < 2u)
         return 0;
 
-    if (n == 2u) {
-        static const uint8_t ix[] = {0, 0, 1, 0, 1, 0};
-        static const uint8_t bars[] = {4, 16, 16, 16, 16, 4};
-        song_nsections = (uint8_t)(sizeof ix / sizeof ix[0]);
-        for (i = 0; i < song_nsections; ++i) {
-            song_scene[i] = s[ix[i]];
-            song_bars[i] = bars[i];
-        }
-    } else if (n == 3u) {
-        static const uint8_t ix[] = {0, 0, 1, 2, 1, 0};
-        static const uint8_t bars[] = {4, 16, 16, 8, 16, 4};
-        song_nsections = (uint8_t)(sizeof ix / sizeof ix[0]);
-        for (i = 0; i < song_nsections; ++i) {
-            song_scene[i] = s[ix[i]];
-            song_bars[i] = bars[i];
-        }
-    } else {
-        static const uint8_t ix[] = {0, 1, 2, 1, 2, 3};
-        static const uint8_t bars[] = {4, 16, 16, 16, 16, 4};
-        song_nsections = (uint8_t)(sizeof ix / sizeof ix[0]);
-        for (i = 0; i < song_nsections; ++i) {
-            song_scene[i] = s[ix[i]];
-            song_bars[i] = bars[i];
-        }
+    song_profile = song_style_profile();
+    song_rng = rnd() ^ S.seed ^ ((uint32_t)S.style << 24) ^
+               ((uint32_t)scene_set << 16) ^ 0x9E3779B9u;
+    if (!song_rng) song_rng = 0x6D2B79F5u;
+
+    ix = n == 2u ? ix2 : n == 3u ? ix3 : ix4;
+    song_nsections = 6u;
+    for (i = 0; i < song_nsections; ++i) {
+        song_scene[i] = s[ix[i]];
+        song_bars[i] = song_choose_bars(i);
     }
     return 1;
 }
@@ -3038,63 +3155,80 @@ static void song_event_once(uint16_t bit)
 static void song_events_tick(void)
 {
     uint32_t bar = (uint32_t)(S.meter.bar - song_section_bar);
-    uint8_t bars = song_bars[song_section];
+    unsigned bars = song_bars[song_section];
+    unsigned phrase = song_scene_phrase_bars(song_scene[song_section]);
+    /* rh_bar() anchors phrases to the transport bar count, not to scene changes. */
+    unsigned p1 = phrase - (song_section_bar % phrase);
+    unsigned p2 = p1 + phrase, p3 = p1 + phrase * 2u;
+    unsigned p4 = p1 + phrase * 3u, p5 = p1 + phrase * 4u;
+    unsigned p6 = p1 + phrase * 5u, p7 = p1 + phrase * 6u;
     int intro = song_section == 0u;
     int outro = (uint8_t)(song_section + 1u) == song_nsections;
+    unsigned route_chance = song_profile == SONG_PROFILE_DANCE ? 80u :
+                            song_profile == SONG_PROFILE_CYCLIC ? 45u :
+                            song_profile == SONG_PROFILE_SPACIOUS ? 35u : 55u;
 
     if (!song_section_ready || scene_busy) return;
 
     if (intro) {
-        if (bar == 1u && !(song_event_mask & 0x0001u)) {
+        if (p1 < bars && bar >= p1 && !(song_event_mask & 0x0001u)) {
             if (song_set_points(P_G1_POINTS, 1)) song_event_once(0x0001u);
         }
-        if (bar == 2u && !(song_event_mask & 0x0002u)) {
+        if (p2 < bars && bar >= p2 && !(song_event_mask & 0x0002u)) {
             if (song_set_points(P_G2_POINTS, 1)) song_event_once(0x0002u);
         }
         return;
     }
+
     if (outro) {
-        if (bar == 1u && !(song_event_mask & 0x0001u)) {
+        if (p1 < bars && bar >= p1 && !(song_event_mask & 0x0001u)) {
             if (song_set_points(P_G2_POINTS, -1)) song_event_once(0x0001u);
         }
-        if (bar == 2u && !(song_event_mask & 0x0002u)) {
-            if (S.target[P_RV_FREEZE] < 0.5f) {
+        if (p2 < bars && bar >= p2 && !(song_event_mask & 0x0002u)) {
+            if (song_set_points(P_G1_POINTS, -1)) song_event_once(0x0002u);
+        }
+        if (p2 < bars && bar >= p2 && !(song_event_mask & 0x0020u)) {
+            unsigned freeze_chance = song_profile == SONG_PROFILE_DANCE ? 45u :
+                                     song_profile == SONG_PROFILE_GROOVE ? 25u : 0u;
+            if (song_event_wants(0x0020u, freeze_chance) && S.target[P_RV_FREEZE] < 0.5f) {
                 if (!cmd(C_PARAM, 0, P_RV_FREEZE, 0.75f, 0)) return;
                 S.target[P_RV_FREEZE] = 0.75f;
                 song_freeze_owned = 1;
                 ui.redraw = 1;
             }
-            if (song_set_points(P_G1_POINTS, -1)) song_event_once(0x0002u);
+            song_event_once(0x0020u);
         }
-        if (bar >= 3u && song_freeze_owned) {
+        if (p3 < bars && bar >= p3 && song_freeze_owned) {
             if (!song_release_events()) return;
         }
         return;
     }
 
-    if (bars >= 16u) {
-        if (bar == 4u && !(song_event_mask & 0x0001u)) {
-            if (song_set_points(P_G1_POINTS, 1)) song_event_once(0x0001u);
+    /* Every change lands on a boundary of the phrase stored in this scene. */
+    if (p1 < bars && bar >= p1 && !(song_event_mask & 0x0001u)) {
+        if (song_set_points(P_G1_POINTS, 1)) song_event_once(0x0001u);
+    }
+    if (p2 < bars && bar >= p2 && !(song_event_mask & 0x0002u)) {
+        if (song_set_points(P_G2_POINTS, 1)) song_event_once(0x0002u);
+    }
+
+    if (p3 < bars && bar >= p3 && !(song_event_mask & 0x0004u)) {
+        if (song_event_wants(0x0004u, route_chance)) {
+            if (!song_toggle_first_route()) return;
         }
-        if (bar == 6u && !(song_event_mask & 0x0002u)) {
-            if (song_set_points(P_G2_POINTS, 1)) song_event_once(0x0002u);
-        }
-        if (bar == 8u && !(song_event_mask & 0x0004u)) {
-            unsigned r;
-            for (r = 0; r < 8u; ++r)
-                if (S.slot[r].src && S.slot[r].src < NUM_SRC) break;
-            if (r < 8u) {
-                song_route_index = (uint8_t)r;
-                song_route_owned = song_set_route_bypass(r, (uint8_t)!(song_route_state & (1u << r)));
-                if (!song_route_owned) return;
-            }
-            song_event_once(0x0004u);
-        }
-        if (bar >= 9u && song_route_owned) {
-            if (!song_release_events()) return;
-        }
-        if (bar == 10u && !(song_event_mask & 0x0008u)) {
-            int ok = 1;
+        song_event_once(0x0004u);
+    }
+    if (p4 < bars && bar >= p4 && song_route_owned) {
+        if (!song_release_events()) return;
+    }
+
+    if (song_profile == SONG_PROFILE_SPACIOUS || song_profile == SONG_PROFILE_CYCLIC)
+        return;
+
+    if (p4 < bars && bar >= p4 && !(song_event_mask & 0x0008u)) {
+        unsigned drop_chance = song_profile == SONG_PROFILE_DANCE ? 70u : 40u;
+        int ok = 1;
+        if (song_event_wants(0x0008u, drop_chance)) {
             if (!song_base_mute[1]) {
                 if (song_set_mute(1u, 1u)) song_mute_mask |= 0x02u;
                 else ok = 0;
@@ -3103,58 +3237,36 @@ static void song_events_tick(void)
                 if (song_set_mute(2u, 1u)) song_mute_mask |= 0x04u;
                 else ok = 0;
             }
-            if (ok) song_event_once(0x0008u);
         }
-        if (bar >= 11u && song_mute_mask) {
-            if (!song_release_events()) return;
-        }
-        if (bar == 12u && !(song_event_mask & 0x0010u)) {
+        if (ok) song_event_once(0x0008u);
+    }
+    if (p5 < bars && bar >= p5 && song_mute_mask) {
+        if (!song_release_events()) return;
+    }
+
+    if (p5 < bars && bar >= p5 && bar < p6 && !(song_event_mask & 0x0010u)) {
+        unsigned fill_chance = song_profile == SONG_PROFILE_DANCE ? 85u : 60u;
+        if (song_event_wants(0x0010u, fill_chance)) {
             if (!song_fill_start()) return;
-            song_event_once(0x0010u);
         }
-        if (bar >= 13u && song_fill_owned) {
-            if (!song_release_events()) return;
+        song_event_once(0x0010u);
+    }
+    if (p6 < bars && bar >= p6 && song_fill_owned) {
+        if (!song_release_events()) return;
+    }
+
+    if (p6 < bars && bar >= p6 && !(song_event_mask & 0x0020u)) {
+        unsigned freeze_chance = song_profile == SONG_PROFILE_DANCE ? 55u : 30u;
+        if (song_event_wants(0x0020u, freeze_chance) && S.target[P_RV_FREEZE] < 0.5f) {
+            if (!cmd(C_PARAM, 0, P_RV_FREEZE, 0.75f, 0)) return;
+            S.target[P_RV_FREEZE] = 0.75f;
+            song_freeze_owned = 1;
+            ui.redraw = 1;
         }
-        if (bar == 14u && !(song_event_mask & 0x0020u)) {
-            if (S.target[P_RV_FREEZE] < 0.5f) {
-                if (!cmd(C_PARAM, 0, P_RV_FREEZE, 0.75f, 0)) return;
-                S.target[P_RV_FREEZE] = 0.75f;
-                song_freeze_owned = 1;
-                ui.redraw = 1;
-            }
-            song_event_once(0x0020u);
-        }
-        if (bar >= 15u && song_freeze_owned) {
-            if (!song_release_events()) return;
-        }
-    } else if (bars >= 8u) {
-        if (bar == 2u && !(song_event_mask & 0x0001u)) {
-            if (song_set_points(P_G1_POINTS, 1)) song_event_once(0x0001u);
-        }
-        if (bar == 4u && !(song_event_mask & 0x0002u)) {
-            if (song_set_points(P_G2_POINTS, 1)) song_event_once(0x0002u);
-        }
-        if (bar == 5u && !(song_event_mask & 0x0004u)) {
-            unsigned r;
-            for (r = 0; r < 8u; ++r)
-                if (S.slot[r].src && S.slot[r].src < NUM_SRC) break;
-            if (r < 8u) {
-                song_route_index = (uint8_t)r;
-                song_route_owned = song_set_route_bypass(r, (uint8_t)!(song_route_state & (1u << r)));
-                if (!song_route_owned) return;
-            }
-            song_event_once(0x0004u);
-        }
-        if (bar >= 6u && song_route_owned) {
-            if (!song_release_events()) return;
-        }
-        if (bar == 6u && !(song_event_mask & 0x0010u)) {
-            if (!song_fill_start()) return;
-            song_event_once(0x0010u);
-        }
-        if (bar >= 7u && song_fill_owned) {
-            if (!song_release_events()) return;
-        }
+        song_event_once(0x0020u);
+    }
+    if (p7 < bars && bar >= p7 && song_freeze_owned) {
+        if (!song_release_events()) return;
     }
 }
 
@@ -3195,7 +3307,7 @@ static void song_start(uint8_t loop)
     song_wait_transport = 0;
     song_stop_pending = 0;
     song_cleanup_pending = 0;
-    song_event_mask = 0;
+    song_event_reset();
     song_event_code = 0;
     song_event_until = 0;
     song_section_ready = 0;
@@ -3259,7 +3371,7 @@ static void song_tick(void)
             if (scene_busy) {
                 song_wait_scene = 0;
                 song_section_ready = 0;
-                song_event_mask = 0;
+                song_event_reset();
                 song_applied_scene = song_scene[song_section];
                 song_points_changed = 0; /* the queued scene recall supersedes prior point edits */
                 song_event_code = 6u;
@@ -3272,8 +3384,11 @@ static void song_tick(void)
     if (scene_busy)
         return;
     if (!song_section_ready) {
+        /* Start the section clock after its scene morph, on the actual transport bar. */
+        song_section_bar = S.meter.bar;
+        song_align_section_end();
         song_freeze_base = S.target[P_RV_FREEZE];
-        song_event_mask = 0;
+        song_event_reset();
         song_section_ready = 1;
     }
     song_events_tick();
@@ -3296,7 +3411,7 @@ static void song_tick(void)
     }
     song_section_bar = S.meter.bar;
     song_section_ready = 0;
-    song_event_mask = 0;
+    song_event_reset();
     song_wait_scene = 1;
 }
 
