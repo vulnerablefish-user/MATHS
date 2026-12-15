@@ -215,6 +215,18 @@ static uint8_t song_wait_transport, song_wait_scene;
 static uint8_t song_section, song_nsections;
 static uint8_t song_scene[SONG_MAX_SECTIONS], song_bars[SONG_MAX_SECTIONS];
 static uint32_t song_section_bar;
+/* MATHS SONG MODE STAGE 2: bounded, reversible performance events. */
+static uint16_t song_event_mask;
+static uint8_t song_section_ready, song_fill_owned, song_fill_second_pending;
+static uint8_t song_freeze_owned, song_cleanup_pending;
+static uint8_t song_mute_mask, song_route_owned, song_route_index;
+static uint8_t song_points_changed, song_applied_scene;
+static uint8_t song_base_mute[3], song_route_base, song_route_state;
+static float song_freeze_base;
+/* MATHS SONG MODE FILL QUEUE FIX: retry G2 if the command queue is temporarily full. */
+/* MATHS SONG MODE DASHBOARD: short-lived event cue for the Home Perform display. */
+static uint8_t song_event_code;
+static uint32_t song_event_until;
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_KEY_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
@@ -2817,7 +2829,7 @@ static void scene_recall(int k)
 
 /* Build a deterministic arrangement from occupied scene slots. Empty slots are
    ignored. With two or three scenes, the first scene supplies the intro/outro
-   source material. Stage 1 recalls scenes only; later stages add variation. */
+   source material. Stage 2 adds timed performance events within these fixed sections. */
 static int song_build_arrangement(void)
 {
     uint8_t s[NSCENE];
@@ -2857,17 +2869,307 @@ static int song_build_arrangement(void)
     return 1;
 }
 
+/* Fill is implemented below with the existing performance-key code. */
+static void fill(int on);
+
+static int song_set_points(int id, int delta)
+{
+    int count = (int)real_of(id, S.target[id]) + 1;
+    int next = count + delta;
+    float nv;
+    if (next < 1) next = 1;
+    if (next > MAX_PTS) next = MAX_PTS;
+    if (next == count) return 1;
+    /* Discrete point indices are 0..MAX_PTS-1; use the centre of the chosen step. */
+    nv = ((float)(next - 1) + 0.5f) / (float)MAX_PTS;
+    if (cmd(C_PARAM, 0, (uint32_t)id, nv, 0)) {
+        S.target[id] = nv;
+        song_points_changed |= (uint8_t)(id == P_G1_POINTS ? 1u : 2u);
+        ui.redraw = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int song_set_mute(unsigned which, uint8_t muted)
+{
+    if (which < 2u) {
+        if (ui.mute[which] == muted) return 1;
+        if (!cmd(C_LAYER, which, 0, muted ? 0.0f : 1.0f, 0)) return 0;
+        ui.mute[which] = muted;
+        ui.redraw = 1;
+        return 1;
+    }
+    if (which == 2u) {
+        if (ui.mute[2] == muted) return 1;
+        if (!cmd(C_MUTESEQ, muted, 0, 0.0f, 0)) return 0;
+        ui.mute[2] = muted;
+        ui.redraw = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int song_set_route_bypass(unsigned route, uint8_t bypass)
+{
+    uint8_t bit;
+    if (route >= 8u) return 0;
+    bit = (uint8_t)(1u << route);
+    if (((song_route_state & bit) != 0u) == (bypass != 0u)) return 1;
+    if (!cmd(C_MOD_BYPASS, route, bypass, 0.0f, 0)) return 0;
+    if (bypass) song_route_state |= bit;
+    else song_route_state &= (uint8_t)~bit;
+    ui.redraw = 1;
+    return 1;
+}
+
+/* Queue both halves of Fill. If the second command cannot be queued, retain
+   ownership and retry it on the next app frame before marking the event complete. */
+static int song_fill_start(void)
+{
+    if (song_fill_owned) {
+        if (song_fill_second_pending) {
+            if (!cmd(C_PARAM, 0, P_G2_ENERGY, fm_minf(1.0f, ui.fill_rat + 0.3f), 0))
+                return 0;
+            song_fill_second_pending = 0;
+        }
+        return 1;
+    }
+    if (ui.fill) return 1; /* do not take ownership of a fill already held by the player */
+    ui.fill_dens = S.target[P_G1_ENERGY];
+    ui.fill_rat = S.target[P_G2_ENERGY];
+    if (!cmd(C_PARAM, 0, P_G1_ENERGY, fm_minf(1.0f, ui.fill_dens + 0.4f), 0))
+        return 0;
+    ui.fill = 1;
+    song_fill_owned = 1;
+    song_fill_second_pending = 1;
+    ui.redraw = 1;
+    if (!cmd(C_PARAM, 0, P_G2_ENERGY, fm_minf(1.0f, ui.fill_rat + 0.3f), 0))
+        return 0;
+    song_fill_second_pending = 0;
+    return 1;
+}
+
+static int song_fill_stop(void)
+{
+    if (!ui.fill) {
+        song_fill_owned = 0;
+        song_fill_second_pending = 0;
+        return 1;
+    }
+    if (!cmd(C_PARAM, 0, P_G1_ENERGY, ui.fill_dens, 0)) return 0;
+    if (!cmd(C_PARAM, 0, P_G2_ENERGY, ui.fill_rat, 0)) return 0;
+    ui.fill = 0;
+    song_fill_owned = 0;
+    song_fill_second_pending = 0;
+    ui.redraw = 1;
+    return 1;
+}
+
+static int song_release_events(void)
+{
+    unsigned i;
+    int ok = 1;
+    if (song_fill_owned && !song_fill_stop()) ok = 0;
+    if (song_freeze_owned) {
+        if (cmd(C_PARAM, 0, P_RV_FREEZE, song_freeze_base, 0)) {
+            S.target[P_RV_FREEZE] = song_freeze_base;
+            song_freeze_owned = 0;
+            ui.redraw = 1;
+        } else ok = 0;
+    }
+    for (i = 0; i < 3u; ++i) {
+        uint8_t bit = (uint8_t)(1u << i);
+        if (song_mute_mask & bit) {
+            if (song_set_mute(i, song_base_mute[i]))
+                song_mute_mask &= (uint8_t)~bit;
+            else ok = 0;
+        }
+    }
+    if (song_route_owned) {
+        uint8_t bypass = (uint8_t)((song_route_base >> song_route_index) & 1u);
+        if (song_set_route_bypass(song_route_index, bypass))
+            song_route_owned = 0;
+        else ok = 0;
+    }
+    return ok && !song_fill_owned && !song_freeze_owned && !song_mute_mask && !song_route_owned;
+}
+
+static int song_restore_scene_points(void)
+{
+    int k;
+    float v;
+    if (song_applied_scene >= NSCENE || !song_points_changed) return 1;
+    k = song_applied_scene;
+    if (song_points_changed & 1u) {
+        v = (float)scene[k][P_G1_POINTS] * (1.0f / 65535.0f);
+        if (cmd(C_PARAM, 0, P_G1_POINTS, v, 0)) {
+            S.target[P_G1_POINTS] = v;
+            song_points_changed &= (uint8_t)~1u;
+        }
+    }
+    if (song_points_changed & 2u) {
+        v = (float)scene[k][P_G2_POINTS] * (1.0f / 65535.0f);
+        if (cmd(C_PARAM, 0, P_G2_POINTS, v, 0)) {
+            S.target[P_G2_POINTS] = v;
+            song_points_changed &= (uint8_t)~2u;
+        }
+    }
+    return song_points_changed == 0u;
+}
+
+static void song_event_once(uint16_t bit)
+{
+    uint8_t code = 0;
+    song_event_mask |= bit;
+    if (song_freeze_owned) code = 5u;
+    else if (bit == 0x0001u || bit == 0x0002u) code = 1u;
+    else if (bit == 0x0004u && song_route_owned) code = 2u;
+    else if (bit == 0x0008u && song_mute_mask) code = 3u;
+    else if (bit == 0x0010u && song_fill_owned) code = 4u;
+    else if (bit == 0x0020u && song_freeze_owned) code = 5u;
+    if (code) {
+        song_event_code = code;
+        song_event_until = plat_ms() + 2500u;
+        ui.redraw = 1;
+    }
+}
+
+static void song_events_tick(void)
+{
+    uint32_t bar = (uint32_t)(S.meter.bar - song_section_bar);
+    uint8_t bars = song_bars[song_section];
+    int intro = song_section == 0u;
+    int outro = (uint8_t)(song_section + 1u) == song_nsections;
+
+    if (!song_section_ready || scene_busy) return;
+
+    if (intro) {
+        if (bar == 1u && !(song_event_mask & 0x0001u)) {
+            if (song_set_points(P_G1_POINTS, 1)) song_event_once(0x0001u);
+        }
+        if (bar == 2u && !(song_event_mask & 0x0002u)) {
+            if (song_set_points(P_G2_POINTS, 1)) song_event_once(0x0002u);
+        }
+        return;
+    }
+    if (outro) {
+        if (bar == 1u && !(song_event_mask & 0x0001u)) {
+            if (song_set_points(P_G2_POINTS, -1)) song_event_once(0x0001u);
+        }
+        if (bar == 2u && !(song_event_mask & 0x0002u)) {
+            if (S.target[P_RV_FREEZE] < 0.5f) {
+                if (!cmd(C_PARAM, 0, P_RV_FREEZE, 0.75f, 0)) return;
+                S.target[P_RV_FREEZE] = 0.75f;
+                song_freeze_owned = 1;
+                ui.redraw = 1;
+            }
+            if (song_set_points(P_G1_POINTS, -1)) song_event_once(0x0002u);
+        }
+        if (bar >= 3u && song_freeze_owned) {
+            if (!song_release_events()) return;
+        }
+        return;
+    }
+
+    if (bars >= 16u) {
+        if (bar == 4u && !(song_event_mask & 0x0001u)) {
+            if (song_set_points(P_G1_POINTS, 1)) song_event_once(0x0001u);
+        }
+        if (bar == 6u && !(song_event_mask & 0x0002u)) {
+            if (song_set_points(P_G2_POINTS, 1)) song_event_once(0x0002u);
+        }
+        if (bar == 8u && !(song_event_mask & 0x0004u)) {
+            unsigned r;
+            for (r = 0; r < 8u; ++r)
+                if (S.slot[r].src && S.slot[r].src < NUM_SRC) break;
+            if (r < 8u) {
+                song_route_index = (uint8_t)r;
+                song_route_owned = song_set_route_bypass(r, (uint8_t)!(song_route_state & (1u << r)));
+                if (!song_route_owned) return;
+            }
+            song_event_once(0x0004u);
+        }
+        if (bar >= 9u && song_route_owned) {
+            if (!song_release_events()) return;
+        }
+        if (bar == 10u && !(song_event_mask & 0x0008u)) {
+            int ok = 1;
+            if (!song_base_mute[1]) {
+                if (song_set_mute(1u, 1u)) song_mute_mask |= 0x02u;
+                else ok = 0;
+            }
+            if (!song_base_mute[2]) {
+                if (song_set_mute(2u, 1u)) song_mute_mask |= 0x04u;
+                else ok = 0;
+            }
+            if (ok) song_event_once(0x0008u);
+        }
+        if (bar >= 11u && song_mute_mask) {
+            if (!song_release_events()) return;
+        }
+        if (bar == 12u && !(song_event_mask & 0x0010u)) {
+            if (!song_fill_start()) return;
+            song_event_once(0x0010u);
+        }
+        if (bar >= 13u && song_fill_owned) {
+            if (!song_release_events()) return;
+        }
+        if (bar == 14u && !(song_event_mask & 0x0020u)) {
+            if (S.target[P_RV_FREEZE] < 0.5f) {
+                if (!cmd(C_PARAM, 0, P_RV_FREEZE, 0.75f, 0)) return;
+                S.target[P_RV_FREEZE] = 0.75f;
+                song_freeze_owned = 1;
+                ui.redraw = 1;
+            }
+            song_event_once(0x0020u);
+        }
+        if (bar >= 15u && song_freeze_owned) {
+            if (!song_release_events()) return;
+        }
+    } else if (bars >= 8u) {
+        if (bar == 2u && !(song_event_mask & 0x0001u)) {
+            if (song_set_points(P_G1_POINTS, 1)) song_event_once(0x0001u);
+        }
+        if (bar == 4u && !(song_event_mask & 0x0002u)) {
+            if (song_set_points(P_G2_POINTS, 1)) song_event_once(0x0002u);
+        }
+        if (bar == 5u && !(song_event_mask & 0x0004u)) {
+            unsigned r;
+            for (r = 0; r < 8u; ++r)
+                if (S.slot[r].src && S.slot[r].src < NUM_SRC) break;
+            if (r < 8u) {
+                song_route_index = (uint8_t)r;
+                song_route_owned = song_set_route_bypass(r, (uint8_t)!(song_route_state & (1u << r)));
+                if (!song_route_owned) return;
+            }
+            song_event_once(0x0004u);
+        }
+        if (bar >= 6u && song_route_owned) {
+            if (!song_release_events()) return;
+        }
+        if (bar == 6u && !(song_event_mask & 0x0010u)) {
+            if (!song_fill_start()) return;
+            song_event_once(0x0010u);
+        }
+        if (bar >= 7u && song_fill_owned) {
+            if (!song_release_events()) return;
+        }
+    }
+}
+
 static void song_request_stop(void)
 {
     uint8_t need_stop = (uint8_t)(S.transport || song_wait_transport);
     song_active = 0;
     song_wait_transport = 0;
     song_wait_scene = 0;
-    /* If Start is still queued, queue Stop behind it rather than leaving transport running. */
-    if (need_stop && !cmd(C_TRANSPORT, 0, 0, 0.0f, 0))
-        song_stop_pending = 1;
-    else
-        song_stop_pending = 0;
+    song_cleanup_pending = 1;
+    if (song_release_events()) {
+        if (song_restore_scene_points()) song_cleanup_pending = 0;
+    }
+    /* Queue Stop after event cleanup; retry on later app frames if the queue is full. */
+    song_stop_pending = need_stop;
     ui.redraw = 1;
 }
 
@@ -2876,6 +3178,10 @@ static void song_start(uint8_t loop)
     if (song_active) {
         song_request_stop();
         app_say("Song Mode", "Stopping");
+        return;
+    }
+    if (song_cleanup_pending || song_stop_pending) {
+        app_say("Song Mode", "Finishing cleanup");
         return;
     }
     if (!song_build_arrangement()) {
@@ -2888,6 +3194,19 @@ static void song_start(uint8_t loop)
     song_wait_scene = 1;
     song_wait_transport = 0;
     song_stop_pending = 0;
+    song_cleanup_pending = 0;
+    song_event_mask = 0;
+    song_event_code = 0;
+    song_event_until = 0;
+    song_section_ready = 0;
+    song_points_changed = 0;
+    song_applied_scene = 0xFFu;
+    song_fill_owned = song_fill_second_pending = 0;
+    song_freeze_owned = song_mute_mask = song_route_owned = 0;
+    song_base_mute[0] = ui.mute[0];
+    song_base_mute[1] = ui.mute[1];
+    song_base_mute[2] = ui.mute[2];
+    song_route_base = song_route_state = S.mod_bypass;
     song_active = 1;
     if (!S.transport) {
         if (!cmd(C_TRANSPORT, 1, 0, 0.0f, 0)) {
@@ -2903,7 +3222,14 @@ static void song_start(uint8_t loop)
 
 static void song_tick(void)
 {
-    if (song_stop_pending) {
+    if (song_event_code && (int32_t)(plat_ms() - song_event_until) >= 0) {
+        song_event_code = 0;
+        ui.redraw = 1;
+    }
+    if (song_cleanup_pending && song_release_events()) {
+        if (song_restore_scene_points()) song_cleanup_pending = 0;
+    }
+    if (song_stop_pending && !song_cleanup_pending) {
         if (cmd(C_TRANSPORT, 0, 0, 0.0f, 0))
             song_stop_pending = 0;
     }
@@ -2920,20 +3246,43 @@ static void song_tick(void)
     if (!S.transport) {
         song_active = 0;
         song_wait_scene = 0;
+        song_cleanup_pending = 1;
+        ui.redraw = 1;
+        if (song_release_events()) {
+            if (song_restore_scene_points()) song_cleanup_pending = 0;
+        }
         return;
     }
     if (song_wait_scene) {
         if (!scene_busy) {
             scene_recall((int)song_scene[song_section]);
-            if (scene_busy)
+            if (scene_busy) {
                 song_wait_scene = 0;
+                song_section_ready = 0;
+                song_event_mask = 0;
+                song_applied_scene = song_scene[song_section];
+                song_points_changed = 0; /* the queued scene recall supersedes prior point edits */
+                song_event_code = 6u;
+                song_event_until = plat_ms() + 2500u;
+                ui.redraw = 1;
+            }
         }
         return;
     }
+    if (scene_busy)
+        return;
+    if (!song_section_ready) {
+        song_freeze_base = S.target[P_RV_FREEZE];
+        song_event_mask = 0;
+        song_section_ready = 1;
+    }
+    song_events_tick();
     if ((uint32_t)(S.meter.bar - song_section_bar) < song_bars[song_section])
         return;
     /* Do not queue a second recall while the audio thread is applying the first. */
     if (scene_busy)
+        return;
+    if (!song_release_events())
         return;
     if ((uint8_t)(song_section + 1u) >= song_nsections) {
         if (!song_loop) {
@@ -2946,6 +3295,8 @@ static void song_tick(void)
         song_section++;
     }
     song_section_bar = S.meter.bar;
+    song_section_ready = 0;
+    song_event_mask = 0;
     song_wait_scene = 1;
 }
 
@@ -4479,44 +4830,123 @@ static void draw_home_sequences(void)
     }
 }
 
+/* The initial Home Perform screen becomes a Song Mode dashboard only while active. */
+static void draw_song_dashboard(void)
+{
+    char style[48], scene_text[20], section_text[16], bar_text[24];
+    const char *event_text = "";
+    uint32_t elapsed, bars, current_bar;
+    unsigned nscenes = 0, i;
+    int32_t progress;
+    char number[8];
+
+    cv_text(8, 8, &FONT_T, "SONG MODE", C_GRAY);
+    home_style_text(S.style, style, sizeof style);
+    clip_text(8, 24, 174, &FONT_B, style, C_WHITE);
+
+    cv_rect(190, 21, 42, 16, song_loop ? C_HI : C_LINE);
+    cv_text(190 + (42 - text_w(&FONT_T, song_loop ? "LOOP" : "ONCE")) / 2,
+            25, &FONT_T, song_loop ? "LOOP" : "ONCE",
+            song_loop ? C_BLACK : C_WHITE);
+
+    if (song_applied_scene < NSCENE) {
+        text_cpy(scene_text, "SCENE ", sizeof scene_text);
+        int_text((int32_t)song_applied_scene + 1, number);
+        text_cat(scene_text, number);
+    } else {
+        text_cpy(scene_text, "SCENE --", sizeof scene_text);
+    }
+    cv_text(10, 49, &FONT_B, scene_text, C_AMB);
+
+    if (song_section == 0u) text_cpy(section_text, "INTRO", sizeof section_text);
+    else if ((uint8_t)(song_section + 1u) >= song_nsections)
+        text_cpy(section_text, "OUTRO", sizeof section_text);
+    else if (song_section == 1u) text_cpy(section_text, "VERSE", sizeof section_text);
+    else if (song_section == 2u) text_cpy(section_text, "CHORUS", sizeof section_text);
+    else if (song_section == 3u || song_section == 4u) {
+        for (i = 0; i < NSCENE; ++i)
+            if (scene_set & (1u << i)) nscenes++;
+        if (song_section == 3u)
+            text_cpy(section_text, nscenes == 3u ? "BRIDGE" : "VERSE", sizeof section_text);
+        else
+            text_cpy(section_text, nscenes == 3u ? "VERSE" : "CHORUS", sizeof section_text);
+    } else text_cpy(section_text, "CHORUS", sizeof section_text);
+    cv_text(130, 49, &FONT_B, section_text, C_WHITE);
+
+    bars = song_bars[song_section];
+    if (!bars) bars = 1u;
+    elapsed = (uint32_t)(S.meter.bar - song_section_bar);
+    if (elapsed >= bars) elapsed = bars - 1u;
+    current_bar = elapsed + 1u;
+    text_cpy(bar_text, "BAR ", sizeof bar_text);
+    int_text((int32_t)current_bar, number);
+    text_cat(bar_text, number);
+    text_cat(bar_text, " / ");
+    int_text((int32_t)bars, number);
+    text_cat(bar_text, number);
+    cv_text(10, 72, &FONT_T, bar_text, C_GRAY);
+
+    cv_rect(10, 86, 220, 5, C_LINE);
+    progress = (int32_t)((elapsed * 220u) / bars);
+    if (progress > 0) cv_rect(10, 86, progress, 5, C_HI);
+
+    switch (song_event_code) {
+    case 1u: event_text = "POINT CHANGE"; break;
+    case 2u: event_text = "MOD ROUTE"; break;
+    case 3u: event_text = "LAYER DROP"; break;
+    case 4u: event_text = "FILL"; break;
+    case 5u: event_text = "FREEZE"; break;
+    case 6u: event_text = "SCENE CHANGE"; break;
+    default: event_text = ""; break;
+    }
+    if (event_text[0]) {
+        cv_text(10, 98, &FONT_T, "EVENT", C_GRAY);
+        cv_text(52, 98, &FONT_T, event_text, C_AMB);
+    }
+}
+
 static void draw_home(void)
 {
     int i;
     char t[48];
     cv_begin(240, 144, C_BLACK);
-    if (ui.perf_mode == 1u)
-        draw_home_envelope_traces();
-    else if (ui.perf_mode == 2u)
-        draw_home_sequences();
-    else if (ui.perf_mode == 3u) {
-        draw_items(&SUB_METER[0]);
-        return;
-    }
-
-    /* Rotating information stripe, centred above the performance-key chips. */
-    if (home_info_index == 0) {
-        home_style_text(S.style, t, sizeof t);
+    if (song_active && ui.perf_mode == 0u) {
+        draw_song_dashboard();
     } else {
-        /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
-        int mi = gen_modulator(&S);
-        if (mi < 0) {
-            text_cpy(t, gen_name(pint(&S, P_G1_FUNC)), sizeof t);
-            text_cat(t, " / ");
-            text_cat(t, gen_name(pint(&S, P_G2_FUNC)));
-        } else {
-            int ro = pint(&S, LP(mi, P_G1_ROUTE));
-            text_cpy(t, gen_name(pint(&S, LP(1 - mi, P_G1_FUNC))), sizeof t);
-            text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
-            text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
+        if (ui.perf_mode == 1u)
+            draw_home_envelope_traces();
+        else if (ui.perf_mode == 2u)
+            draw_home_sequences();
+        else if (ui.perf_mode == 3u) {
+            draw_items(&SUB_METER[0]);
+            return;
         }
-    }
-    {
-        int32_t tw = text_w(&FONT_B, t);
-        int32_t tx = (240 - tw) / 2;
-        if (tx < 0) tx = 0;
-        clip_text(tx, 101, 240 - tx, &FONT_B, t,
-                  home_info_index == 0 ? C_GRAY :
-                  (ui.mute[2] ? C_DIM : C_AMB));
+
+        /* Rotating information stripe, centred above the performance-key chips. */
+        if (home_info_index == 0) {
+            home_style_text(S.style, t, sizeof t);
+        } else {
+            /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
+            int mi = gen_modulator(&S);
+            if (mi < 0) {
+                text_cpy(t, gen_name(pint(&S, P_G1_FUNC)), sizeof t);
+                text_cat(t, " / ");
+                text_cat(t, gen_name(pint(&S, P_G2_FUNC)));
+            } else {
+                int ro = pint(&S, LP(mi, P_G1_ROUTE));
+                text_cpy(t, gen_name(pint(&S, LP(1 - mi, P_G1_FUNC))), sizeof t);
+                text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
+                text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
+            }
+        }
+        {
+            int32_t tw = text_w(&FONT_B, t);
+            int32_t tx = (240 - tw) / 2;
+            if (tx < 0) tx = 0;
+            clip_text(tx, 101, 240 - tx, &FONT_B, t,
+                      home_info_index == 0 ? C_GRAY :
+                      (ui.mute[2] ? C_DIM : C_AMB));
+        }
     }
 
     /* Nine uniform slots; the scene indicator occupies the centre position. */
