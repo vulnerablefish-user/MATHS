@@ -81,7 +81,7 @@ typedef struct {
     uint8_t setup_sub;                   /* the setup page last shown (HOME twice lands there) */
     uint8_t cap_harm;                    /* (1.0.15: partial cap gone; byte kept for layout) */
     uint8_t keys_to;                     /* the keys play layer 1 (0), layer 2 (1), both (2) or the drums (3) */
-    uint8_t ver;                         /* settings version: 5 keys; 6 MIDI; 7 Velocity; 8 EQ; 9 Setup; 10 Split */
+    uint8_t ver;                         /* settings version: 5 keys; 6 MIDI; 7 Velocity; 8 EQ; 9 Setup; 10 Split; 11 MIDI mode CCs */
     /* (1.0.6) MIDI out */
     uint8_t mo_mpe;                      /* the notes as MPE (just pitches) */
     uint8_t mo_drums;                    /* 0 off, 1 the kit's notes, 2 pitched (the note each hit lands on) */
@@ -100,6 +100,7 @@ typedef struct {
     int8_t eq_bass;                      /* Master EQ bass: -9..+6 dB */
     uint8_t eq_mud;                      /* Master EQ mud reduction: 0..9 dB */
     int8_t eq_air;                       /* Master EQ air: -6..+9 dB */
+    uint8_t midi_perf_cc;                 /* enabled Home Perform commands: ENV, SEQ, ARP, LFO (bits 0..3) */
 } settings_t;
 #define SET_SIZE_5 ((offsetof(settings_t, ver) + 1u + 3u) & ~3u)   /* (1.0.5's size: up to ver, padded: 28) */
 
@@ -107,7 +108,7 @@ typedef struct {
 #define SET_SIZE_7 offsetof(settings_t, eq_cut)
 _Static_assert(offsetof(settings_t, clk_in) == 40u, "1.0.6 to 1.0.11 settings are 40 bytes");
 _Static_assert(offsetof(settings_t, eq_cut) == 44u, "1.0.12 settings are 44 bytes");
-_Static_assert(sizeof(settings_t) == 48u, "1.0.13 settings are 48 bytes");
+_Static_assert(sizeof(settings_t) == 52u, "current settings are 52 bytes");
 static settings_t set;
 static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
@@ -494,6 +495,7 @@ static uint32_t clk_from;                /* output mask of the MIDI clock source
 #include "midi_out.h"                   /* MIDI out (1.0.6) */
 
 static volatile uint32_t midi_count;
+static volatile uint8_t midi_perf_pending; /* 1 ENV, 2 ARP, 3 SEQ, 4 LFO; consumed by app_frame */
 static void midi_in(void)                /* audio interrupt: notes play the nearest node, CCs move the macros */
 {
     uint32_t pkt;
@@ -526,6 +528,12 @@ static void midi_in(void)                /* audio interrupt: notes play the near
         if (set.midi_ch && ch + 1u != set.midi_ch)
             continue;
         midi_count++;
+        if ((st & 0xF0u) == 0xB0u && d1 >= 25u && d1 <= 28u) {
+            uint8_t bit = (uint8_t)(1u << (d1 - 25u));
+            if ((set.midi_perf_cc & bit) && d2 >= 64u)
+                midi_perf_pending = d1 == 25u ? 1u : d1 == 26u ? 3u : d1 == 27u ? 2u : 4u;
+            continue;
+        }
         if ((st & 0xF0u) == 0x90u && d2) {
             float ratio;
             int nd;
@@ -1025,7 +1033,7 @@ void app_init(void)
     int k;
     uint32_t i;
     int sn = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
-    if ((sn != (int)sizeof set && sn != (int)SET_SIZE_7 && sn != (int)SET_SIZE_6 && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
+    if ((sn != (int)sizeof set && sn != 48 && sn != (int)SET_SIZE_7 && sn != (int)SET_SIZE_6 && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
         set.style >= NUM_STYLES || set.cap_pad < 4 || set.cap_pad > MAX_VOICES ||
         set.keys_to > 3 ||
         set.midi_ch > 16 || set.last_patch >= N_PATCH || set.theme >= NTHEMES)
@@ -1049,7 +1057,7 @@ void app_init(void)
         set.vel = 1;
         set.ver = 7;
     }
-    if (set.ver < 8 || sn < (int)sizeof set || set.eq_cut > 4 || set.eq_bass < -9 || set.eq_bass > 6 ||
+    if (set.ver < 8 || sn < 48 || set.eq_cut > 4 || set.eq_bass < -9 || set.eq_bass > 6 ||
         set.eq_mud > 9 || set.eq_air < -6 || set.eq_air > 9) {
         set.eq_cut = 0; set.eq_bass = 0; set.eq_mud = 0; set.eq_air = 0;
         set.ver = 8;
@@ -1071,6 +1079,11 @@ void app_init(void)
     }
     if (set.cap_uni < 1 || set.cap_uni > 26) set.cap_uni = 12;
     if (set.rv_full > 1) set.rv_full = 0;
+    if (set.ver < 11) {
+        set.midi_perf_cc = 0;              /* new external mode commands are opt-in */
+        set.ver = 11;
+    }
+    set.midi_perf_cc &= 0x0Fu;
     mo_reset();                          /* (MIDI out: nothing held) */
     midi_clear_owners();
     for (k = 0; k < (int)NKEYS; k++) {
@@ -1712,7 +1725,8 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
        V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD, V_SPLIT_POINT, V_SPLIT_LOWER,
        V_SN_NOISE_AMOUNT, V_SN_NOISE_TONE, V_SN_NOISE_DECAY,
-       V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY, V_USB_MODE };
+       V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY, V_USB_MODE,
+       V_MIDI_ENV, V_MIDI_SEQ, V_MIDI_ARP, V_MIDI_LFO };
 /* Runtime-only: USB starts in stereo on every boot; not part of saved settings. */
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
@@ -1805,7 +1819,7 @@ static const sub_t SUB_VOICE2[] = {
 };
 enum { SS_GENERAL, SS_BT, SS_LOAD, SS_KEYS, SS_MIDI_OUT, SS_MIDI_NOTES, SS_MIDI_CHANNELS, SS_MIDI_DRUMS, SS_EQ = 8, SS_USB = 9 };
 static const sub_t SUB_SETUP[] = {
-    {"General", {V_THEME, V_VEL, V_MIDI_CH, V_CLK_IN}},
+    {"General", {V_THEME, V_VEL, _, _}},
     {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
     {"Load", {V_CPU2, V_PEAK, _, _}},
     {"Keys", {V_KEYS, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK}},
@@ -1816,6 +1830,8 @@ static const sub_t SUB_SETUP[] = {
     {"EQ", {V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR}},
     {"USB", {V_USB_RECORD, V_USB_MODE, _, _}},
     {"Split", {V_SPLIT_POINT, V_SPLIT_LOWER, _, _}},
+    {"MIDI In", {V_MIDI_CH, V_CLK_IN, V_MIDI_ENV, V_MIDI_SEQ}},
+    {"MIDI Modes", {V_MIDI_ARP, V_MIDI_LFO, _, _}},
 };
 #undef _
 
@@ -2219,7 +2235,8 @@ static void item_name(int it, char *b, int max)
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
                                     "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode", "Split point", "Lower half",
-                                    "Snare amount", "Snare tone", "Snare decay", "Hat amount", "Hat tone", "Hat decay", "USB mode"};
+                                    "Snare amount", "Snare tone", "Snare decay", "Hat amount", "Hat tone", "Hat decay", "USB mode",
+                                    "ENV CC 25", "SEQ CC 26", "ARP CC 27", "LFO CC 28"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
     else if (it >= 0)
@@ -2334,6 +2351,11 @@ static float item_value(int it, char *b, int max)
         int state = plat_usb_host_state();
         text_cpy(b, state == USBH_CONNECTED ? "Controller" :
                     state == USBH_LOOKING ? "Searching" : "Device", max);
+        return -1.0f;
+    }
+    case V_MIDI_ENV: case V_MIDI_SEQ: case V_MIDI_ARP: case V_MIDI_LFO: {
+        uint8_t bit = (uint8_t)(1u << (it - V_MIDI_ENV));
+        text_cpy(b, (set.midi_perf_cc & bit) ? "On" : "Off", max);
         return -1.0f;
     }
     case V_EQ_CUT: {
@@ -2591,6 +2613,13 @@ static void edit_item(int it, int32_t det)
             plat_usb_host(0);
         }
         break;
+    case V_MIDI_ENV: case V_MIDI_SEQ: case V_MIDI_ARP: case V_MIDI_LFO: {
+        uint8_t bit = (uint8_t)(1u << (it - V_MIDI_ENV));
+        if (d > 0) set.midi_perf_cc |= bit;
+        else set.midi_perf_cc &= (uint8_t)~bit;
+        set_dirty = 1;
+        break;
+    }
     case V_EQ_CUT: set.eq_cut = (uint8_t)clamp(set.eq_cut + d, 0, 4);
         S.eq_cut = set.eq_cut; voices_eq(&S); set_dirty = 1; break;
     case V_EQ_BASS: set.eq_bass = (int8_t)clamp(set.eq_bass + d, -9, 6);
@@ -3200,6 +3229,19 @@ static void scale_step(int det)
     ui.redraw = 1;
 }
 
+static void home_perf_mode(uint8_t mode)
+{
+    if (ui.page != PG_HOME || ui.map_view || ui.rec_t || ui.save_t)
+        return;
+    ui.perf_mode = mode;
+    ui.perf_moved = 0;
+    ui.perf_flash_t = 0;
+    if (mode == 1u) home_env_clear = 1;
+    ui.redraw = 1;
+    app_say(mode == 1u ? "Envelopes" : mode == 2u ? "Arpeggiator" :
+            mode == 3u ? "Drum patterns" : "Modulation", "");
+}
+
 static void buttons_in(uint32_t btn)
 {
     uint32_t b, now = plat_ms() | 1u;
@@ -3274,15 +3316,8 @@ static void buttons_in(uint32_t btn)
             if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
                 !(btn & (1u << B_SAVE)) &&
                 (b == B_ENV || b == B_ARP || b == B_LFO || b == B_SEQ)) {
-                ui.perf_mode = b == B_ENV ? 1u : b == B_ARP ? 2u :
-                               b == B_SEQ ? 3u : 4u;
-                ui.perf_moved = 0;
-                ui.perf_flash_t = 0;
-                if (ui.perf_mode == 1u) home_env_clear = 1;
-                ui.redraw = 1;
-                app_say(ui.perf_mode == 1u ? "Envelopes" :
-                        ui.perf_mode == 2u ? "Arpeggiator" :
-                        ui.perf_mode == 3u ? "Drum patterns" : "Modulation", "");
+                home_perf_mode(b == B_ENV ? 1u : b == B_ARP ? 2u :
+                               b == B_SEQ ? 3u : 4u);
                 break;
             }
             if (b == B_LFO && ui.page == PG_HOME && ui.map_view &&
@@ -5081,6 +5116,14 @@ void app_frame(void)
     static uint8_t home_info_active;
     uint32_t now = plat_ms();
     uint8_t home_info_changed = 0;
+    {
+        uint8_t mode = midi_perf_pending;
+        if (mode) {
+            if (midi_perf_pending == mode)
+                midi_perf_pending = 0;
+            home_perf_mode(mode);          /* ignored unless Home Perform is the active screen */
+        }
+    }
     if (ui.page == PG_HOME && !ui.map_view && !perf_map_shown()) {
         if (!home_info_active) {
             home_info_active = 1;
