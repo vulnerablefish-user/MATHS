@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - pitch-vocabulary-108
+      - fx-preread-port
   workflow_dispatch:
 
 permissions:
@@ -53,6 +54,9 @@ jobs:
       - name: Run basic simulator tests
         working-directory: fm1-base
         run: ../build/host/manifold_host ../tests/basic.txt ../build/host
+      - name: Run MIDI ownership regression
+        working-directory: fm1-base
+        run: ../build/host/manifold_host ../tests/midi_input_ownership.txt ../build/host
 
       - name: Upload host simulator
         uses: actions/upload-artifact@v4

@@ -1,0 +1,45 @@
+# MIDI note ownership: USB/TRS and channel independence, including shared scale nodes.
+midi USB 90 3C 64
+midi TRS 90 3C 64
+wait 20
+expect midi_owners 2
+expect midi_owners_usb 1
+expect midi_owners_trs 1
+expect midi_nodes_held 1
+midi USB 80 3C 00
+wait 20
+expect midi_owners 1
+expect midi_nodes_held 1
+midi TRS 80 3C 00
+wait 20
+expect midi_owners 0
+expect midi_nodes_held 0
+
+# Two channels on one source may own the same mapped node independently.
+midi USB 90 3C 64
+midi USB 91 3C 64
+wait 20
+expect midi_owners 2
+expect midi_nodes_held 1
+midi USB 80 3C 00
+wait 20
+expect midi_owners 1
+expect midi_nodes_held 1
+midi USB 81 3C 00
+wait 20
+expect midi_owners 0
+expect midi_nodes_held 0
+
+# All Notes Off is scoped to its source and channel.
+midi USB 90 3D 64
+midi TRS 90 3D 64
+wait 20
+midi USB B0 7B 00
+wait 20
+expect midi_owners 1
+expect midi_owners_trs 1
+expect midi_nodes_held 1
+midi TRS 80 3D 00
+wait 20
+expect midi_owners 0
+expect midi_nodes_held 0

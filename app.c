@@ -231,9 +231,12 @@ static int cmd(uint8_t op, uint32_t a, uint32_t b, float f, uint32_t u)
     return 1;
 }
 
+static void midi_clear_owners(void);
+
 static void release_all(void)
 {
     synth_release_all(&S);
+    midi_clear_owners();
 }
 
 static void drain(void)                  /* audio interrupt, start of a block */
@@ -407,7 +410,46 @@ static int8_t key_node[NKEYS];           /* the node each held key plays (its no
 static uint8_t key_layer[NKEYS];        /* captured route: layer mask 1..3, or 4 for drums */
 static uint8_t split_mode = 1;          /* preferred keyboard mode when Keys play is Both */
 static uint32_t latched;                 /* keys held by LATCH (bit k: key k's node still sounding) */
-static int8_t midi_node[128];
+/* MIDI note ownership is per input port, channel and note. Several MIDI notes can
+ * map to the same scale node, so a node is released only when its last owner lets go. */
+#define MIDI_IN_SOURCES 2u             /* USB and TRS; Bluetooth MIDI is disabled in this build */
+static uint8_t midi_node[MIDI_IN_SOURCES][16][128]; /* node + 1; zero means unheld */
+static uint16_t midi_node_refs[MAX_NODES];
+
+static void midi_clear_owners(void)
+{
+    memset(midi_node, 0, sizeof midi_node);
+    memset(midi_node_refs, 0, sizeof midi_node_refs);
+}
+
+static void midi_release_note(int src, uint32_t ch, uint32_t note)
+{
+    uint32_t encoded = midi_node[src][ch][note];
+    uint32_t nd;
+    if (!encoded)
+        return;
+    nd = encoded - 1u;
+    midi_node[src][ch][note] = 0;
+    if (nd < MAX_NODES && midi_node_refs[nd] && --midi_node_refs[nd] == 0)
+        synth_note(&S, (int)nd, 0.0f, 0);
+}
+
+static void midi_release_channel(int src, uint32_t ch)
+{
+    uint32_t note;
+    for (note = 0; note < 128u; note++)
+        midi_release_note(src, ch, note);
+}
+
+static void midi_release_source(int port)
+{
+    int src = port == PORT_USB ? 0 : port == PORT_TRS ? 1 : -1;
+    uint32_t ch;
+    if (src < 0)
+        return;
+    for (ch = 0; ch < 16u; ch++)
+        midi_release_channel(src, ch);
+}
 
 static void sort_nodes(void)
 {
@@ -456,8 +498,11 @@ static void midi_in(void)                /* audio interrupt: notes play the near
 {
     uint32_t pkt;
     int port;
+    if (plat_usb_lost())
+        midi_release_source(PORT_USB);
     while (plat_midi_in(&pkt, &port)) {
         uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = pkt >> 24, ch = st & 15u;
+        int src;
         if (st >= 0xF8u) {
             uint8_t had = S.clk.src;
             if (had && plat_midi_in_from() != clk_from)
@@ -467,34 +512,36 @@ static void midi_in(void)                /* audio interrupt: notes play the near
                 clk_from = plat_midi_in_from();
             continue;
         }
-        if (st >= 0xF0u)
+        src = port == PORT_USB ? 0 : port == PORT_TRS ? 1 : -1;
+        if (st >= 0xF0u || src < 0)
             continue;
         if (set.midi_ch && ch + 1u != set.midi_ch)
             continue;
         midi_count++;
-        if (S.eng.n_nodes == 0)
-            continue;
         if ((st & 0xF0u) == 0x90u && d2) {
-            float ratio = fm_exp2f(((float)d1 - S.val[P_ROOT]) * (1.0f / 12.0f));
-            int nd = node_midi(&S, ratio);
-            if (midi_node[d1] >= 0)
-                synth_note(&S, midi_node[d1], 0.0f, 0);
-            midi_node[d1] = -1;
-            if (nd >= 0) {
-                midi_node[d1] = (int8_t)nd;
+            float ratio;
+            int nd;
+            /* A repeated note-on retriggers that key; first relinquish its previous owner. */
+            midi_release_note(src, ch, d1);
+            if (S.eng.n_nodes == 0)
+                continue;
+            ratio = fm_exp2f(((float)d1 - S.val[P_ROOT]) * (1.0f / 12.0f));
+            nd = node_midi(&S, ratio);
+            if (nd >= 0 && nd < MAX_NODES) {
+                midi_node[src][ch][d1] = (uint8_t)(nd + 1);
+                if (midi_node_refs[nd] != 0xFFFFu)
+                    midi_node_refs[nd]++;
                 synth_note(&S, nd, (float)d2 * (1.0f / 127.0f), 1);
             }
         } else if ((st & 0xF0u) == 0x80u || (st & 0xF0u) == 0x90u) {
-            if (midi_node[d1] >= 0)
-                synth_note(&S, midi_node[d1], 0.0f, 0);
-            midi_node[d1] = -1;
+            midi_release_note(src, ch, d1);
         } else if ((st & 0xF0u) == 0xB0u) {
             if (d1 == 1u)
                 synth_set_macro(&S, 0, (float)d2 * (2.0f / 127.0f) - 1.0f);
             else if (d1 >= 21u && d1 <= 24u)
                 synth_set_macro(&S, (int)(d1 - 21u), (float)d2 * (2.0f / 127.0f) - 1.0f);
             else if (d1 == 120u || d1 == 123u)
-                release_all();
+                midi_release_channel(src, ch);
         }
     }
 }
@@ -522,7 +569,7 @@ void app_overload(void)
    and MIDI first, from the flash (rare work, calls into the flash; and the platform's interrupt calls app_render
    directly, which RAM is out of reach of) */
 static uint8_t usb_recording_mode;
-static uint8_t noise_ui[2][3] = {{128u, 195u, 162u}, {128u, 241u, 162u}};
+static uint8_t noise_ui[2][3] = {{0u, 195u, 162u}, {0u, 241u, 162u}};
 #define APP_FAR(fn) ((__typeof__(&fn))app_far((void *)&fn))
 #ifdef PLAT_HOST
 #define APP_RAM
@@ -1021,8 +1068,7 @@ void app_init(void)
     if (set.cap_uni < 1 || set.cap_uni > 26) set.cap_uni = 12;
     if (set.rv_full > 1) set.rv_full = 0;
     mo_reset();                          /* (MIDI out: nothing held) */
-    for (k = 0; k < 128; k++)
-        midi_node[k] = -1;
+    midi_clear_owners();
     for (k = 0; k < (int)NKEYS; k++) {
         key_node[k] = -1;
         key_layer[k] = 0;
@@ -5273,6 +5319,26 @@ int app_expect(const char *what, int *got)
     }
     else if (!strcmp(what, "nodes"))
         *got = S.eng.n_nodes;
+#ifdef PLAT_HOST
+    else if (!strcmp(what, "midi_owners") || !strcmp(what, "midi_owners_usb") ||
+             !strcmp(what, "midi_owners_trs")) {
+        int p, c, n, count = 0;
+        for (p = 0; p < (int)MIDI_IN_SOURCES; p++)
+            for (c = 0; c < 16; c++)
+                for (n = 0; n < 128; n++)
+                    if (midi_node[p][c][n] &&
+                        (!strcmp(what, "midi_owners") ||
+                         (!strcmp(what, "midi_owners_usb") && p == 0) ||
+                         (!strcmp(what, "midi_owners_trs") && p == 1)))
+                        count++;
+        *got = count;
+    } else if (!strcmp(what, "midi_nodes_held")) {
+        int n, count = 0;
+        for (n = 0; n < MAX_NODES; n++)
+            count += midi_node_refs[n] != 0;
+        *got = count;
+    }
+#endif
     else if (!strncmp(what, "keep_", 5))            /* (the tests') remember a parameter's value now */
         { g_kept[atoi(what + 5) % NUM_PARAMS] = S.base[atoi(what + 5) % NUM_PARAMS]; *got = 1; }
     else if (!strncmp(what, "same_", 5))            /* ... and whether it is that again (within a glide's end) */
