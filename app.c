@@ -215,6 +215,8 @@ static uint8_t song_wait_transport, song_wait_scene;
 static uint8_t song_section, song_nsections;
 static uint8_t song_scene[SONG_MAX_SECTIONS], song_bars[SONG_MAX_SECTIONS];
 static uint32_t song_section_bar;
+/* HOME+FX / SEL+FX Song Mode chord latch; held until both buttons are released. */
+static uint8_t song_fx_combo;
 /* MATHS SONG MODE STAGE 2: bounded, reversible performance events. */
 static uint16_t song_event_mask;
 static uint8_t song_section_ready, song_fill_owned, song_fill_second_pending;
@@ -3856,6 +3858,24 @@ static void buttons_in(uint32_t btn)
     uint32_t down = btn & ~ui.btn, up = ui.btn & ~btn;
     uint32_t oct_mask = (1u << B_OCTDN) | (1u << B_OCTUP);
 
+    /* Keep a recognised Song Mode chord latched until both buttons are up.
+       This consumes the matching release events as well as the press events. */
+    if (song_fx_combo) {
+        ui.btn = btn;
+        if ((btn & song_fx_combo) == 0u) {
+            if (song_fx_combo & (1u << B_SEL)) {
+                ui.sel_pending = 0;
+                ui.sel_used = 0;
+            }
+            if (song_fx_combo & (1u << B_HOME)) {
+                ui.home_t = 0;
+                ui.home_used = 0;
+            }
+            song_fx_combo = 0;
+        }
+        return;
+    }
+
     /* SEL + one OCT: scale navigation. The two-OCT Vocabulary gesture
        keeps priority when both OCT buttons are pressed together. */
     if (!ui.sel_oct_combo && !ui.oct_combo &&
@@ -3877,6 +3897,47 @@ static void buttons_in(uint32_t btn)
         ui.oct_pending = 0;
         vocab_toggle();
     }
+
+    /* HOME+FX starts Once; SEL+FX starts Loop. Either chord toggles Song Mode off.
+       The test is order-independent and excludes existing modifier combinations. */
+    {
+        const uint32_t home_bit = 1u << B_HOME;
+        const uint32_t sel_bit = 1u << B_SEL;
+        const uint32_t fx_bit = 1u << B_FX;
+        const uint32_t blocked = (1u << B_REC) | (1u << B_SAVE) |
+            (1u << B_PLAY) | (1u << B_ENV) | (1u << B_GLO) |
+            (1u << B_OCTDN) | (1u << B_OCTUP);
+        const uint32_t home_fx = home_bit | fx_bit;
+        const uint32_t sel_fx = sel_bit | fx_bit;
+
+        if (!(btn & blocked) && (down & (home_fx | sel_fx))) {
+            if ((btn & home_fx) == home_fx && !(btn & sel_bit)) {
+                song_fx_combo = home_fx;
+                ui.home_t = 0;
+                ui.home_used = 1;
+                ui.sel_pending = 0;
+                ui.btn = btn;
+                go_page(PG_HOME);
+                ui.map_view = 0;
+                ui.redraw = 1;
+                song_start(0u);
+                return;
+            }
+            if ((btn & sel_fx) == sel_fx && !(btn & home_bit)) {
+                song_fx_combo = sel_fx;
+                ui.sel_pending = 0;
+                ui.sel_used = 1;
+                ui.home_t = 0;
+                ui.btn = btn;
+                go_page(PG_HOME);
+                ui.map_view = 0;
+                ui.redraw = 1;
+                song_start(1u);
+                return;
+            }
+        }
+    }
+
     ui.btn = btn;
     for (b = 0; b < NB; b++) {
         int pg;
@@ -3886,7 +3947,6 @@ static void buttons_in(uint32_t btn)
         case B_REC: ui.rec_t = now; ui.rec_used = 0; break;
         case B_HOME:
             ui.home_t = now; ui.home_used = 0;
-            if (ui.play_t) ui.home_used = 1; /* HOME+PLAY is the Song Mode Once gesture */
             if (ui.rec_t) { ui.rec_used = 1; ui.home_used = 1; roll(ROLL_KNOBS, "Roll the knobs"); }   /* REC + HOME: the knobs */
             else if (ui.save_t) {                    /* SAVE + HOME: lock the knobs */
                 int on = !S.locked[SEC_KNOBS];
@@ -3897,12 +3957,9 @@ static void buttons_in(uint32_t btn)
             break;
         case B_SAVE:
             ui.save_t = now; ui.save_used = 0;
-            if (ui.play_t) ui.save_used = 1; /* SAVE+PLAY is the Song Mode Loop gesture */
             break;
         case B_PLAY:
             ui.play_t = now; ui.play_used = 0; ui.redraw = 1;
-            if (btn & (1u << B_HOME)) ui.home_used = 1;
-            if (btn & (1u << B_SAVE)) ui.save_used = 1;
             break;
         case B_OCTDN: case B_OCTUP:
             if (ui.sel_oct_combo || ui.oct_combo) break;
@@ -4074,18 +4131,11 @@ static void buttons_in(uint32_t btn)
         ui.sel_pending = 0;
         ui.sel_used = 0;
     }
-    if (up >> B_PLAY & 1u) {                         /* PLAY tap: transport; long PLAY: Song Mode */
-        /* A scene-key gesture is valid only while its PLAY modifier remains held. */
+    if (up >> B_PLAY & 1u) {                         /* PLAY tap: transport; long PLAY: performance keys */
         ui.scene_down_mask = 0;
         if (!ui.play_used && now - ui.play_t < 400u) {
             cmd(C_TRANSPORT, !S.transport, 0, 0.0f, 0);
             app_say("Sequencer", S.transport ? "Stopped" : "Running");
-        } else if (!ui.play_used && now - ui.play_t >= 400u) {
-            if (btn & (1u << B_HOME))
-                song_start(0u); /* HOME+PLAY: Once */
-            else if (btn & (1u << B_SAVE))
-                song_start(1u); /* SAVE+PLAY: Loop */
-            /* Long PLAY alone retains its existing map-hold behaviour. */
         }
         ui.play_t = 0;
         ui.redraw = 1;
