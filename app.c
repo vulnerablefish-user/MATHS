@@ -515,6 +515,14 @@ static void midi_in(void)                /* audio interrupt: notes play the near
         src = port == PORT_USB ? 0 : port == PORT_TRS ? 1 : -1;
         if (st >= 0xF0u || src < 0)
             continue;
+        if ((st & 0xF0u) == 0x80u || ((st & 0xF0u) == 0x90u && !d2)) {
+            midi_release_note(src, ch, d1);
+            continue;
+        }
+        if ((st & 0xF0u) == 0xB0u && (d1 == 120u || d1 == 123u)) {
+            midi_release_channel(src, ch);
+            continue;
+        }
         if (set.midi_ch && ch + 1u != set.midi_ch)
             continue;
         midi_count++;
@@ -533,15 +541,11 @@ static void midi_in(void)                /* audio interrupt: notes play the near
                     midi_node_refs[nd]++;
                 synth_note(&S, nd, (float)d2 * (1.0f / 127.0f), 1);
             }
-        } else if ((st & 0xF0u) == 0x80u || (st & 0xF0u) == 0x90u) {
-            midi_release_note(src, ch, d1);
         } else if ((st & 0xF0u) == 0xB0u) {
             if (d1 == 1u)
                 synth_set_macro(&S, 0, (float)d2 * (2.0f / 127.0f) - 1.0f);
             else if (d1 >= 21u && d1 <= 24u)
                 synth_set_macro(&S, (int)(d1 - 21u), (float)d2 * (2.0f / 127.0f) - 1.0f);
-            else if (d1 == 120u || d1 == 123u)
-                midi_release_channel(src, ch);
         }
     }
 }
@@ -1708,7 +1712,7 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
        V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD, V_SPLIT_POINT, V_SPLIT_LOWER,
        V_SN_NOISE_AMOUNT, V_SN_NOISE_TONE, V_SN_NOISE_DECAY,
-       V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY };
+       V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY, V_USB_MODE };
 /* Runtime-only: USB starts in stereo on every boot; not part of saved settings. */
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
@@ -1810,7 +1814,7 @@ static const sub_t SUB_SETUP[] = {
     {"MIDI out channels", {V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD}},
     {"MIDI out drum notes", {V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4}},
     {"EQ", {V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR}},
-    {"USB", {V_USB_RECORD, _, _, _}},
+    {"USB", {V_USB_RECORD, V_USB_MODE, _, _}},
     {"Split", {V_SPLIT_POINT, V_SPLIT_LOWER, _, _}},
 };
 #undef _
@@ -2215,7 +2219,7 @@ static void item_name(int it, char *b, int max)
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
                                     "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode", "Split point", "Lower half",
-                                    "Snare amount", "Snare tone", "Snare decay", "Hat amount", "Hat tone", "Hat decay"};
+                                    "Snare amount", "Snare tone", "Snare decay", "Hat amount", "Hat tone", "Hat decay", "USB mode"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
     else if (it >= 0)
@@ -2326,6 +2330,12 @@ static float item_value(int it, char *b, int max)
     case V_GEN_STILL: text_cpy(b, set.gen_still ? "Still" : "Moving", max); return -1.0f;
     case V_KEY_LOCK: text_cpy(b, set.key_lock ? "On" : "Off", max); return -1.0f;
     case V_USB_RECORD: text_cpy(b, usb_recording_mode ? "Six channels" : "Stereo", max); return -1.0f;
+    case V_USB_MODE: {
+        int state = plat_usb_host_state();
+        text_cpy(b, state == USBH_CONNECTED ? "Controller" :
+                    state == USBH_LOOKING ? "Searching" : "Device", max);
+        return -1.0f;
+    }
     case V_EQ_CUT: {
         static const char *const CUT_N[5] = {"Off", "25 Hz", "30 Hz", "40 Hz", "60 Hz"};
         text_cpy(b, CUT_N[set.eq_cut <= 4 ? set.eq_cut : 0], max);
@@ -2563,8 +2573,23 @@ static void edit_item(int it, int32_t det)
     case V_GEN_STILL: set.gen_still = d > 0; perf_send(); break;
     case V_KEY_LOCK: set.key_lock = d > 0; perf_send(); break;
     case V_USB_RECORD:
+        /* Recording mode is a USB-device function, not available while hosting a controller. */
+        if (plat_usb_host_state() != USBH_OFF && d > 0)
+            break;
         usb_recording_mode = (uint8_t)(d > 0);
         plat_usb_recording(usb_recording_mode);
+        break;
+    case V_USB_MODE:
+        if (d > 0) {
+            /* Stop six-channel capture before asking the port to become a USB host. */
+            if (usb_recording_mode) {
+                usb_recording_mode = 0;
+                plat_usb_recording(0);
+            }
+            plat_usb_host(1);
+        } else {
+            plat_usb_host(0);
+        }
         break;
     case V_EQ_CUT: set.eq_cut = (uint8_t)clamp(set.eq_cut + d, 0, 4);
         S.eq_cut = set.eq_cut; voices_eq(&S); set_dirty = 1; break;
