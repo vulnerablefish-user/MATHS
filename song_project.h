@@ -6,7 +6,6 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 #define SONG_PROJECT_MAGIC "MSP1"
 #define SONG_PROJECT_VERSION 1u
@@ -47,6 +46,32 @@ typedef struct {
     song_project_page_t pages[SONG_PROJECT_MAX_PAGES];
     song_project_event_t events[SONG_PROJECT_MAX_EVENTS];
 } song_project_t;
+
+/* Local byte helpers avoid requiring libc string.h in the firmware build. */
+static inline void song_project_bytes_zero(uint8_t *dst, size_t length)
+{
+    size_t i;
+    for (i = 0; i < length; ++i)
+        dst[i] = 0u;
+}
+
+static inline void song_project_bytes_copy(uint8_t *dst, const uint8_t *src,
+                                           size_t length)
+{
+    size_t i;
+    for (i = 0; i < length; ++i)
+        dst[i] = src[i];
+}
+
+static inline int song_project_bytes_equal(const uint8_t *a, const uint8_t *b,
+                                           size_t length)
+{
+    size_t i;
+    for (i = 0; i < length; ++i)
+        if (a[i] != b[i])
+            return 0;
+    return 1;
+}
 
 static inline uint16_t song_project_get_u16(const uint8_t *p)
 {
@@ -168,8 +193,8 @@ static inline int song_project_encode(const song_project_t *project, uint8_t *ou
     if (capacity < length)
         return 0;
 
-    memset(out, 0, length);
-    memcpy(out, SONG_PROJECT_MAGIC, 4u);
+    song_project_bytes_zero(out, length);
+    song_project_bytes_copy(out, (const uint8_t *)SONG_PROJECT_MAGIC, 4u);
     song_project_put_u16(out + 4u, SONG_PROJECT_VERSION);
     song_project_put_u16(out + 6u, SONG_PROJECT_HEADER_SIZE);
     out[8] = project->source_slot;
@@ -213,7 +238,7 @@ static inline int song_project_decode(const uint8_t *data, size_t length,
     if (!data || !project || length < SONG_PROJECT_HEADER_SIZE ||
         length > SONG_PROJECT_STORAGE_MAX)
         return 0;
-    if (memcmp(data, SONG_PROJECT_MAGIC, 4u) != 0 ||
+    if (!song_project_bytes_equal(data, (const uint8_t *)SONG_PROJECT_MAGIC, 4u) ||
         song_project_get_u16(data + 4u) != SONG_PROJECT_VERSION ||
         song_project_get_u16(data + 6u) != SONG_PROJECT_HEADER_SIZE ||
         data[9] != 0u || data[19] != SONG_PROJECT_EVENT_SIZE)
@@ -247,7 +272,7 @@ static inline int song_project_decode(const uint8_t *data, size_t length,
             return 0;
     }
 
-    memset(project, 0, sizeof(*project));
+    song_project_bytes_zero((uint8_t *)project, sizeof(*project));
     project->source_slot = data[8];
     project->flags = data[9];
     project->source_fingerprint = song_project_get_u32(data + 10u);
