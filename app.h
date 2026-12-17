@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include "plat.h"
 
+/* Two 72-row display bands fit in the 87-row canvas. */
+#define APP_CANVAS_PX (240u * 87u)
+
 #define APP_NAME "MATHS"
 #define APP_SPLASH_RGB RGB(255, 176, 64)
 #define APP_BLOCK 256u                   /* frames per audio block: 5.8 ms at 44.1 kHz (four 64-sample control ticks); the I2S half buffer too, so an interrupt held up a millisecond or two by the radio or USB is not a dropout */

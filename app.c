@@ -4648,59 +4648,66 @@ static void pat_strip(int d, int32_t x, int32_t y, int hot)
     }
 }
 
+#define SMALL_BAND 72
+_Static_assert(240u * SMALL_BAND <= APP_CANVAS_PX, "a screen band must fit the canvas");
+
 static void draw_items(const sub_t *sb)
 {
     int k;
     char n[40], v[40];
     uint32_t now = plat_ms();
-    cv_begin(240, 144, C_BLACK);
-    for (k = 0; k < 4; k++) {
-        int it = sub_item(sb, k);
-        int32_t y = k * 36 + 2;
-        int hot = now - ui.edit_t[k] < 600u;
-        float pos;
-        char tag[3] = {'K', (char)('1' + k), 0};
-        cv_rect(6, y + 3, 18, 13, hot ? C_HI : C_LINE);
-        cv_text(9, y + 3, &FONT_T, tag, hot ? C_BLACK : C_GRAY);
-        if (it < 0) {
-            cv_text(32, y + 1, &FONT_XS, "-", C_DIM);
-            continue;
-        }
-        item_name(it, n, sizeof n);
-        pos = item_value(it, v, sizeof v);
-        clip_text(32, y + 1, 96, &FONT_XS, n, hot ? C_WHITE : C_GRAY);
-        {
-            int dl = -1;                  /* the drum this item belongs to: its hit, a light that fades */
-            if (it >= P_D1_DENS && it <= P_D4_SNAP && ((it - P_D1_DENS) % DR_STRIDE == 0 || (it - P_D1_DENS) % DR_STRIDE == P_D1_SRC - P_D1_DENS ||
-                                                     (it - P_D1_DENS) % DR_STRIDE == P_D1_LEVEL - P_D1_DENS))
-                dl = (it - P_D1_DENS) / DR_STRIDE;
-            else if (it >= P_D1_PAT && it <= P_D4_MUTE)
-                dl = (it - P_D1_PAT) % NUM_DRUMS;
-            else if (it >= P_D1_OE && it <= P_D4_HPLUCK)
-                dl = (it - P_D1_OE) % NUM_DRUMS;
-            else if (it == P_SN_FBAM || it == P_HH_FBAM)
-                dl = it == P_SN_FBAM ? 1 : 2;
-            if (dl >= 0) {
-                float fl = S.dr.flash[dl];
-                if (fl > 0.15f) cv_rect(32 + text_w(&FONT_XS, n) + 6, y + 6, 6, 6, fl > 0.6f ? C_HI : C_AMB);
+    for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+
+        for (k = 0; k < 4; k++) {
+            int it = sub_item(sb, k);
+            int32_t y = k * 36 + 2;
+            int hot = now - ui.edit_t[k] < 600u;
+            float pos;
+            char tag[3] = {'K', (char)('1' + k), 0};
+            cv_rect(6, y + 3, 18, 13, hot ? C_HI : C_LINE);
+            cv_text(9, y + 3, &FONT_T, tag, hot ? C_BLACK : C_GRAY);
+            if (it < 0) {
+                cv_text(32, y + 1, &FONT_XS, "-", C_DIM);
+                continue;
             }
-        }
-        {
-            int32_t w = text_w(&FONT_B, v), x = 234 - w;
-            if (x < 132) {                /* a long value: smaller, and cut if need be */
-                clip_text(132, y + 1, 102, &FONT_S, v, hot ? C_WHITE : C_HI);
-            } else {
-                cv_text(x, y, &FONT_B, v, hot ? C_WHITE : C_HI);
+            item_name(it, n, sizeof n);
+            pos = item_value(it, v, sizeof v);
+            clip_text(32, y + 1, 96, &FONT_XS, n, hot ? C_WHITE : C_GRAY);
+            {
+                int dl = -1;                  /* the drum this item belongs to: its hit, a light that fades */
+                if (it >= P_D1_DENS && it <= P_D4_SNAP && ((it - P_D1_DENS) % DR_STRIDE == 0 || (it - P_D1_DENS) % DR_STRIDE == P_D1_SRC - P_D1_DENS ||
+                                                         (it - P_D1_DENS) % DR_STRIDE == P_D1_LEVEL - P_D1_DENS))
+                    dl = (it - P_D1_DENS) / DR_STRIDE;
+                else if (it >= P_D1_PAT && it <= P_D4_MUTE)
+                    dl = (it - P_D1_PAT) % NUM_DRUMS;
+                else if (it >= P_D1_OE && it <= P_D4_HPLUCK)
+                    dl = (it - P_D1_OE) % NUM_DRUMS;
+                else if (it == P_SN_FBAM || it == P_HH_FBAM)
+                    dl = it == P_SN_FBAM ? 1 : 2;
+                if (dl >= 0) {
+                    float fl = S.dr.flash[dl];
+                    if (fl > 0.15f) cv_rect(32 + text_w(&FONT_XS, n) + 6, y + 6, 6, 6, fl > 0.6f ? C_HI : C_AMB);
+                }
             }
+            {
+                int32_t w = text_w(&FONT_B, v), x = 234 - w;
+                if (x < 132) {                /* a long value: smaller, and cut if need be */
+                    clip_text(132, y + 1, 102, &FONT_S, v, hot ? C_WHITE : C_HI);
+                } else {
+                    cv_text(x, y, &FONT_B, v, hot ? C_WHITE : C_HI);
+                }
+            }
+            if (it >= P_D1_PAT && it <= P_D4_PAT && pint(&S, it) > 0)
+                pat_strip(it - P_D1_PAT, 32, y + 20, hot);
+            else if (pos >= 0.0f)
+                bar(32, y + 22, 202, it == V_MX_DEPTH ? pos * 2.0f - 1.0f : pos, it == V_MX_DEPTH, hot ? C_HI : C_AMB);
+            else
+                cv_rect(32, y + 23, 202, 1, C_LINE);
         }
-        if (it >= P_D1_PAT && it <= P_D4_PAT && pint(&S, it) > 0)
-            pat_strip(it - P_D1_PAT, 32, y + 20, hot);
-        else if (pos >= 0.0f)
-            bar(32, y + 22, 202, it == V_MX_DEPTH ? pos * 2.0f - 1.0f : pos, it == V_MX_DEPTH, hot ? C_HI : C_AMB);
-        else
-            cv_rect(32, y + 23, 202, 1, C_LINE);
+
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
-    cv_blit(0, 36);
 }
 
 /* the Patches page: the banks (K1), the active bank's 16 slots on their keys, the settings (K4) */
@@ -4709,42 +4716,46 @@ static void draw_patches(void)
     uint32_t now = plat_ms();
     int i, hot1 = now - ui.edit_t[0] < 600u, hot4 = now - ui.edit_t[3] < 600u;
     char t[16];
-    cv_begin(240, 144, C_BLACK);
-    cv_rect(6, 5, 18, 13, hot1 ? C_HI : C_LINE);
-    cv_text(9, 5, &FONT_T, "K1", hot1 ? C_BLACK : C_GRAY);
-    cv_text(32, 3, &FONT_XS, "Bank", hot1 ? C_WHITE : C_GRAY);
-    for (i = 0; i < N_BANK; i++) {                   /* A..D, each with how many of its slots hold a patch */
-        int32_t x = 92 + i * 36, n = __builtin_popcountll(patch_here >> (i * 16) & 0xFFFFull);
-        int on = i == (int)bank;
-        if (on)
-            cv_rect(x, 2, 34, 20, C_HI);
-        else {
-            cv_rect(x, 2, 34, 1, C_LINE); cv_rect(x, 21, 34, 1, C_LINE);
-            cv_rect(x, 2, 1, 20, C_LINE); cv_rect(x + 33, 2, 1, 20, C_LINE);
+    for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+
+        cv_rect(6, 5, 18, 13, hot1 ? C_HI : C_LINE);
+        cv_text(9, 5, &FONT_T, "K1", hot1 ? C_BLACK : C_GRAY);
+        cv_text(32, 3, &FONT_XS, "Bank", hot1 ? C_WHITE : C_GRAY);
+        for (i = 0; i < N_BANK; i++) {                   /* A..D, each with how many of its slots hold a patch */
+            int32_t x = 92 + i * 36, n = __builtin_popcountll(patch_here >> (i * 16) & 0xFFFFull);
+            int on = i == (int)bank;
+            if (on)
+                cv_rect(x, 2, 34, 20, C_HI);
+            else {
+                cv_rect(x, 2, 34, 1, C_LINE); cv_rect(x, 21, 34, 1, C_LINE);
+                cv_rect(x, 2, 1, 20, C_LINE); cv_rect(x + 33, 2, 1, 20, C_LINE);
+            }
+            t[0] = (char)('A' + i);
+            t[1] = 0;
+            cv_text(x + 5, 3, &FONT_XS, t, on ? C_BLACK : C_GRAY);
+            int_text(n, t);
+            rtext(x + 30, 7, &FONT_T, t, on ? C_BLACK : C_DIM);
         }
-        t[0] = (char)('A' + i);
-        t[1] = 0;
-        cv_text(x + 5, 3, &FONT_XS, t, on ? C_BLACK : C_GRAY);
-        int_text(n, t);
-        rtext(x + 30, 7, &FONT_T, t, on ? C_BLACK : C_DIM);
-    }
-    for (i = 0; i < 16; i++) {                       /* the slots: a patch lit, the one playing bright */
-        int slot = bank * 16 + i, here = (int)(patch_here >> slot & 1u), cur = slot == set.last_patch;
-        int32_t x = 4 + (i & 3) * 59, y = 28 + (i >> 2) * 23;
-        uint16_t bg = cur ? C_HI : here ? C_LINE : C_BLACK, fg = cur ? C_BLACK : here ? C_HI : C_DIM;
-        cv_rect(x, y, 56, 20, bg);
-        if (!here && !cur) {
-            cv_rect(x, y, 56, 1, C_LINE); cv_rect(x, y + 19, 56, 1, C_LINE);
-            cv_rect(x, y, 1, 20, C_LINE); cv_rect(x + 55, y, 1, 20, C_LINE);
+        for (i = 0; i < 16; i++) {                       /* the slots: a patch lit, the one playing bright */
+            int slot = bank * 16 + i, here = (int)(patch_here >> slot & 1u), cur = slot == set.last_patch;
+            int32_t x = 4 + (i & 3) * 59, y = 28 + (i >> 2) * 23;
+            uint16_t bg = cur ? C_HI : here ? C_LINE : C_BLACK, fg = cur ? C_BLACK : here ? C_HI : C_DIM;
+            cv_rect(x, y, 56, 20, bg);
+            if (!here && !cur) {
+                cv_rect(x, y, 56, 1, C_LINE); cv_rect(x, y + 19, 56, 1, C_LINE);
+                cv_rect(x, y, 1, 20, C_LINE); cv_rect(x + 55, y, 1, 20, C_LINE);
+            }
+            slot_name(slot, t);
+            cv_text(x + 6, y + 1, &FONT_XS, t, fg);
         }
-        slot_name(slot, t);
-        cv_text(x + 6, y + 1, &FONT_XS, t, fg);
+        cv_rect(6, 126, 18, 13, hot4 ? C_HI : C_LINE);
+        cv_text(9, 126, &FONT_T, "K4", hot4 ? C_BLACK : C_GRAY);
+        cv_text(32, 124, &FONT_XS, "Keep settings", hot4 ? C_WHITE : C_GRAY);
+        rtext(234, 124, &FONT_XS, set_dirty ? "unsaved: turn right" : "kept", set_dirty ? C_AMB : C_DIM);
+
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
-    cv_rect(6, 126, 18, 13, hot4 ? C_HI : C_LINE);
-    cv_text(9, 126, &FONT_T, "K4", hot4 ? C_BLACK : C_GRAY);
-    cv_text(32, 124, &FONT_XS, "Keep settings", hot4 ? C_WHITE : C_GRAY);
-    rtext(234, 124, &FONT_XS, set_dirty ? "unsaved: turn right" : "kept", set_dirty ? C_AMB : C_DIM);
-    cv_blit(0, 36);
 }
 
 /*
@@ -4866,52 +4877,55 @@ static int home_env_active(void)
            (uint32_t)(now - home_env_last_signal_ms) < 1200u;
 }
 
-static void draw_home_envelope_traces(void)
+static void draw_home_envelope_traces(int update_history)
 {
     uint32_t now = plat_ms();
     int l, j, k;
     int mi = gen_modulator(&S);
 
-    /* A long absence from Home starts a fresh, clean history. */
-    if (home_env_clear || !home_env_last_visible_ms || now - home_env_last_visible_ms > 300u) {
-        for (l = 0; l < NUM_LAYERS; l++) {
-            home_env_reset_layer(l);
-            home_env_npts[l] = 0xFFu;
-        }
-        home_env_last_sample_ms = now - HOME_ENV_INTERVAL_MS;
-        home_env_clear = 0;
-    }
-    home_env_last_visible_ms = now;
-
-    /* Clear a layer's history if its active point count changes. */
-    for (l = 0; l < NUM_LAYERS; l++) {
-        int n = S.layer[l].g.npts;
-        if (n > MAX_PTS) n = MAX_PTS;
-        if (home_env_npts[l] != (uint8_t)n) {
-            home_env_reset_layer(l);
-            home_env_npts[l] = (uint8_t)n;
-        }
-    }
-
-    /* One UI sample every 10 ms; no DSP work or audio-path changes. */
-    if ((uint32_t)(now - home_env_last_sample_ms) >= HOME_ENV_INTERVAL_MS) {
-        for (l = 0; l < NUM_LAYERS; l++) {
-            const GenSt *g = &S.layer[l].g;
-            int n = g->npts;
-            if (n > MAX_PTS) n = MAX_PTS;
-            for (j = 0; j < n; j++) {
-                float v = mi == l ? g->em[j] : g->e[j];
-                int q;
-                if (v < 0.0f) v = 0.0f;
-                if (v > 1.0f) v = 1.0f;
-                q = (int)(v * 255.0f + 0.5f);
-                home_env_hist[l][j][home_env_head[l]] = (uint8_t)q;
+    if (update_history) {
+        /* A long absence from Home starts a fresh, clean history. */
+        if (home_env_clear || !home_env_last_visible_ms || now - home_env_last_visible_ms > 300u) {
+            for (l = 0; l < NUM_LAYERS; l++) {
+                home_env_reset_layer(l);
+                home_env_npts[l] = 0xFFu;
             }
-            home_env_head[l] = (uint8_t)((home_env_head[l] + 1u) % HOME_ENV_SAMPLES);
-            if (home_env_count[l] < HOME_ENV_SAMPLES)
-                home_env_count[l]++;
+            home_env_last_sample_ms = now - HOME_ENV_INTERVAL_MS;
+            home_env_clear = 0;
         }
-        home_env_last_sample_ms = now;
+        home_env_last_visible_ms = now;
+
+        /* Clear a layer's history if its active point count changes. */
+        for (l = 0; l < NUM_LAYERS; l++) {
+            int n = S.layer[l].g.npts;
+            if (n > MAX_PTS) n = MAX_PTS;
+            if (home_env_npts[l] != (uint8_t)n) {
+                home_env_reset_layer(l);
+                home_env_npts[l] = (uint8_t)n;
+            }
+        }
+
+        /* One UI sample every 10 ms; no DSP work or audio-path changes. */
+        if ((uint32_t)(now - home_env_last_sample_ms) >= HOME_ENV_INTERVAL_MS) {
+            for (l = 0; l < NUM_LAYERS; l++) {
+                const GenSt *g = &S.layer[l].g;
+                int n = g->npts;
+                if (n > MAX_PTS) n = MAX_PTS;
+                for (j = 0; j < n; j++) {
+                    float v = mi == l ? g->em[j] : g->e[j];
+                    int q;
+                    if (v < 0.0f) v = 0.0f;
+                    if (v > 1.0f) v = 1.0f;
+                    q = (int)(v * 255.0f + 0.5f);
+                    home_env_hist[l][j][home_env_head[l]] = (uint8_t)q;
+                }
+                home_env_head[l] = (uint8_t)((home_env_head[l] + 1u) % HOME_ENV_SAMPLES);
+                if (home_env_count[l] < HOME_ENV_SAMPLES)
+                    home_env_count[l]++;
+            }
+            home_env_last_sample_ms = now;
+        }
+
     }
 
     /*
@@ -5074,114 +5088,118 @@ static void draw_home(void)
 {
     int i;
     char t[48];
-    cv_begin(240, 144, C_BLACK);
-    if (song_active && ui.perf_mode == 0u) {
-        draw_song_dashboard();
-    } else {
-        if (ui.perf_mode == 1u)
-            draw_home_envelope_traces();
-        else if (ui.perf_mode == 2u)
-            draw_home_sequences();
-        else if (ui.perf_mode == 3u) {
-            draw_items(&SUB_METER[0]);
-            return;
-        }
+    if (!(song_active && ui.perf_mode == 0u) && ui.perf_mode == 3u) {
+        draw_items(&SUB_METER[0]);
+        return;
+    }
+    for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
 
-        /* Rotating information stripe, centred above the performance-key chips. */
-        if (home_info_index == 0) {
-            home_style_text(S.style, t, sizeof t);
+        if (song_active && ui.perf_mode == 0u) {
+            draw_song_dashboard();
         } else {
-            /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
-            int mi = gen_modulator(&S);
-            if (mi < 0) {
-                text_cpy(t, gen_name(pint(&S, P_G1_FUNC)), sizeof t);
-                text_cat(t, " / ");
-                text_cat(t, gen_name(pint(&S, P_G2_FUNC)));
+            if (ui.perf_mode == 1u)
+                draw_home_envelope_traces(band_ == 0);
+            else if (ui.perf_mode == 2u)
+                draw_home_sequences();
+
+            /* Rotating information stripe, centred above the performance-key chips. */
+            if (home_info_index == 0) {
+                home_style_text(S.style, t, sizeof t);
             } else {
-                int ro = pint(&S, LP(mi, P_G1_ROUTE));
-                text_cpy(t, gen_name(pint(&S, LP(1 - mi, P_G1_FUNC))), sizeof t);
-                text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
-                text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
+                /* Both playing: "Orbit / Drift"; routed: carrier and modulator relationship. */
+                int mi = gen_modulator(&S);
+                if (mi < 0) {
+                    text_cpy(t, gen_name(pint(&S, P_G1_FUNC)), sizeof t);
+                    text_cat(t, " / ");
+                    text_cat(t, gen_name(pint(&S, P_G2_FUNC)));
+                } else {
+                    int ro = pint(&S, LP(mi, P_G1_ROUTE));
+                    text_cpy(t, gen_name(pint(&S, LP(1 - mi, P_G1_FUNC))), sizeof t);
+                    text_cat(t, ro == ROUTE_MOVE ? " on " : ro == ROUTE_ADD ? " + " : " x ");
+                    text_cat(t, ro == ROUTE_MOVE ? gen_name(pint(&S, LP(mi, P_G1_FUNC))) : env_name(pint(&S, LP(mi, P_G1_ENV))));
+                }
+            }
+            {
+                int32_t tw = text_w(&FONT_B, t);
+                int32_t tx = (240 - tw) / 2;
+                if (tx < 0) tx = 0;
+                clip_text(tx, 101, 240 - tx, &FONT_B, t,
+                          home_info_index == 0 ? C_GRAY :
+                          (ui.mute[2] ? C_DIM : C_AMB));
             }
         }
+
+        /* Nine uniform slots; the scene indicator occupies the centre position. */
         {
-            int32_t tw = text_w(&FONT_B, t);
-            int32_t tx = (240 - tw) / 2;
-            if (tx < 0) tx = 0;
-            clip_text(tx, 101, 240 - tx, &FONT_B, t,
-                      home_info_index == 0 ? C_GRAY :
-                      (ui.mute[2] ? C_DIM : C_AMB));
+            static const char *const CH[] = {
+                "L1", "L2", "DRM", "GEN", "SCN", "FILL", "LAT", "FRZ", "LOCK"
+            };
+            int32_t x = 4;
+            for (i = 0; i < 9; i++) {
+                int off = 0;
+                int recording = 0;
+                int constrained = 0;
+                float fl = 0.0f;
+                uint16_t colour;
+                const char *label = CH[i];
+
+                if (i == 0) off = ui.mute[0];
+                else if (i == 1) off = ui.mute[1];
+                else if (i == 2) {
+                    int d;
+                    off = !pint(&S, P_DR_ON);
+                    for (d = 0; d < NUM_DRUMS; d++)
+                        if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
+                } else if (i == 3) off = ui.mute[2];
+                else if (i == 4) off = scene_cur >= NSCENE;
+                else if (i == 5) off = !ui.fill;
+                else if (i == 6) off = !ui.latch;
+                else if (i == 7) off = S.target[P_RV_FREEZE] < 0.5f;
+                else off = pint(&S, P_RH_ENGINE) != RH_LOCK;
+
+                if (i < NUM_LAYERS) {
+                    int m = i;
+                    recording = ui.vocab_recording &&
+                                (ui.vocab_targets & (1u << m));
+                    constrained = !recording && S.layer[m].vocab_on;
+                }
+
+                if (i == 4 && scene_cur < NSCENE) {
+                    static char scene_label[5];
+                    scene_label[0] = 'S';
+                    scene_label[1] = 'C';
+                    scene_label[2] = 'N';
+                    scene_label[3] = (char)('1' + scene_cur);
+                    scene_label[4] = 0;
+                    label = scene_label;
+                }
+
+                colour = recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
+                         constrained ? C_WHITE :
+                         fl > 0.5f ? C_HI :
+                         i <= 3 ? C_AMB : C_HI;
+
+                if (off) {
+                    /* Inactive: black interior, inset grey outline, grey text. */
+                    cv_rect(x, 120, 24, 14, C_BLACK);
+                    cv_rect(x, 120, 24, 1, C_LINE);
+                    cv_rect(x, 133, 24, 1, C_LINE);
+                    cv_rect(x, 120, 1, 14, C_LINE);
+                    cv_rect(x + 23, 120, 1, 14, C_LINE);
+                    cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
+                            &FONT_T, label, C_GRAY);
+                } else {
+                    cv_rect(x, 120, 24, 14, colour);
+                    cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
+                            &FONT_T, label, C_BLACK);
+                }
+                x += 26;
+            }
         }
+
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
-
-    /* Nine uniform slots; the scene indicator occupies the centre position. */
-    {
-        static const char *const CH[] = {
-            "L1", "L2", "DRM", "GEN", "SCN", "FILL", "LAT", "FRZ", "LOCK"
-        };
-        int32_t x = 4;
-        for (i = 0; i < 9; i++) {
-            int off = 0;
-            int recording = 0;
-            int constrained = 0;
-            float fl = 0.0f;
-            uint16_t colour;
-            const char *label = CH[i];
-
-            if (i == 0) off = ui.mute[0];
-            else if (i == 1) off = ui.mute[1];
-            else if (i == 2) {
-                int d;
-                off = !pint(&S, P_DR_ON);
-                for (d = 0; d < NUM_DRUMS; d++)
-                    if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
-            } else if (i == 3) off = ui.mute[2];
-            else if (i == 4) off = scene_cur >= NSCENE;
-            else if (i == 5) off = !ui.fill;
-            else if (i == 6) off = !ui.latch;
-            else if (i == 7) off = S.target[P_RV_FREEZE] < 0.5f;
-            else off = pint(&S, P_RH_ENGINE) != RH_LOCK;
-
-            if (i < NUM_LAYERS) {
-                int m = i;
-                recording = ui.vocab_recording &&
-                            (ui.vocab_targets & (1u << m));
-                constrained = !recording && S.layer[m].vocab_on;
-            }
-
-            if (i == 4 && scene_cur < NSCENE) {
-                static char scene_label[5];
-                scene_label[0] = 'S';
-                scene_label[1] = 'C';
-                scene_label[2] = 'N';
-                scene_label[3] = (char)('1' + scene_cur);
-                scene_label[4] = 0;
-                label = scene_label;
-            }
-
-            colour = recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
-                     constrained ? C_WHITE :
-                     fl > 0.5f ? C_HI :
-                     i <= 3 ? C_AMB : C_HI;
-
-            if (off) {
-                /* Inactive: black interior, inset grey outline, grey text. */
-                cv_rect(x, 120, 24, 14, C_BLACK);
-                cv_rect(x, 120, 24, 1, C_LINE);
-                cv_rect(x, 133, 24, 1, C_LINE);
-                cv_rect(x, 120, 1, 14, C_LINE);
-                cv_rect(x + 23, 120, 1, 14, C_LINE);
-                cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
-                        &FONT_T, label, C_GRAY);
-            } else {
-                cv_rect(x, 120, 24, 14, colour);
-                cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
-                        &FONT_T, label, C_BLACK);
-            }
-            x += 26;
-        }
-    }
-    cv_blit(0, 36);
 }
 
 static void draw_full_map(void)          /* full-screen map, rendered in three RAM-safe strips */
@@ -5495,22 +5513,26 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
 static void draw_perf_map(void)          /* PLAY held: what each white key does, in key order */
 {
     int i;
-    cv_begin(240, 144, C_BLACK);
-    for (i = 0; i < PK_NONE; i++) {
-        int32_t x = 2 + (i % 4) * 60, y = (i / 4) * 36;
-        int on = perf_key_active(i);
-        int mute = i == PK_MBANK || i == PK_MPAD || i == PK_MSEQ || i == PK_MDRUM;
-        char k[4];
-        cv_rect(x, y, 56, 33, on ? C_HI : C_LINE);
-        int_text(i + 1, k);
-        cv_text(x + 4, y + 2, &FONT_T, k, on ? C_BLACK : C_DIM);
-        clip_text(x + 4, y + 14, 50, &FONT_XS, PK_N[i], on ? C_BLACK : C_WHITE);
-        if (mute)
-            rtext(x + 52, y + 2, &FONT_T, "MUTE", on ? C_BLACK : C_DIM);
-        if (i >= PK_S1 && i <= PK_S4 && (scene_set >> (i - PK_S1) & 1u))
-            rtext(x + 52, y + 2, &FONT_T, "SET", on ? C_BLACK : C_HI);
+    for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+
+        for (i = 0; i < PK_NONE; i++) {
+            int32_t x = 2 + (i % 4) * 60, y = (i / 4) * 36;
+            int on = perf_key_active(i);
+            int mute = i == PK_MBANK || i == PK_MPAD || i == PK_MSEQ || i == PK_MDRUM;
+            char k[4];
+            cv_rect(x, y, 56, 33, on ? C_HI : C_LINE);
+            int_text(i + 1, k);
+            cv_text(x + 4, y + 2, &FONT_T, k, on ? C_BLACK : C_DIM);
+            clip_text(x + 4, y + 14, 50, &FONT_XS, PK_N[i], on ? C_BLACK : C_WHITE);
+            if (mute)
+                rtext(x + 52, y + 2, &FONT_T, "MUTE", on ? C_BLACK : C_DIM);
+            if (i >= PK_S1 && i <= PK_S4 && (scene_set >> (i - PK_S1) & 1u))
+                rtext(x + 52, y + 2, &FONT_T, "SET", on ? C_BLACK : C_HI);
+        }
+
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
-    cv_blit(0, 36);
 }
 
 static void prof_refresh(void)
@@ -5543,44 +5565,49 @@ static void draw_load(void)              /* the profiler: where each block's tim
     char t[48], n[12];
     uint32_t i, tot = ui.pf_us[PROF_TOTAL] * 100u / BUDGET_US, plat = ui.pf_cpu > tot ? ui.pf_cpu - tot : 0u;
     int32_t y = 0;
-    cv_begin(240, 144, C_BLACK);
-    for (i = 0; i < sizeof ROW_ORDER; i++, y += 15) {
-        uint32_t id = ROW_ORDER[i], us = ui.pf_us[id], w = us * 100u / BUDGET_US;
-        int total = id == PROF_TOTAL;
-        const char *nm = id == PROF_PADWORK && S.par_on ? "Layer 2 (core 2)" : ROW_N[id];
-        cv_text(6, y, &FONT_XS, nm, total ? C_WHITE : C_GRAY);
-        cv_rect(84, y + 6, 100, 4, C_LINE);
-        cv_rect(84, y + 6, (int32_t)(w > 100u ? 100u : w), 4, w > 85u ? C_WHITE : total ? C_HI : C_AMB);
-        int_text((int32_t)w, t);
+    for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+        y = 0;
+
+        for (i = 0; i < sizeof ROW_ORDER; i++, y += 15) {
+            uint32_t id = ROW_ORDER[i], us = ui.pf_us[id], w = us * 100u / BUDGET_US;
+            int total = id == PROF_TOTAL;
+            const char *nm = id == PROF_PADWORK && S.par_on ? "Layer 2 (core 2)" : ROW_N[id];
+            cv_text(6, y, &FONT_XS, nm, total ? C_WHITE : C_GRAY);
+            cv_rect(84, y + 6, 100, 4, C_LINE);
+            cv_rect(84, y + 6, (int32_t)(w > 100u ? 100u : w), 4, w > 85u ? C_WHITE : total ? C_HI : C_AMB);
+            int_text((int32_t)w, t);
+            text_cat(t, "%");
+            rtext(234, y, &FONT_XS, t, total ? C_WHITE : C_HI);
+        }
+        y += 3;
+        cv_rect(0, y - 2, 240, 1, C_LINE);
+        t[0] = 0;
+        text_cat(t, "Peak ");
+        int_text((int32_t)(ui.pf_peak_hold * 100u / BUDGET_US), n);
+        text_cat(t, n);
+        text_cat(t, "%   Platform (USB, BT) ");
+        int_text((int32_t)plat, n);
+        text_cat(t, n);
         text_cat(t, "%");
-        rtext(234, y, &FONT_XS, t, total ? C_WHITE : C_HI);
+        cv_text(6, y, &FONT_XS, t, ui.pf_peak_hold * 100u / BUDGET_US > 90u ? C_WHITE : C_AMB);
+        t[0] = 0;
+        text_cat(t, "Xruns ");
+        int_text((int32_t)plat_xruns(), n);
+        text_cat(t, n);
+        text_cat(t, "   over 90% ");
+        int_text((int32_t)overloads, n);
+        text_cat(t, n);
+        text_cat(t, "   voices ");
+        int_text(S.eng.n_active, n);
+        text_cat(t, n);
+        text_cat(t, "/");
+        int_text(S.cap_nodes, n);
+        text_cat(t, n);
+        cv_text(6, y + 15, &FONT_XS, t, C_GRAY);
+
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
-    y += 3;
-    cv_rect(0, y - 2, 240, 1, C_LINE);
-    t[0] = 0;
-    text_cat(t, "Peak ");
-    int_text((int32_t)(ui.pf_peak_hold * 100u / BUDGET_US), n);
-    text_cat(t, n);
-    text_cat(t, "%   Platform (USB, BT) ");
-    int_text((int32_t)plat, n);
-    text_cat(t, n);
-    text_cat(t, "%");
-    cv_text(6, y, &FONT_XS, t, ui.pf_peak_hold * 100u / BUDGET_US > 90u ? C_WHITE : C_AMB);
-    t[0] = 0;
-    text_cat(t, "Xruns ");
-    int_text((int32_t)plat_xruns(), n);
-    text_cat(t, n);
-    text_cat(t, "   over 90% ");
-    int_text((int32_t)overloads, n);
-    text_cat(t, n);
-    text_cat(t, "   voices ");
-    int_text(S.eng.n_active, n);
-    text_cat(t, n);
-    text_cat(t, "/");
-    int_text(S.cap_nodes, n);
-    text_cat(t, n);
-    cv_text(6, y + 15, &FONT_XS, t, C_GRAY);
-    cv_blit(0, 36);
 }
 
 static void draw_footer(void)
@@ -5708,13 +5735,17 @@ static uint16_t lfo_route_text(int i, char *line, int max)
 static void draw_lfo_routes(void)       /* the eight performance routes, one per white key */
 {
     int i;
-    cv_begin(240, 144, C_BLACK);
-    for (i = 0; i < 8; i++) {
-        char line[80];
-        uint16_t color = lfo_route_text(i, line, sizeof line);
-        clip_text(6, 4 + i * 17, 228, &FONT_B, line, color);
+    for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+
+        for (i = 0; i < 8; i++) {
+            char line[80];
+            uint16_t color = lfo_route_text(i, line, sizeof line);
+            clip_text(6, 4 + i * 17, 228, &FONT_B, line, color);
+        }
+
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
-    cv_blit(0, 36);
 }
 
 static void draw_lfo_routes_map(void)  /* same list over the full-height map area */
