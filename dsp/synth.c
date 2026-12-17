@@ -118,16 +118,23 @@ static __attribute__((noinline)) int finite_block(const float *a, int n) {   /* 
     return 1;
 }
 
+/* (1.2.1) Keep hot sub-block clears/copies inline: libc memory routines live in flash.
+   The build must preserve these loops (verify -fno-builtin or generated assembly). */
+DSP_INL void fclr2(float *a, float *b, uint32_t m) {
+    for (uint32_t t = 0; t < m; t++) { a[t] = 0.f; b[t] = 0.f; }
+}
+DSP_INL void fcpy2(float *a, const float *x, float *b, const float *y, uint32_t m) {
+    for (uint32_t t = 0; t < m; t++) { a[t] = x[t]; b[t] = y[t]; }
+}
+
 /* layer 2's sub-block, as a job for the second core (or called in line); then the effects' read side */
 static uint8_t g_pre_c2;
 static uint32_t g_t_l1, g_t_l2, g_t_pre2;
 DSP_CTL static void l2_job(uint32_t m) {
     Synth *s = g_job_synth;
     uint32_t c0 = s->clock ? s->clock() : 0u;
-    memset(s->l2_l, 0, sizeof(float) * m); memset(s->l2_r, 0, sizeof(float) * m);
-    if (s->stem_render) {
-        memset(s->hit_l[1], 0, sizeof(float) * m); memset(s->hit_r[1], 0, sizeof(float) * m);
-    }
+    fclr2(s->l2_l, s->l2_r, m);
+    if (s->stem_render) fclr2(s->hit_l[1], s->hit_r[1], m);
     DSP_FAR(layer_render)(s, 1, s->l2_l, s->l2_r, (int)m);
     uint32_t c1 = s->clock ? s->clock() : 0u;
     if (g_pre_c2) DSP_FAR(fx_pre)(s, (int)m);
@@ -204,10 +211,8 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
         uint32_t c3 = CLK();
 
         float *L = s->sub_l, *R = s->sub_r;
-        memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
-        if (s->stem_render) {
-            memset(s->hit_l[0], 0, sizeof(float) * (size_t)m); memset(s->hit_r[0], 0, sizeof(float) * (size_t)m);
-        }
+        fclr2(L, R, (uint32_t)m);
+        if (s->stem_render) fclr2(s->hit_l[0], s->hit_r[0], (uint32_t)m);
         DSP_FAR(layer_render)(s, 0, L, R, m);
         uint32_t c4a = CLK();
         if (pre && !g_pre_c2) DSP_FAR(fx_pre)(s, m);
@@ -267,7 +272,7 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
            so the samples are looked at only then (1.0.7: not every block) */
         if (!(e2 < 1e8f) && (!DSP_FAR(finite_block)(L, m) || !DSP_FAR(finite_block)(R, m))) {
             DSP_FAR(synth_silence)(s);
-            memset(L, 0, sizeof(float) * (size_t)m); memset(R, 0, sizeof(float) * (size_t)m);
+            fclr2(L, R, (uint32_t)m);
             if (s->stem_render) {
                 memset(s->stem_l1_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l1_r, 0, sizeof(float) * (size_t)m);
                 memset(s->stem_l2_l, 0, sizeof(float) * (size_t)m); memset(s->stem_l2_r, 0, sizeof(float) * (size_t)m);
@@ -278,7 +283,7 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
             stem_tap(s, (uint32_t)m);                    /* validated dry stems, before the master FX */
         DSP_FAR(fx_process)(s, L, R, m, s->trig_env);
         uint32_t c6 = CLK();
-        memcpy(outL, L, sizeof(float) * (size_t)m); memcpy(outR, R, sizeof(float) * (size_t)m);
+        fcpy2(outL, L, outR, R, (uint32_t)m);
         outL += m; outR += m; n -= m;
         s->nsamp += (uint32_t)m;
         if (s->clock) {                                 /* the profiler's sums */
