@@ -188,6 +188,9 @@ static uint8_t undo_ok;
 static uint32_t rolls;                   /* rolls sent to the engine (the host's tests count them) */
 static volatile uint8_t pbuf_busy;       /* 1: the render has a load queued from pbuf */
 static uint64_t patch_here;              /* bit k: slot k holds a patch (slots 0..63: bank k / 16, key k % 16) */
+/* Two bits per logical slot: EMPTY, PATCH, SONG_PROJECT or INVALID. */
+enum { SLOT_EMPTY, SLOT_PATCH, SLOT_SONG_PROJECT, SLOT_INVALID };
+static uint8_t slot_inventory_bits[(N_PATCH + 3u) / 4u]; /* 16 bytes for 64 slots */
 static uint8_t backup_hold;              /* fm1-base backup: freeze persistent writes during the stream */
 static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE + key and HOME + key use its 16 slots */
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
@@ -1033,6 +1036,73 @@ static int patch_read(int slot, patch_t *p, uint32_t *fingerprint)
     if (fingerprint) *fingerprint = source_fingerprint;
     return 1;
 }
+
+/* The application inventory is deliberately separate from patch_here. The latter
+ * retains its historical patch-magic semantics for the existing browser/UI. */
+static void slot_inventory_set(int slot, uint8_t type)
+{
+    unsigned shift;
+    uint8_t mask;
+    if (slot < 0 || slot >= (int)N_PATCH)
+        return;
+    shift = ((unsigned)slot & 3u) * 2u;
+    mask = (uint8_t)(3u << shift);
+    slot_inventory_bits[(unsigned)slot >> 2] = (uint8_t)(
+        (slot_inventory_bits[(unsigned)slot >> 2] & (uint8_t)~mask) |
+        (uint8_t)((type & 3u) << shift));
+}
+
+static uint8_t slot_inventory_get(int slot)
+{
+    unsigned shift;
+    if (slot < 0 || slot >= (int)N_PATCH)
+        return SLOT_INVALID;
+    shift = ((unsigned)slot & 3u) * 2u;
+    return (uint8_t)((slot_inventory_bits[(unsigned)slot >> 2] >> shift) & 3u);
+}
+
+/* Classify only fully loadable MNP2 patches and structurally valid MSP1 projects.
+ * pbuf is the existing .pool scratch area. The explicit size bound prevents a
+ * project read from ever writing beyond it; the compile-time check below ensures
+ * it can hold the largest currently defined MSP1 image. */
+typedef char slot_inventory_scratch_fits[
+    sizeof(pbuf) >= SONG_PROJECT_MAX_SIZE ? 1 : -1];
+static uint8_t slot_inventory_pending;
+
+static uint8_t slot_inventory_classify(int slot)
+{
+    int n, got;
+    if (slot < 0 || slot >= (int)N_PATCH)
+        return SLOT_INVALID;
+    n = plat_store_size(patch_obj(slot));
+    if (n < 0)
+        return SLOT_EMPTY; /* API deliberately conflates absent and unreadable objects. */
+    if (n == (int)sizeof(patch_disk_t) && patch_read(slot, &pbuf, 0))
+        return SLOT_PATCH;
+    if (n >= (int)SONG_PROJECT_HEADER_SIZE &&
+        n <= (int)SONG_PROJECT_MAX_SIZE && n <= (int)sizeof(pbuf)) {
+        got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof(pbuf));
+        if (got == n && song_project_wire_valid((const uint8_t *)&pbuf, (size_t)got))
+            return SLOT_SONG_PROJECT;
+    }
+    return SLOT_INVALID;
+}
+
+static void slot_inventory_rebuild(void)
+{
+    int slot;
+    /* The render may still be consuming pbuf after a queued patch load. Defer
+     * until the main loop sees it released rather than touching live render data. */
+    if (pbuf_busy) {
+        slot_inventory_pending = 1u;
+        return;
+    }
+    slot_inventory_pending = 0u;
+    memset(slot_inventory_bits, 0, sizeof slot_inventory_bits);
+    for (slot = 0; slot < (int)N_PATCH; ++slot)
+        slot_inventory_set(slot, slot_inventory_classify(slot));
+}
+
 /* the power-on scale: Hijaz, unrotated, its ding on A1 (MIDI 33) */
 static void start_set(int id, float v)
 {
@@ -1151,6 +1221,7 @@ void app_init(void)
         if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_DISK_MAGIC)
             patch_here |= 1ull << i;
     }
+    slot_inventory_rebuild();
     /* Cold boot always starts fresh. Saved patch slots remain available for manual loading. */
     set.last_patch = -1;
     {
@@ -2746,6 +2817,7 @@ static void patch_save(int slot)
     patch_pack(&pbuf);
     if (plat_store_save(patch_obj(slot), &pbuf, sizeof(patch_disk_t)) == 0) {
         patch_here |= 1ull << slot;
+        slot_inventory_set(slot, SLOT_PATCH);
         set.last_patch = (int8_t)slot;
         save_settings();
         app_say("Patch saved", t);
@@ -5905,6 +5977,8 @@ void app_frame(void)
     static uint8_t home_info_active;
     uint32_t now = plat_ms();
     uint8_t home_info_changed = 0;
+    if (slot_inventory_pending && !pbuf_busy)
+        slot_inventory_rebuild();
     {
         uint8_t mode = midi_perf_pending;
         if (mode) {
@@ -6080,6 +6154,7 @@ void app_backup_restored(void)
         if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_DISK_MAGIC)
             patch_here |= 1ull << i;
     }
+    slot_inventory_rebuild();
     scene_cur = 0xFF;
     ui.redraw = 1;
 }
@@ -6115,6 +6190,7 @@ static int FN(int sl) \
     memcpy(o.scene_macro, pbuf.scene_macro, sizeof o.scene_macro); \
     if (backup_hold || plat_store_save(patch_obj(sl), &o, sizeof o) != 0) return 0; \
     patch_here |= 1ull << sl; \
+    slot_inventory_set(sl, SLOT_PATCH); \
     return 1; \
 }
 MAKE_OLD(make_old9, patch9_t, NUM_PARAMS_9, PATCH_MAGIC_9, NUM_PARAMS_9)
@@ -6285,6 +6361,10 @@ int app_expect(const char *what, int *got)
         *got = S.slot[MOD_SLOTS - 1].src ? S.slot[MOD_SLOTS - 1].dst : -1;
     else if (!strcmp(what, "patches_all"))           /* how many of the 64 hold a patch */
         *got = __builtin_popcountll(patch_here);
+    else if (!strncmp(what, "slot_type_", 10)) { /* host diagnostics: 0 empty, 1 patch, 2 project, 3 invalid */
+        int slot = atoi(what + 10);
+        *got = (slot >= 0 && slot < (int)N_PATCH) ? slot_inventory_get(slot) : -1;
+    }
     else if (!strcmp(what, "bank"))
         *got = bank;
     else if (!strcmp(what, "cap_pad"))
