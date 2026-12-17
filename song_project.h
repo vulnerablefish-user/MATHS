@@ -231,6 +231,50 @@ static inline int song_project_encode(const song_project_t *project, uint8_t *ou
     return 1;
 }
 
+/* Validate an MSP1 byte image without allocating a song_project_t.
+ * Used by the storage-pool boot classifier, before an object is loaded. */
+static inline int song_project_wire_valid(const uint8_t *data, size_t length)
+{
+    size_t expected, i, offset, event_count;
+    if (!data || length < SONG_PROJECT_HEADER_SIZE ||
+        length > SONG_PROJECT_STORAGE_MAX)
+        return 0;
+    if (!song_project_bytes_equal(data, (const uint8_t *)SONG_PROJECT_MAGIC, 4u) ||
+        song_project_get_u16(data + 4u) != SONG_PROJECT_VERSION ||
+        song_project_get_u16(data + 6u) != SONG_PROJECT_HEADER_SIZE ||
+        data[9] != 0u || data[19] != SONG_PROJECT_EVENT_SIZE)
+        return 0;
+    if (data[8] >= 64u || data[18] == 0u ||
+        data[18] > SONG_PROJECT_MAX_PAGES)
+        return 0;
+    expected = song_project_encoded_size(data[18]);
+    if (length != expected ||
+        song_project_get_u16(data + 20u) !=
+            (uint16_t)(data[18] * SONG_PROJECT_EVENTS_PER_PAGE) ||
+        song_project_get_u16(data + 22u) != expected)
+        return 0;
+    if (song_project_get_u32(data + 28u) != song_project_crc32(data, length))
+        return 0;
+    for (i = 32u; i < SONG_PROJECT_HEADER_SIZE; ++i)
+        if (data[i] != 0u)
+            return 0;
+
+    offset = SONG_PROJECT_HEADER_SIZE;
+    for (i = 0; i < data[18]; ++i, offset += SONG_PROJECT_PAGE_SIZE) {
+        if (data[offset] >= 4u || data[offset + 3u] != 0u)
+            return 0;
+    }
+    event_count = (size_t)data[18] * SONG_PROJECT_EVENTS_PER_PAGE;
+    for (i = 0; i < event_count; ++i, offset += SONG_PROJECT_EVENT_SIZE) {
+        if (data[offset] == 0u &&
+            (data[offset + 1u] != 0u || data[offset + 2u] != 0u ||
+             song_project_get_u16(data + offset + 3u) != 0u ||
+             data[offset + 5u] != 0u || data[offset + 6u] != 0u))
+            return 0;
+    }
+    return 1;
+}
+
 static inline int song_project_decode(const uint8_t *data, size_t length,
                                song_project_t *project)
 {

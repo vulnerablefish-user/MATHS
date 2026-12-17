@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* MANIFOLD: the app's half of the fm1-base contract (device/unity.c, host/plat_host.c). */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include "plat.h"
+#include "song_project.h"
 
 /* Two 72-row display bands fit in the 87-row canvas. */
 #define APP_CANVAS_PX (240u * 87u)
@@ -43,10 +45,10 @@ enum { OBJ_SETTINGS, OBJ_PANEL,
 #define APP_STORE_POOL_OLD 73u
 #define APP_STORE_POOL_OBJ0 OBJ_P0
 #define APP_STORE_POOL_OBJN (OBJ_NOBJ - OBJ_P0)
-/* a pooled copy that is not MANIFOLD's (another firmware's record left in the data area, the same record format): a
- * patch slot's current copy whose payload is no MANIFOLD patch is erased at boot, so it can never stand in front of one
- * never stand in front of one (storage.c st_pool_boot) */
-#define APP_STORE_POOL_FOREIGN(obj, p, n) ((obj) != OBJ_BLE && !manifold_patch_magic((const unsigned char *)(p), (n)))
+/* a pooled copy that is not MANIFOLD's: a patch slot's current copy whose payload is neither a recognised
+ * MANIFOLD patch nor a valid Song Project is erased at boot, so it cannot stand in front of a valid older copy
+ * (storage.c st_pool_boot) */
+#define APP_STORE_POOL_FOREIGN(obj, p, n) ((obj) != OBJ_BLE && !manifold_patch_magic((const unsigned char *)(p), (n)) && !song_project_wire_valid((const uint8_t *)(p), (size_t)(n)))
 static inline int manifold_patch_magic(const unsigned char *p, unsigned n)
 {
     return n >= 4u && p[1] == 0x50u && p[2] == 0x4Eu && p[3] == 0x4Du && (p[0] == 0x32u || p[0] == 0x38u || p[0] == 0x39u || p[0] == 0x41u || p[0] == 0x42u || p[0] == 0x43u || p[0] == 0x44u || p[0] == 0x45u || p[0] == 0x46u || p[0] == 0x47u || p[0] == 0x48u || p[0] == 0x49u);
