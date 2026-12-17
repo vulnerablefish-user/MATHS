@@ -1072,11 +1072,17 @@ static uint8_t slot_inventory_pending;
 static uint8_t slot_inventory_classify(int slot)
 {
     int n, got;
+    int status;
     if (slot < 0 || slot >= (int)N_PATCH)
+        return SLOT_INVALID;
+    status = plat_store_status(patch_obj(slot));
+    if (status == PLAT_STORE_EMPTY)
+        return SLOT_EMPTY;
+    if (status != PLAT_STORE_PRESENT)
         return SLOT_INVALID;
     n = plat_store_size(patch_obj(slot));
     if (n < 0)
-        return SLOT_EMPTY; /* API deliberately conflates absent and unreadable objects. */
+        return SLOT_INVALID;
     if (n == (int)sizeof(patch_disk_t) && patch_read(slot, &pbuf, 0))
         return SLOT_PATCH;
     if (n >= (int)SONG_PROJECT_HEADER_SIZE &&
@@ -2803,12 +2809,29 @@ static int load_from(const patch_t *src, int whole)
 static void patch_save(int slot)
 {
     char t[24] = "Slot ", n[8];
+    uint8_t existing_type;
+    if (slot < 0 || slot >= (int)N_PATCH) {
+        app_say("Invalid slot", "save refused");
+        return;
+    }
     if (backup_hold) {
         app_say("Backup busy", "try again");
         return;
     }
     if (pbuf_busy) {
         app_say("Busy", "try again");
+        return;
+    }
+    /* Reclassify from storage, not just the cached inventory: an ordinary patch
+     * save must not silently replace a Song Project or an unrecognised object. */
+    existing_type = slot_inventory_classify(slot);
+    slot_inventory_set(slot, existing_type);
+    if (existing_type == SLOT_SONG_PROJECT) {
+        app_say("Song Project", "save refused");
+        return;
+    }
+    if (existing_type == SLOT_INVALID) {
+        app_say("Unknown data", "save refused");
         return;
     }
     fill_patch(&pbuf);
