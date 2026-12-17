@@ -48,24 +48,24 @@ typedef struct {
     song_project_event_t events[SONG_PROJECT_MAX_EVENTS];
 } song_project_t;
 
-static uint16_t song_project_get_u16(const uint8_t *p)
+static inline uint16_t song_project_get_u16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
-static uint32_t song_project_get_u32(const uint8_t *p)
+static inline uint32_t song_project_get_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static void song_project_put_u16(uint8_t *p, uint16_t v)
+static inline void song_project_put_u16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
 }
 
-static void song_project_put_u32(uint8_t *p, uint32_t v)
+static inline void song_project_put_u32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
@@ -75,7 +75,7 @@ static void song_project_put_u32(uint8_t *p, uint32_t v)
 
 /* Standard reflected CRC-32 (poly 0xEDB88320), with bytes 28..31 treated
  * as zero so the checksum field can be verified without a second buffer. */
-static uint32_t song_project_crc32(const uint8_t *data, size_t length)
+static inline uint32_t song_project_crc32(const uint8_t *data, size_t length)
 {
     uint32_t crc = 0xFFFFFFFFu;
     size_t i;
@@ -89,7 +89,42 @@ static uint32_t song_project_crc32(const uint8_t *data, size_t length)
     return crc ^ 0xFFFFFFFFu;
 }
 
-static size_t song_project_encoded_size(uint8_t page_count)
+/* Fingerprint the exact canonical MNP2 bytes stored for a source patch.
+ * Unlike the MSP1 container CRC above, this hashes every byte unchanged. */
+static inline uint32_t song_project_source_fingerprint(const uint8_t *data, size_t length)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    size_t i;
+    unsigned bit;
+    if (!data || length == 0u)
+        return 0u;
+    for (i = 0; i < length; ++i) {
+        crc ^= data[i];
+        for (bit = 0; bit < 8u; ++bit)
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+/* A link is valid only for the same logical slot and exact saved patch image. */
+static inline int song_project_source_matches(const song_project_t *project,
+                                               uint8_t slot, uint32_t fingerprint)
+{
+    return project && slot < 64u && project->source_slot == slot &&
+           project->source_fingerprint == fingerprint;
+}
+
+static inline int song_project_set_source(song_project_t *project,
+                                           uint8_t slot, uint32_t fingerprint)
+{
+    if (!project || slot >= 64u)
+        return 0;
+    project->source_slot = slot;
+    project->source_fingerprint = fingerprint;
+    return 1;
+}
+
+static inline size_t song_project_encoded_size(uint8_t page_count)
 {
     if (page_count == 0u || page_count > SONG_PROJECT_MAX_PAGES)
         return 0u;
@@ -100,7 +135,7 @@ static size_t song_project_encoded_size(uint8_t page_count)
 
 /* Validate in-memory structure before encoding. The event type catalogue and
  * role enumeration are intentionally not frozen by this storage foundation. */
-static int song_project_validate(const song_project_t *project)
+static inline int song_project_validate(const song_project_t *project)
 {
     size_t i, n;
     if (!project || project->source_slot >= 64u || project->flags != 0u)
@@ -122,7 +157,7 @@ static int song_project_validate(const song_project_t *project)
     return 1;
 }
 
-static int song_project_encode(const song_project_t *project, uint8_t *out,
+static inline int song_project_encode(const song_project_t *project, uint8_t *out,
                                size_t capacity, size_t *written)
 {
     size_t length, i, offset;
@@ -171,7 +206,7 @@ static int song_project_encode(const song_project_t *project, uint8_t *out,
     return 1;
 }
 
-static int song_project_decode(const uint8_t *data, size_t length,
+static inline int song_project_decode(const uint8_t *data, size_t length,
                                song_project_t *project)
 {
     size_t expected, i, offset, event_count;

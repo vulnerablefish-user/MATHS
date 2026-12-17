@@ -13,6 +13,7 @@
 #include <stddef.h>                     /* offsetof (patch_up) */
 #include "fastmath.h"
 #include "dsp/synth.h"
+#include "song_project.h"
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
@@ -999,15 +1000,20 @@ static int patch_read_b(int slot, patch_t *p)   /* an MNPB patch, its drum-hit p
     for (k = 0; k < NSCENE; k++) for (i = 0; i < NUM_MACRO; i++) p->scene_macro[k][i] = o.scene_macro[k][i];
     return 1;
 }
-static int patch_read(int slot, patch_t *p)
+static int patch_read(int slot, patch_t *p, uint32_t *fingerprint)
 {
     int n, l, i;
+    uint32_t source_fingerprint = 0u;
+    if (fingerprint) *fingerprint = 0u;
     if (slot < 0 || slot >= N_PATCH || plat_store_size(patch_obj(slot)) != (int)sizeof(patch_disk_t))
         return 0;
     n = plat_store_load(patch_obj(slot), p, sizeof(patch_disk_t));
     if (n != (int)sizeof(patch_disk_t) || p->magic != PATCH_DISK_MAGIC ||
         p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
         return 0;
+    if (fingerprint)
+        source_fingerprint = song_project_source_fingerprint(
+            (const uint8_t *)p, sizeof(patch_disk_t));
     patch_unpack(p);
     if (p->magic != PATCH_MAGIC)
         return 0;
@@ -1024,6 +1030,7 @@ static int patch_read(int slot, patch_t *p)
         if (mask != p->vocab_mask[l])
             return 0;
     }
+    if (fingerprint) *fingerprint = source_fingerprint;
     return 1;
 }
 /* the power-on scale: Hijaz, unrotated, its ding on A1 (MIDI 33) */
@@ -2756,7 +2763,7 @@ static void patch_load(int slot)
         app_say("Busy", "try again");
         return;
     }
-    if (!patch_read(slot, &pbuf)) {
+    if (!patch_read(slot, &pbuf, 0)) {
         app_say("Empty", t);
         return;
     }

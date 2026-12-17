@@ -43,6 +43,24 @@ int main(void)
         assert(song_project_crc32(vector, 9u) == 0xCBF43926u);
     }
 
+    /* Source-patch fingerprints hash every byte (no MSP1 checksum-field masking). */
+    {
+        static const uint8_t source_a[] = {0x32u, 0x50u, 0x4Eu, 0x4Du, 1u, 2u, 3u, 4u};
+        uint8_t source_b[sizeof source_a];
+        uint32_t fp = song_project_source_fingerprint(source_a, sizeof source_a);
+        assert(fp != 0u);
+        assert(fp == song_project_source_fingerprint(source_a, sizeof source_a));
+        memcpy(source_b, source_a, sizeof source_a);
+        source_b[7] ^= 0x01u;
+        assert(fp != song_project_source_fingerprint(source_b, sizeof source_b));
+        fill_project(&a, 1u);
+        assert(song_project_set_source(&a, 12u, fp));
+        assert(song_project_source_matches(&a, 12u, fp));
+        assert(!song_project_source_matches(&a, 13u, fp));
+        assert(!song_project_source_matches(&a, 12u, fp ^ 1u));
+        assert(!song_project_set_source(&a, 64u, fp));
+    }
+
     fill_project(&a, 1u);
     expected = song_project_encoded_size(1u);
     assert(expected == 40u + 4u + 16u * 7u);
