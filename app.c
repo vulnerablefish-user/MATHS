@@ -14,6 +14,9 @@
 #include "fastmath.h"
 #include "dsp/synth.h"
 #include "song_project.h"
+#include "song_planner.h"
+/* SONG_PROJECT_CREATION_8D1: firmware unity implementation. */
+#include "song_planner.c"
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
@@ -194,6 +197,8 @@ static uint8_t slot_inventory_bits[(N_PATCH + 3u) / 4u]; /* 16 bytes for 64 slot
 static uint8_t backup_hold;              /* fm1-base backup: freeze persistent writes during the stream */
 static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE + key and HOME + key use its 16 slots */
 static int8_t selected_project = -1;     /* selected Song Project; independent of last_patch */
+static song_project_t song_project_work __attribute__((section(".pool")));
+typedef char song_project_wire_fits_pbuf[(sizeof(pbuf) >= SONG_PROJECT_MAX_SIZE) ? 1 : -1];
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
 {
     return slot < 16 ? OBJ_P0 + (uint32_t)slot : OBJ_P16 + (uint32_t)slot - 16u;
@@ -2810,6 +2815,102 @@ static int load_from(const patch_t *src, int whole)
     return 1;
 }
 
+
+static void song_project_u32_text(uint32_t v, char *b);
+
+/* Map the saved source patch style into the Planner's structural bias. */
+static uint8_t song_project_style_profile(uint8_t style)
+{
+    if (style == STYLE_AMBIENT || style == STYLE_COSMIC)
+        return SONG_PLANNER_PROFILE_SPACIOUS;
+    if (style == STYLE_GAMELAN ||
+        (style >= STYLE_GAMELAN_GONG_CYCLES && style <= STYLE_GAMELAN_DANCE_PROCESSION) ||
+        style == STYLE_IQA || (style >= STYLE_IQA_4_4 && style <= STYLE_IQA_GNAWA))
+        return SONG_PLANNER_PROFILE_CYCLIC;
+    if (style == STYLE_HOUSE || (style >= STYLE_CHICAGO_HOUSE && style <= STYLE_DISCO) ||
+        style == STYLE_BREAKS || (style >= STYLE_CLASSIC_BREAKS && style <= STYLE_NUSKOOL_ELECTRO_BREAKS) ||
+        style == STYLE_DNB || style == STYLE_LATIN ||
+        (style >= STYLE_DUB && style <= STYLE_DUB_SOUND_SYSTEM) ||
+        (style >= STYLE_AFROBEAT && style <= STYLE_AFRO_ELECTRONIC))
+        return SONG_PLANNER_PROFILE_DANCE;
+    return SONG_PLANNER_PROFILE_GROOVE;
+}
+
+/* SAVE+HOME+key on Patches: create a 96-bar project in an empty slot.
+ * The source is the currently loaded patch's saved slot (set.last_patch). */
+static void song_project_create(int destination)
+{
+    song_planner_brief_t brief;
+    uint32_t fingerprint;
+    size_t written = 0u;
+    uint8_t source_type, destination_type;
+    char name[8], title[24], detail[48], number[12];
+    unsigned i;
+
+    if (destination < 0 || destination >= (int)N_PATCH) {
+        app_say("Invalid slot", "project refused"); return;
+    }
+    if (backup_hold) { app_say("Backup busy", "try again"); return; }
+    if (pbuf_busy) { app_say("Busy", "try again"); return; }
+    if (set.last_patch < 0 || set.last_patch >= (int)N_PATCH) {
+        app_say("Load a patch", "project source needed"); return;
+    }
+    source_type = slot_inventory_classify((int)set.last_patch);
+    slot_inventory_set((int)set.last_patch, source_type);
+    if (source_type != SLOT_PATCH ||
+        !patch_read((int)set.last_patch, &pbuf, &fingerprint)) {
+        app_say("Source unavailable", "load a saved patch"); return;
+    }
+    if (!(pbuf.scene_set & 0x0Fu)) {
+        app_say("No saved scenes", "store a scene first"); return;
+    }
+    destination_type = slot_inventory_classify(destination);
+    slot_inventory_set(destination, destination_type);
+    if (destination_type != SLOT_EMPTY) {
+        app_say(destination_type == SLOT_INVALID ? "Unknown data" :
+                destination_type == SLOT_PATCH ? "Patch occupies slot" : "Project occupies slot",
+                "choose an empty slot"); return;
+    }
+
+    memset(&brief, 0, sizeof brief);
+    brief.source_slot = (uint8_t)set.last_patch;
+    brief.source_fingerprint = fingerprint;
+    brief.seed = pbuf.seed;
+    brief.length_bars = SONG_PROJECT_MAX_BARS;
+    brief.scene_mask = (uint8_t)(pbuf.scene_set & 0x0Fu);
+    brief.archetype = SONG_PLANNER_ARCHETYPE_AUTO;
+    brief.strategy_profile = song_project_style_profile(pbuf.style);
+    brief.objectives = 0x55u; /* neutral Energy/Tension/Density/Motion baseline */
+    brief.parameter_count = NUM_PARAMS;
+    brief.macro_count = NUM_MACRO;
+    for (i = 0; i < 4u; ++i) {
+        brief.scene_params[i] = pbuf.scene[i];
+        brief.scene_macros[i] = pbuf.scene_macro[i];
+    }
+    if (!song_planner_generate(&brief, &song_project_work) ||
+        !song_project_validate(&song_project_work) ||
+        !song_project_encode(&song_project_work, (uint8_t *)&pbuf,
+                             sizeof pbuf, &written) ||
+        written == 0u || written > SONG_PROJECT_STORAGE_MAX ||
+        written > (size_t)SONG_PROJECT_MAX_SIZE) {
+        app_say("Project invalid", "creation refused"); return;
+    }
+    /* Fresh status check immediately before the write. Do not call the full
+     * classifier here: it uses pbuf as scratch and would destroy the wire image. */
+    if (plat_store_status(patch_obj(destination)) != PLAT_STORE_EMPTY || backup_hold) {
+        app_say(backup_hold ? "Backup busy" : "Slot changed", "save refused"); return;
+    }
+    if (plat_store_save(patch_obj(destination), &pbuf, (uint32_t)written) == 0) {
+        slot_inventory_set(destination, SLOT_SONG_PROJECT);
+        selected_project = (int8_t)destination;
+        slot_name(destination, name);
+        title[0] = 0; text_cat(title, "Project "); text_cat(title, name); text_cat(title, " created");
+        detail[0] = 0; text_cat(detail, "96 bars / seed ");
+        song_project_u32_text(song_project_work.seed, number); text_cat(detail, number);
+        ui.redraw = 1; app_say(title, detail);
+    } else app_say("Project save failed", "write was rejected");
+}
+
 static void patch_save(int slot)
 {
     char t[24] = "Slot ", n[8];
@@ -2895,7 +2996,8 @@ static void song_project_select(int slot)
         return;
     }
     got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
-    if (got != n || !song_project_wire_valid(wire, (size_t)got)) {
+    if (got != n || !song_project_wire_valid(wire, (size_t)got) ||
+        !song_project_decode(wire, (size_t)got, &song_project_work)) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Invalid project", "selection refused");
         return;
@@ -3868,12 +3970,17 @@ static void keys_in(uint32_t keys)
                 perf_key(pk, 1);
                 continue;
             }
+            if (mod_save && mod_home && ui.page == PG_PATCH && k < 16u) {
+                ui.save_used = 1; ui.home_used = 1;
+                song_project_create(bank * 16 + (int)k);
+                continue;
+            }
             if (mod_save && k < 16u) {             /* SAVE + key: the active bank's slot */
                 ui.save_used = 1;
                 patch_save(bank * 16 + (int)k);
                 continue;
             }
-            if (mod_home && k < 16u) {
+            if (mod_home && !mod_save && k < 16u) {
                 ui.home_used = 1;
                 patch_load(bank * 16 + (int)k);
                 continue;
@@ -4147,7 +4254,7 @@ static void buttons_in(uint32_t btn)
         case B_HOME:
             ui.home_t = now; ui.home_used = 0;
             if (ui.rec_t) { ui.rec_used = 1; ui.home_used = 1; roll(ROLL_KNOBS, "Roll the knobs"); }   /* REC + HOME: the knobs */
-            else if (ui.save_t) {                    /* SAVE + HOME: lock the knobs */
+            else if (ui.save_t && ui.page != PG_PATCH) { /* SAVE + HOME: lock the knobs */
                 int on = !S.locked[SEC_KNOBS];
                 ui.save_used = 1; ui.home_used = 1;
                 cmd(C_LOCK, SEC_KNOBS, on, 0.0f, 0);
