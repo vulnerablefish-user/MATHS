@@ -63,7 +63,7 @@ static inline int manifold_patch_magic(const unsigned char *p, unsigned n)
     0xA7000u, 0xA9000u, 0xAB000u, 0xAD000u, 0xAF000u, 0xB1000u, 0xB3000u, 0xB5000u, \
     0xDE000u}
 
-/* fm1-base USB backup: all 64 MATHS patch slots. Panel calibration and Bluetooth pairing are unit-specific / unused. */
+/* fm1-base USB backup: all 64 shared MATHS slots (patches or Song Projects). Panel calibration and Bluetooth pairing are unit-specific / unused. */
 #define APP_BACKUP_OBJS { \
     OBJ_P0, OBJ_P1, OBJ_P2, OBJ_P3, OBJ_P4, OBJ_P5, OBJ_P6, OBJ_P7, \
     OBJ_P8, OBJ_P9, OBJ_P10, OBJ_P11, OBJ_P12, OBJ_P13, OBJ_P14, OBJ_P15, \
@@ -76,7 +76,7 @@ static inline int manifold_patch_magic(const unsigned char *p, unsigned n)
 
 #define APP_BACKUP_MAGIC 0x5348544Du /* "MTHS" in the backup header */
 #define APP_BACKUP_VERSION 1u
-#define APP_BACKUP_WHAT "replaces the 64 saved patches"
+#define APP_BACKUP_WHAT "replaces the 64 saved slots"
 int app_backup_playing(void);
 void app_backup_flush(void);
 void app_backup_hold(int on);

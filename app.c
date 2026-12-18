@@ -6262,7 +6262,7 @@ void app_frame(void)
     lights();
 }
 
-/* fm1-base USB backup hooks. The backup contains all 64 MATHS patch objects. */
+/* fm1-base USB backup hooks. The backup contains all 64 shared MATHS slot objects. */
 int app_backup_playing(void)
 {
     return S.transport != 0 || pbuf_busy != 0;
@@ -6270,11 +6270,12 @@ int app_backup_playing(void)
 
 void app_backup_flush(void)
 {
-    /* Patch saves are synchronous; this backup does not include settings. */
+    /* Storage writes are synchronous; this backup contains the 64 slots, not settings. */
 }
 
 void app_backup_hold(int on)
 {
+    /* All persistent app writes, including future Song Project writes, must honour this hold. */
     backup_hold = (uint8_t)(on != 0);
 }
 
@@ -6288,6 +6289,8 @@ void app_backup_restored(void)
         if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_DISK_MAGIC)
             patch_here |= 1ull << i;
     }
+    /* A restore may replace the selected project in-place; discard cached selection. */
+    selected_project = -1;
     slot_inventory_rebuild();
     scene_cur = 0xFF;
     ui.redraw = 1;
