@@ -68,6 +68,11 @@ jobs:
           cc -std=c99 -Wall -Wextra -Werror -I. song_planner.c tests/song_planner_test.c -o build/song_planner_test
           build/song_planner_test
 
+      - name: Run Song Blueprint editing tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. song_planner.c song_blueprint.c tests/song_blueprint_test.c -o build/song_blueprint_test
+          build/song_blueprint_test
+
       - name: Upload host simulator
         uses: actions/upload-artifact@v4
         with:

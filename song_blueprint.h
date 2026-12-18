@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Stage 8C: bounded, atomic Arrangement Blueprint editing operations. */
+#pragma once
+#include <stdint.h>
+#include "song_project.h"
+
+/* Editing is structural only. Event-bearing projects are rejected until the
+ * event editor can update event timing and ownership coherently. */
+int song_blueprint_validate(const song_project_t *project);
+int song_blueprint_set_section(song_project_t *project, uint8_t index,
+                               uint8_t scene, uint8_t role, uint8_t objectives,
+                               uint8_t flags, uint8_t repeat_ref);
+int song_blueprint_resize_section(song_project_t *project, uint8_t index,
+                                  uint8_t new_length_bars);
+/* Split one section. The new right-hand section receives the supplied metadata. */
+int song_blueprint_split_section(song_project_t *project, uint8_t index,
+                                 uint8_t left_length_bars, uint8_t scene,
+                                 uint8_t role, uint8_t objectives);
+/* Merge removed section into its previous neighbour, or into the next one
+ * when removing section zero. References to the removed section are cleared. */
+int song_blueprint_remove_section(song_project_t *project, uint8_t index);
