@@ -17,6 +17,9 @@
 #include "song_planner.h"
 /* SONG_PROJECT_CREATION_8D1: firmware unity implementation. */
 #include "song_planner.c"
+#include "song_blueprint.h"
+/* SONG_PROJECT_SAVE_8D2: unity-build Blueprint editor support. */
+#include "song_blueprint.c"
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
@@ -2911,6 +2914,128 @@ static void song_project_create(int destination)
     } else app_say("Project save failed", "write was rejected");
 }
 
+
+/* Compare the immutable identity of the selected project with the object still
+ * stored in its slot. Current Blueprint sections and revisions may legitimately
+ * differ because the user has edited the in-memory project. */
+static int song_project_stored_identity_matches(const uint8_t *wire, size_t length,
+                                                const song_project_t *work)
+{
+    uint8_t section[SONG_PROJECT_SECTION_SIZE];
+    size_t i, offset;
+    if (!wire || !work || !song_project_wire_valid(wire, length) ||
+        wire[8] != work->source_slot ||
+        song_project_get_u32(wire + 10u) != work->source_fingerprint ||
+        song_project_get_u32(wire + 14u) != work->seed ||
+        wire[32] != work->archetype || wire[33] != work->strategy ||
+        wire[34] != work->generation_options ||
+        wire[35] != work->generated_section_count ||
+        song_project_get_u16(wire + 38u) != work->planner_version ||
+        song_project_get_u32(wire + 40u) != work->generation_stream_seed ||
+        song_project_get_u32(wire + 44u) != work->structural_stream_seed ||
+        song_project_get_u32(wire + 48u) != work->gesture_stream_seed)
+        return 0;
+    if (song_project_get_u32(wire + 24u) > work->revision ||
+        song_project_get_u32(wire + 52u) > work->blueprint_revision)
+        return 0;
+    offset = SONG_PROJECT_HEADER_SIZE;
+    for (i = 0; i < work->generated_section_count; ++i) {
+        song_project_write_section(section, &work->generated_sections[i]);
+        if (offset + SONG_PROJECT_SECTION_SIZE > length ||
+            !song_project_bytes_equal(wire + offset, section, sizeof section))
+            return 0;
+        offset += SONG_PROJECT_SECTION_SIZE;
+    }
+    return 1;
+}
+
+/* SAVE + key updates the selected Song Project only when the key names its slot.
+ * It never changes set.last_patch or the loaded performance patch. */
+static void song_project_save(int slot)
+{
+    int n, got, status;
+    uint32_t expected_crc;
+    size_t written = 0u;
+    uint8_t *wire = (uint8_t *)&pbuf;
+    char name[8], title[24], detail[48], number[12];
+
+    if (slot < 0 || slot >= (int)N_PATCH || selected_project != slot) {
+        app_say("No selected project", "save refused");
+        return;
+    }
+    if (backup_hold) { app_say("Backup busy", "try again"); return; }
+    if (pbuf_busy) { app_say("Busy", "try again"); return; }
+    if (!song_blueprint_validate(&song_project_work) ||
+        !song_project_validate(&song_project_work)) {
+        app_say("Invalid Blueprint", "save refused");
+        return;
+    }
+
+    /* Read the existing object into pbuf and prove that this is still the same
+     * project. The working project remains safe in its separate .pool allocation. */
+    status = plat_store_status(patch_obj(slot));
+    n = plat_store_size(patch_obj(slot));
+    if (status != PLAT_STORE_PRESENT ||
+        n < (int)SONG_PROJECT_HEADER_SIZE ||
+        n > (int)SONG_PROJECT_MAX_SIZE || n > (int)sizeof pbuf) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        app_say("Project changed", "save refused");
+        return;
+    }
+    got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
+    if (got != n || !song_project_stored_identity_matches(
+            wire, (size_t)(got > 0 ? got : 0), &song_project_work)) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        app_say("Project mismatch", "save refused");
+        return;
+    }
+
+    if (!song_project_encode(&song_project_work, wire, sizeof pbuf, &written) ||
+        written == 0u || written > SONG_PROJECT_STORAGE_MAX ||
+        written > (size_t)SONG_PROJECT_MAX_SIZE) {
+        app_say("Project invalid", "encoding failed");
+        return;
+    }
+    expected_crc = song_project_get_u32(wire + 28u);
+
+    /* Recheck presence and original size immediately before the overwrite.
+     * Do not run slot_inventory_classify here: it uses pbuf as scratch. */
+    if (plat_store_status(patch_obj(slot)) != PLAT_STORE_PRESENT ||
+        plat_store_size(patch_obj(slot)) != n || backup_hold) {
+        app_say(backup_hold ? "Backup busy" : "Project changed", "save refused");
+        return;
+    }
+    if (plat_store_save(patch_obj(slot), &pbuf, (uint32_t)written) != 0) {
+        app_say("Project save failed", "write was rejected");
+        return;
+    }
+
+    /* Read-back verification checks the complete wire object and its revision. */
+    got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
+    if (got != (int)written ||
+        !song_project_wire_valid(wire, (size_t)(got > 0 ? got : 0)) ||
+        song_project_get_u32(wire + 28u) != expected_crc ||
+        song_project_get_u32(wire + 24u) != song_project_work.revision ||
+        song_project_get_u32(wire + 52u) != song_project_work.blueprint_revision) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        app_say("Save verify failed", "check project slot");
+        return;
+    }
+
+    slot_inventory_set(slot, SLOT_SONG_PROJECT);
+    slot_name(slot, name);
+    title[0] = 0;
+    text_cat(title, "Project ");
+    text_cat(title, name);
+    text_cat(title, " saved");
+    detail[0] = 0;
+    text_cat(detail, "Blueprint R");
+    song_project_u32_text(song_project_work.blueprint_revision, number);
+    text_cat(detail, number);
+    ui.redraw = 1;
+    app_say(title, detail);
+}
+
 static void patch_save(int slot)
 {
     char t[24] = "Slot ", n[8];
@@ -3975,9 +4100,13 @@ static void keys_in(uint32_t keys)
                 song_project_create(bank * 16 + (int)k);
                 continue;
             }
-            if (mod_save && k < 16u) {             /* SAVE + key: the active bank's slot */
+            if (mod_save && k < 16u) {             /* SAVE + key: project update or patch save */
+                int slot = bank * 16 + (int)k;
                 ui.save_used = 1;
-                patch_save(bank * 16 + (int)k);
+                if (selected_project == slot)
+                    song_project_save(slot);
+                else
+                    patch_save(slot);
                 continue;
             }
             if (mod_home && !mod_save && k < 16u) {
