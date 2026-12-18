@@ -103,6 +103,47 @@ static void test_ties_preserve_catalogue_order(void)
     assert(out.has_candidate && out.candidate_id == 7u);
 }
 
+static void test_seeded_tie_breaking(void)
+{
+    song_section_context_t s = make_section(0u, 2u, 2u, 2u, 2u);
+    song_gesture_candidate_t c[2] = {
+        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}},
+        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}}
+    };
+    song_gesture_evaluator_input_t in;
+    song_gesture_evaluator_result_t a, b, different;
+    song_gesture_rng_t rng_a, rng_b, rng_c;
+
+    memset(&in, 0, sizeof in);
+    in.section = &s;
+    in.opportunities = SONG_OPP_BAR_BOUNDARY;
+    in.candidates = c;
+    in.candidate_count = 2u;
+    song_gesture_rng_init(&rng_a, 1u);
+    song_gesture_rng_init(&rng_b, 1u);
+    song_gesture_rng_init(&rng_c, 2u);
+    in.gesture_rng = &rng_a;
+    assert(song_gesture_evaluate(&in, &a));
+    in.gesture_rng = &rng_b;
+    assert(song_gesture_evaluate(&in, &b));
+    in.gesture_rng = &rng_c;
+    assert(song_gesture_evaluate(&in, &different));
+
+    assert(a.has_candidate && b.has_candidate && different.has_candidate);
+    assert(a.candidate_id == b.candidate_id);
+    assert(a.candidate_id != different.candidate_id);
+    assert(rng_a.state == rng_b.state);
+    assert(rng_a.state != rng_c.state);
+}
+
+static void test_rng_zero_seed_is_valid(void)
+{
+    song_gesture_rng_t a, b;
+    song_gesture_rng_init(&a, 0u);
+    song_gesture_rng_init(&b, 0x6D2B79F5u);
+    assert(a.state == b.state);
+}
+
 static void test_invalid_inputs_and_objectives(void)
 {
     song_section_context_t s = make_section(0u, 0u, 0u, 0u, 0u);
@@ -129,6 +170,8 @@ int main(void)
     test_role_and_opportunity_filtering();
     test_no_action_is_valid();
     test_ties_preserve_catalogue_order();
+    test_seeded_tie_breaking();
+    test_rng_zero_seed_is_valid();
     test_invalid_inputs_and_objectives();
     puts("Song Gesture Evaluator 9C-1 tests passed");
     return 0;

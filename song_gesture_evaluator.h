@@ -16,12 +16,21 @@ typedef struct {
     uint8_t objective_level[SONG_GESTURE_OBJECTIVE_COUNT]; /* 0..3 */
 } song_gesture_candidate_t;
 
+/* Independent deterministic gesture stream. Initialise from the project's
+ * gesture_stream_seed; never share this state with global/DSP randomness. */
+typedef struct {
+    uint32_t state;
+} song_gesture_rng_t;
+
+void song_gesture_rng_init(song_gesture_rng_t *rng, uint32_t seed);
+
 typedef struct {
     const song_section_context_t *section;
     uint32_t opportunities;
     const song_gesture_candidate_t *candidates;
     uint8_t candidate_count;
     uint8_t minimum_score;      /* 0..12; candidates below this are rejected */
+    song_gesture_rng_t *gesture_rng; /* required for seeded tie-breaking */
 } song_gesture_evaluator_input_t;
 
 typedef struct {
