@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* Stage 9A: Blueprint-driven Section Director state machine. */
 #include "song_section_director.h"
-#include <string.h>
+
+/* Freestanding firmware build: do not depend on the C library. */
+static void song_section_clear(void *ptr, unsigned count)
+{
+    uint8_t *p = (uint8_t *)ptr;
+    while (count--)
+        *p++ = 0u;
+}
 
 static int project_blueprint_valid(const song_project_t *p)
 {
@@ -40,7 +47,7 @@ static void unpack_objectives(uint8_t packed, uint8_t out[4])
 
 void song_section_director_init(song_section_director_t *d)
 {
-    if (d) memset(d, 0, sizeof *d);
+    if (d) song_section_clear(d, (unsigned)sizeof *d);
 }
 
 int song_section_director_update(song_section_director_t *d,
@@ -54,7 +61,7 @@ int song_section_director_update(song_section_director_t *d,
     if (!d || !in || !ctx)
         return 0;
 
-    memset(ctx, 0, sizeof *ctx);
+    song_section_clear(ctx, (unsigned)sizeof *ctx);
 
     if (!in->transport_running || !project_blueprint_valid(in->project) ||
         in->bar >= SONG_PROJECT_MAX_BARS) {
