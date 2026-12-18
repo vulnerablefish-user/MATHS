@@ -82,7 +82,8 @@ int song_gesture_evaluate(const song_gesture_evaluator_input_t *in,
         unsigned j;
         int valid = 1;
 
-        if (!c->id || !c->role_mask ||
+        if ((in->candidate_eligible && !in->candidate_eligible[i]) ||
+            !c->id || !c->role_mask ||
             !(c->opportunity_mask & in->opportunities))
             continue;
 

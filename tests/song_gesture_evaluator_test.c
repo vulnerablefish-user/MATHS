@@ -27,9 +27,9 @@ static void test_best_objective_match_wins(void)
 {
     song_section_context_t s = make_section(2u, 3u, 1u, 2u, 0u);
     song_gesture_candidate_t c[3] = {
-        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {0u, 1u, 2u, 0u}},
-        {2u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 1u, 2u, 0u}},
-        {3u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 3u, 2u, 0u}}
+        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {0u, 1u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u},
+        {2u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 1u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u},
+        {3u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 3u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
@@ -49,9 +49,9 @@ static void test_role_and_opportunity_filtering(void)
 {
     song_section_context_t s = make_section(1u, 1u, 1u, 1u, 1u);
     song_gesture_candidate_t c[3] = {
-        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}},
-        {2u, (uint16_t)(1u << 1), SONG_OPP_SECTION_ENTERED, {1u,1u,1u,1u}},
-        {3u, (uint16_t)(1u << 1), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}}
+        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u},
+        {2u, (uint16_t)(1u << 1), SONG_OPP_SECTION_ENTERED, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u},
+        {3u, (uint16_t)(1u << 1), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
@@ -69,8 +69,7 @@ static void test_no_action_is_valid(void)
 {
     song_section_context_t s = make_section(0u, 3u, 3u, 3u, 3u);
     song_gesture_candidate_t c = {
-        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,0u}
-    };
+        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,0u}, {0u, 0u, 0u}, 0u, 0u, 0u};
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
     memset(&in, 0, sizeof in);
@@ -89,8 +88,8 @@ static void test_ties_preserve_catalogue_order(void)
 {
     song_section_context_t s = make_section(0u, 2u, 2u, 2u, 2u);
     song_gesture_candidate_t c[2] = {
-        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}},
-        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}}
+        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u},
+        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
@@ -107,8 +106,8 @@ static void test_seeded_tie_breaking(void)
 {
     song_section_context_t s = make_section(0u, 2u, 2u, 2u, 2u);
     song_gesture_candidate_t c[2] = {
-        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}},
-        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}}
+        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u},
+        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t a, b, different;
@@ -148,8 +147,7 @@ static void test_invalid_inputs_and_objectives(void)
 {
     song_section_context_t s = make_section(0u, 0u, 0u, 0u, 0u);
     song_gesture_candidate_t c = {
-        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,4u}
-    };
+        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,4u}, {0u, 0u, 0u}, 0u, 0u, 0u};
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
     memset(&in, 0, sizeof in);
