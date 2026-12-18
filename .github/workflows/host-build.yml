@@ -83,6 +83,11 @@ jobs:
           cc -std=c99 -Wall -Wextra -Werror -I. song_opportunity_detector.c tests/song_opportunity_detector_test.c -o build/song_opportunity_detector_test
           build/song_opportunity_detector_test
 
+      - name: Run Song Gesture Evaluator 9C-1 tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. song_gesture_evaluator.c tests/song_gesture_evaluator_test.c -o build/song_gesture_evaluator_test
+          build/song_gesture_evaluator_test
+
       - name: Upload host simulator
         uses: actions/upload-artifact@v4
         with:

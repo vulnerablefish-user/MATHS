@@ -16,9 +16,11 @@
 #include "song_project.h"
 #include "song_section_director.h"
 #include "song_opportunity_detector.h"
+#include "song_gesture_evaluator.h"
 /* SONG_SECTION_DIRECTOR_9A: production state machine in unity build. */
 #include "song_section_director.c"
 #include "song_opportunity_detector.c"
+#include "song_gesture_evaluator.c"
 #include "song_planner.h"
 /* SONG_PROJECT_CREATION_8D1: firmware unity implementation. */
 #include "song_planner.c"
