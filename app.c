@@ -20,6 +20,9 @@
 #include "song_budget.h"
 /* SONG_BUDGET_9DA: production accounting in firmware unity build. */
 #include "song_budget.c"
+/* SONG_ARRANGEMENT_MEMORY_9DB: production history in firmware unity build. */
+#include "song_arrangement_memory.h"
+#include "song_arrangement_memory.c"
 /* SONG_SECTION_DIRECTOR_9A: production state machine in unity build. */
 #include "song_section_director.c"
 #include "song_opportunity_detector.c"

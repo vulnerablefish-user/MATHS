@@ -94,6 +94,12 @@ jobs:
           cc -std=c99 -Wall -Wextra -Werror -I. song_budget.c tests/song_budget_test.c -o build/song_budget_test
           build/song_budget_test
 
+      - name: Run Song Arrangement Memory 9D-B tests
+        run: |
+          mkdir -p build
+          cc -std=c99 -Wall -Wextra -Werror -I. song_arrangement_memory.c tests/song_arrangement_memory_test.c -o build/song_arrangement_memory_test
+          build/song_arrangement_memory_test
+
       - name: Upload host simulator
         uses: actions/upload-artifact@v4
         with:
