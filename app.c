@@ -193,6 +193,7 @@ enum { SLOT_EMPTY, SLOT_PATCH, SLOT_SONG_PROJECT, SLOT_INVALID };
 static uint8_t slot_inventory_bits[(N_PATCH + 3u) / 4u]; /* 16 bytes for 64 slots */
 static uint8_t backup_hold;              /* fm1-base backup: freeze persistent writes during the stream */
 static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE + key and HOME + key use its 16 slots */
+static int8_t selected_project = -1;     /* selected Song Project; independent of last_patch */
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
 {
     return slot < 16 ? OBJ_P0 + (uint32_t)slot : OBJ_P16 + (uint32_t)slot - 16u;
@@ -1107,6 +1108,9 @@ static void slot_inventory_rebuild(void)
     memset(slot_inventory_bits, 0, sizeof slot_inventory_bits);
     for (slot = 0; slot < (int)N_PATCH; ++slot)
         slot_inventory_set(slot, slot_inventory_classify(slot));
+    if (selected_project >= 0 &&
+        slot_inventory_get((int)selected_project) != SLOT_SONG_PROJECT)
+        selected_project = -1;
 }
 
 /* the power-on scale: Hijaz, unrotated, its ding on A1 (MIDI 33) */
@@ -2849,16 +2853,109 @@ static void patch_save(int slot)
     }
 }
 
+static void song_project_u32_text(uint32_t v, char *b)
+{
+    char t[10];
+    int n = 0;
+    do {
+        t[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v && n < (int)sizeof t);
+    while (n)
+        *b++ = t[--n];
+    *b = 0;
+}
+
+static void song_project_select(int slot)
+{
+    int n, got;
+    uint8_t type, source_slot, page_count;
+    uint32_t source_fp, seed, revision, current_fp = 0u;
+    int attached = 0;
+    uint8_t *wire = (uint8_t *)&pbuf;
+    char title[24], detail[64], name[8], number[12];
+
+    if (pbuf_busy) {
+        app_say("Busy", "try again");
+        return;
+    }
+    type = slot_inventory_classify(slot);
+    slot_inventory_set(slot, type);
+    if (type != SLOT_SONG_PROJECT) {
+        app_say(type == SLOT_EMPTY ? "Empty slot" :
+                type == SLOT_INVALID ? "Unknown data" : "Not a project",
+                "selection refused");
+        return;
+    }
+    n = plat_store_size(patch_obj(slot));
+    if (n < (int)SONG_PROJECT_HEADER_SIZE || n > (int)SONG_PROJECT_MAX_SIZE ||
+        n > (int)sizeof pbuf) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        app_say("Invalid project", "selection refused");
+        return;
+    }
+    got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
+    if (got != n || !song_project_wire_valid(wire, (size_t)got)) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        app_say("Invalid project", "selection refused");
+        return;
+    }
+
+    /* Copy the small header fields before pbuf is reused to inspect the source. */
+    source_slot = wire[8];
+    source_fp = song_project_get_u32(wire + 10u);
+    seed = song_project_get_u32(wire + 14u);
+    page_count = wire[18];
+    revision = song_project_get_u32(wire + 24u);
+
+    if (source_slot < N_PATCH && patch_read((int)source_slot, &pbuf, &current_fp))
+        attached = (current_fp == source_fp);
+
+    selected_project = (int8_t)slot;
+    slot_name(slot, name);
+    title[0] = 0;
+    text_cat(title, "Project ");
+    text_cat(title, name);
+    text_cat(title, " selected");
+
+    detail[0] = 0;
+    text_cat(detail, "Src ");
+    slot_name((int)source_slot, name);
+    text_cat(detail, name);
+    text_cat(detail, attached ? " linked " : " detached ");
+    song_project_u32_text((uint32_t)page_count, number);
+    text_cat(detail, number);
+    text_cat(detail, "p S");
+    song_project_u32_text(seed, number);
+    text_cat(detail, number);
+    text_cat(detail, " R");
+    song_project_u32_text(revision, number);
+    text_cat(detail, number);
+    ui.redraw = 1;
+    app_say(title, detail);
+}
+
 static void patch_load(int slot)
 {
     char t[24] = "Slot ", n[8];
+    uint8_t type;
     slot_name(slot, n);
     text_cat(t, n);
     if (pbuf_busy) {
         app_say("Busy", "try again");
         return;
     }
-    if (!patch_read(slot, &pbuf, 0)) {
+    type = slot_inventory_classify(slot);
+    slot_inventory_set(slot, type);
+    if (type == SLOT_SONG_PROJECT) {
+        song_project_select(slot);
+        return;
+    }
+    if (type == SLOT_INVALID) {
+        app_say("Unknown data", t);
+        return;
+    }
+    if (type == SLOT_EMPTY || !patch_read(slot, &pbuf, 0)) {
         app_say("Empty", t);
         return;
     }
@@ -3864,7 +3961,7 @@ static void go_page(int pg)
     if (pg == PG_SETUP)
         ui.sub[PG_SETUP] = set.setup_sub % NS(SUB_SETUP);
     if (pg == PG_PATCH)
-        app_say(PAGES[pg].name, BANK_N[bank]);
+        app_say(PAGES[pg].name, "P patch  S project  ? unknown");
     else if (pg != PG_HOME && PAGES[pg].sub)
         app_say(PAGES[pg].name, PAGES[pg].sub[ui.sub[pg]].name);
     else
@@ -4824,9 +4921,13 @@ static void draw_patches(void)
         cv_rect(6, 5, 18, 13, hot1 ? C_HI : C_LINE);
         cv_text(9, 5, &FONT_T, "K1", hot1 ? C_BLACK : C_GRAY);
         cv_text(32, 3, &FONT_XS, "Bank", hot1 ? C_WHITE : C_GRAY);
-        for (i = 0; i < N_BANK; i++) {                   /* A..D, each with how many of its slots hold a patch */
-            int32_t x = 92 + i * 36, n = __builtin_popcountll(patch_here >> (i * 16) & 0xFFFFull);
+        for (i = 0; i < N_BANK; i++) {                   /* A..D, count all recognised and protected objects */
+            int j, n = 0;
+            int32_t x = 92 + i * 36;
             int on = i == (int)bank;
+            for (j = 0; j < 16; ++j)
+                if (slot_inventory_get(i * 16 + j) != SLOT_EMPTY)
+                    ++n;
             if (on)
                 cv_rect(x, 2, 34, 20, C_HI);
             else {
@@ -4839,17 +4940,27 @@ static void draw_patches(void)
             int_text(n, t);
             rtext(x + 30, 7, &FONT_T, t, on ? C_BLACK : C_DIM);
         }
-        for (i = 0; i < 16; i++) {                       /* the slots: a patch lit, the one playing bright */
-            int slot = bank * 16 + i, here = (int)(patch_here >> slot & 1u), cur = slot == set.last_patch;
+        for (i = 0; i < 16; i++) {                       /* P=patch, S=Song Project, ?=unknown */
+            int slot = bank * 16 + i;
+            int type = slot_inventory_get(slot);
+            int cur = slot == set.last_patch;
+            int selected = slot == selected_project;
             int32_t x = 4 + (i & 3) * 59, y = 28 + (i >> 2) * 23;
-            uint16_t bg = cur ? C_HI : here ? C_LINE : C_BLACK, fg = cur ? C_BLACK : here ? C_HI : C_DIM;
+            uint16_t edge = selected ? C_AMB : C_LINE;
+            uint16_t bg = cur ? C_HI : (type == SLOT_PATCH ? C_LINE : C_BLACK);
+            uint16_t fg = cur ? C_BLACK :
+                          type == SLOT_PATCH ? C_HI :
+                          type == SLOT_SONG_PROJECT ? C_AMB : C_DIM;
+            const char *mark = type == SLOT_PATCH ? "P" :
+                               type == SLOT_SONG_PROJECT ? "S" :
+                               type == SLOT_INVALID ? "?" : "";
             cv_rect(x, y, 56, 20, bg);
-            if (!here && !cur) {
-                cv_rect(x, y, 56, 1, C_LINE); cv_rect(x, y + 19, 56, 1, C_LINE);
-                cv_rect(x, y, 1, 20, C_LINE); cv_rect(x + 55, y, 1, 20, C_LINE);
-            }
+            cv_rect(x, y, 56, 1, edge); cv_rect(x, y + 19, 56, 1, edge);
+            cv_rect(x, y, 1, 20, edge); cv_rect(x + 55, y, 1, 20, edge);
             slot_name(slot, t);
             cv_text(x + 6, y + 1, &FONT_XS, t, fg);
+            if (mark[0])
+                rtext(x + 50, y + 1, &FONT_XS, mark, fg);
         }
         cv_rect(6, 126, 18, 13, hot4 ? C_HI : C_LINE);
         cv_text(9, 126, &FONT_T, "K4", hot4 ? C_BLACK : C_GRAY);
