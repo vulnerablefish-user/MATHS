@@ -44,6 +44,7 @@ jobs:
           git -C fm1-base/bsp checkout 773b0b9
 
           git -C fm1-base apply ../patches/fm1-base.patch
+          git -C fm1-base apply ../patches/fm1-base-stage5.patch
           git -C fm1-base/bsp apply ../../patches/felucca-bsp.patch
           python - <<'PYBUILD'
           from pathlib import Path
@@ -79,6 +80,14 @@ jobs:
           p.write_text(s)
           print("Animated MATHS splash installed (five 100 ms stages per letter).")
           PYBUILD
+
+      - name: Run MANIFOLD storage-pool host regression test
+        working-directory: fm1-base
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function \
+            -o "$RUNNER_TEMP/storage_pool_manifold_test" \
+            tests/storage_pool_manifold_test.c
+          "$RUNNER_TEMP/storage_pool_manifold_test"
 
       - name: Configure Zig WebAssembly compiler
         if: github.ref == 'refs/heads/fx-preread-port'

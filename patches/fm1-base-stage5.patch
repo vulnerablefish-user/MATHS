@@ -1,0 +1,289 @@
+diff --git a/device/plat_fm1.c b/device/plat_fm1.c
+index 37652fcb4c2fb5b482fb94896970a52df5d86b45..120a2d6ace22b184654fa1b788d220b7698f7e61 100644
+--- a/device/plat_fm1.c
++++ b/device/plat_fm1.c
+@@ -338,6 +338,7 @@ const uint8_t *plat_chip_uid(void) { return 0; }
+ int plat_store_load(uint32_t obj, void *dst, uint32_t max) { return flash_ok ? st_load(obj, dst, max) : -1; }
+ int plat_store_head(uint32_t obj, void *dst, uint32_t n) { return flash_ok ? st_load_head(obj, dst, n) : -1; }
+ int plat_store_size(uint32_t obj) { return flash_ok ? st_size(obj) : -1; }
++int plat_store_status(uint32_t obj) { return flash_ok ? st_status(obj) : PLAT_STORE_UNKNOWN; }
+ int plat_store_save(uint32_t obj, const void *src, uint32_t len) { return flash_ok ? st_save(obj, src, len) : -9; }
+ #ifdef APP_STORE_POOL
+ int plat_store_room(void) { return flash_ok ? st_pool_room() : 0; }
+diff --git a/device/storage.c b/device/storage.c
+index 2141d2cbfa2c34bb0e5942bfe9c7f93765c048f8..5805bf149b683883e8f4f92563ebab558d8027a2 100644
+--- a/device/storage.c
++++ b/device/storage.c
+@@ -171,6 +171,35 @@ static int st_size(uint32_t obj)
+     return (int)h.len;
+ }
+ 
++/* A safe occupancy query for the app's slot manager. A readable, recoverable
++ * copy is PRESENT. A matching but unrecoverable record, or any flash read
++ * failure during the pool scan, is UNKNOWN. EMPTY means the whole pool scan
++ * succeeded and no header identifies this object. */
++static int st_status(uint32_t obj)
++{
++    if (obj >= OBJ_NOBJ)
++        return PLAT_STORE_UNKNOWN;
++#ifdef APP_STORE_POOL
++    st_hdr_t h;
++    int matching = 0;
++    if (!st_pooled(obj))
++        return st_current(obj, &h) >= 0 && h.len ? PLAT_STORE_PRESENT : PLAT_STORE_UNKNOWN;
++    for (uint32_t i = 0; i < st_pool_scan; i++) {
++        if (st_read(APP_STORE_POOL_BASE + i * ST_SECTOR, &h, sizeof h))
++            return PLAT_STORE_UNKNOWN;
++        if (h.magic == ST_MAGIC && h.type == obj)
++            matching = 1;
++    }
++    if (!matching)
++        return PLAT_STORE_EMPTY;
++    return st_pool_find(obj, &h, 0) >= 0 && h.len
++        ? PLAT_STORE_PRESENT : PLAT_STORE_UNKNOWN;
++#else
++    st_hdr_t h;
++    return st_current(obj, &h) >= 0 && h.len ? PLAT_STORE_PRESENT : PLAT_STORE_UNKNOWN;
++#endif
++}
++
+ /* the object's first n bytes (a header, without a buffer for the whole): n, or -1 (none, or shorter than n) */
+ static int st_load_head(uint32_t obj, void *dst, uint32_t n)
+ {
+diff --git a/host/plat_host.c b/host/plat_host.c
+index c5c01f6759f166259c1ff5d5d7ab6cac64c09adc..06f522cdff4f70cc4322e88557f2d4008b579f63 100644
+--- a/host/plat_host.c
++++ b/host/plat_host.c
+@@ -592,6 +592,13 @@ int plat_store_size(uint32_t obj)
+     store_ready();
+     return obj >= OBJ_NOBJ || store_len[obj] <= 0 ? -1 : store_len[obj];
+ }
++int plat_store_status(uint32_t obj)
++{
++    store_ready();
++    if (obj >= OBJ_NOBJ)
++        return PLAT_STORE_UNKNOWN;
++    return store_len[obj] > 0 ? PLAT_STORE_PRESENT : PLAT_STORE_EMPTY;
++}
+ int plat_store_room(void) { return -1; }   /* (the simulator's store has no pool) */
+ int plat_store_save(uint32_t obj, const void *src, uint32_t len)
+ {
+diff --git a/include/plat.h b/include/plat.h
+index 45d463609262c6615a635c40372f07d6ca550f68..016c0c0cd1dc17ad5348ec84d7e4441c88731755 100644
+--- a/include/plat.h
++++ b/include/plat.h
+@@ -243,6 +243,8 @@ int plat_store_head(uint32_t obj, void *dst, uint32_t n);     /* its first n byt
+                                                                * shorter */
+ int plat_store_size(uint32_t obj);                           /* its length in bytes, < 0 = none / bad (an app that
+                                                                * wants it whole or not at all checks it first) */
++enum { PLAT_STORE_EMPTY = 0, PLAT_STORE_PRESENT = 1, PLAT_STORE_UNKNOWN = 2 };
++int plat_store_status(uint32_t obj);                         /* EMPTY / PRESENT / UNKNOWN; UNKNOWN is fail-closed */
+ int plat_store_save(uint32_t obj, const void *src, uint32_t len);   /* 0 = ok; -8: the pool is full (nothing written) */
+ /* an app with a pool (app.h APP_STORE_POOL: storage.c): the sectors free for its pooled objects' next copies (a save
+  * of n objects that finds n keeps every previous copy); -1 no pool */
+diff --git a/tests/storage_pool_manifold_test.c b/tests/storage_pool_manifold_test.c
+index 45903cb31d7af68af46ff0cf076731aaaff880e7..8fecde1fbd34a2d55b7246d2a56ff773c5613fcb 100644
+--- a/tests/storage_pool_manifold_test.c
++++ b/tests/storage_pool_manifold_test.c
+@@ -15,8 +15,17 @@
+ 
+ static uint8_t nor[0x100000];
+ static int fail_after = -1;            /* power-cut injection: every program and erase after N fails */
++static int read_fail_sector = -1;       /* flash-read failure injection: one pool sector */
+ static uint32_t ops;
+-static int st_read(uint32_t off, void *dst, uint32_t n) { memcpy(dst, nor + off, n); return 0; }
++static int st_read(uint32_t off, void *dst, uint32_t n)
++{
++    if (read_fail_sector >= 0 &&
++        off < 0x97000u + ((uint32_t)read_fail_sector + 1u) * 4096u &&
++        off + n > 0x97000u + (uint32_t)read_fail_sector * 4096u)
++        return -1;
++    memcpy(dst, nor + off, n);
++    return 0;
++}
+ static int cut(void)
+ {
+     ops++;
+@@ -64,7 +73,107 @@ static int patch_magic(const uint8_t *p, uint32_t n)
+ {
+     return n >= 4u && p[1] == 0x50u && p[2] == 0x4Eu && p[3] == 0x4Du && (p[0] == 0x32u || p[0] == 0x38u || p[0] == 0x39u || p[0] == 0x41u || p[0] == 0x42u || p[0] == 0x43u || p[0] == 0x44u || p[0] == 0x45u || p[0] == 0x46u || p[0] == 0x47u || p[0] == 0x48u || p[0] == 0x49u);
+ }
+-#define APP_STORE_POOL_FOREIGN(obj, p, n) ((obj) != OBJ_BLE && !patch_magic((p), (n)))
++/* Minimal MSP1 wire validator for this host test. It checks the stable
++ * container structure and checksum for the empty one-page fixture below. */
++static uint16_t test_msp1_u16(const uint8_t *p)
++{
++    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
++}
++
++static uint32_t test_msp1_u32(const uint8_t *p)
++{
++    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
++           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++static void test_msp1_put16(uint8_t *p, uint16_t v)
++{
++    p[0] = (uint8_t)v;
++    p[1] = (uint8_t)(v >> 8);
++}
++
++static void test_msp1_put32(uint8_t *p, uint32_t v)
++{
++    p[0] = (uint8_t)v;
++    p[1] = (uint8_t)(v >> 8);
++    p[2] = (uint8_t)(v >> 16);
++    p[3] = (uint8_t)(v >> 24);
++}
++
++static uint32_t test_msp1_crc32(const uint8_t *data, uint32_t n)
++{
++    uint32_t crc = 0xFFFFFFFFu;
++    uint32_t i;
++    unsigned bit;
++    for (i = 0; i < n; i++) {
++        uint8_t b = (i >= 28u && i < 32u) ? 0u : data[i];
++        crc ^= b;
++        for (bit = 0; bit < 8u; bit++)
++            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
++    }
++    return crc ^ 0xFFFFFFFFu;
++}
++
++static int test_msp1_wire_valid(const uint8_t *p, uint32_t n)
++{
++    uint32_t expected, offset, i, events;
++    if (!p || n < 40u || n > 3840u ||
++        p[0] != 'M' || p[1] != 'S' || p[2] != 'P' || p[3] != '1' ||
++        test_msp1_u16(p + 4u) != 1u ||
++        test_msp1_u16(p + 6u) != 40u ||
++        p[8] >= 64u || p[9] != 0u || p[19] != 7u ||
++        p[18] == 0u || p[18] > 24u)
++        return 0;
++
++    expected = 40u + (uint32_t)p[18] * 4u +
++               (uint32_t)p[18] * 16u * 7u;
++    if (n != expected ||
++        test_msp1_u16(p + 20u) != (uint16_t)(p[18] * 16u) ||
++        test_msp1_u16(p + 22u) != expected ||
++        test_msp1_u32(p + 28u) != test_msp1_crc32(p, n))
++        return 0;
++
++    for (i = 32u; i < 40u; i++)
++        if (p[i] != 0u)
++            return 0;
++
++    offset = 40u;
++    for (i = 0; i < p[18]; i++, offset += 4u)
++        if (p[offset] >= 4u || p[offset + 3u] != 0u)
++            return 0;
++
++    events = (uint32_t)p[18] * 16u;
++    for (i = 0; i < events; i++, offset += 7u) {
++        if (p[offset] == 0u &&
++            (p[offset + 1u] != 0u || p[offset + 2u] != 0u ||
++             test_msp1_u16(p + offset + 3u) != 0u ||
++             p[offset + 5u] != 0u || p[offset + 6u] != 0u))
++            return 0;
++    }
++    return 1;
++}
++
++static void make_test_msp1(uint8_t *p, uint32_t *written, uint8_t source_slot)
++{
++    const uint32_t n = 40u + 4u + 16u * 7u;
++    memset(p, 0, n);
++    p[0] = 'M'; p[1] = 'S'; p[2] = 'P'; p[3] = '1';
++    test_msp1_put16(p + 4u, 1u);
++    test_msp1_put16(p + 6u, 40u);
++    p[8] = source_slot;
++    p[18] = 1u;
++    p[19] = 7u;
++    test_msp1_put16(p + 20u, 16u);
++    test_msp1_put16(p + 22u, (uint16_t)n);
++    test_msp1_put32(p + 24u, 1u);
++    test_msp1_put32(p + 28u, test_msp1_crc32(p, n));
++    *written = n;
++}
++
++/* Match app.h: preserve either a recognised Manifold patch or valid MSP1. */
++#define APP_STORE_POOL_FOREIGN(obj, p, n) \
++    ((obj) != OBJ_BLE && !patch_magic((p), (n)) && \
++     !test_msp1_wire_valid((const uint8_t *)(p), (uint32_t)(n)))
+ #include "../device/storage.c"
+ 
+ static const uint32_t OLD_MAP[OBJ_NOBJ] = APP_STORE_MAP;
+@@ -115,6 +224,8 @@ static uint32_t slot_obj(uint32_t s) { return s < 16u ? OBJ_P0 + s : OBJ_P16 + s
+ int main(void)
+ {
+     uint8_t old[ST_PAYLOAD_MAX], junk[600];
++    static uint8_t project_wire[3840u];
++    uint32_t project_len = 0u;
+     uint32_t s, o, i;
+     /* 1.0's flash: 12 of 16 slots, some with an older copy in the other half; Bluetooth's at 0xDE000; the panel */
+     memset(nor, 0xFF, sizeof nor);
+@@ -143,6 +254,14 @@ int main(void)
+         want[OBJ_PANEL][i] = (uint8_t)(0xA0u + i);
+     want_len[OBJ_PANEL] = 64;
+     put(0xDC000u, OBJ_PANEL, 0, 2u, want[OBJ_PANEL], 64);
++    /* A real, structurally valid MSP1 Song Project in logical slot 3.
++     * Slot 3 was skipped above as a legacy patch, so this is its current record. */
++    make_test_msp1(project_wire, &project_len, 0u);
++    o = slot_obj(3u);
++    memcpy(want[o], project_wire, project_len);
++    want_len[o] = (int)project_len;
++    put(0x97000u + 51u * ST_SECTOR, o, 51u, 8u, project_wire, project_len);
++
+     /* another firmware's records where 1.0 never wrote: one newer than slot 1's own copy, one in bank C's range,
+      * and a sector of something else entirely */
+     memset(junk, 0x5A, sizeof junk);
+@@ -152,13 +271,48 @@ int main(void)
+     check("before the boot: slot 2 reads another firmware's record", !loads_as(OBJ_P0 + 1u, want[OBJ_P0 + 1u], PLEN));
+ 
+     check("boot: everything moved (st_pool_boot 0)", st_pool_boot() == 0);
+-    check("the 12 slots of 1.0 load as before, Bluetooth's and the panel's too", all_load());
++    check("the 12 legacy slots, MSP1 project, Bluetooth and panel load", all_load());
++    check("the MSP1 Song Project survives foreign-record cleanup",
++          loads_as(slot_obj(3u), project_wire, (int)project_len) &&
++          st_status(slot_obj(3u)) == PLAT_STORE_PRESENT);
+     check("Bluetooth's old pair at 0xDE000 erased", nor[0xDE000u] == 0xFFu && nor[0xDF000u] == 0xFFu);
+     check("the panel's pair at 0xDC000 left where it was", nor[0xDC000u] != 0xFFu);
+     check("the foreign records gone (sectors 40, 50)", nor[0x97000u + 40u * ST_SECTOR] == 0xFFu &&
+           nor[0x97000u + 50u * ST_SECTOR] == 0xFFu);
+     check("boot again: nothing to do, everything still loads", st_pool_boot() == 0 && all_load());
+ 
++    /* Status must distinguish a real empty slot from valid patch/project data,
++     * a damaged matching record, and a flash read failure. */
++    check("status: an unused slot is confirmed empty", st_status(slot_obj(15u)) == PLAT_STORE_EMPTY);
++    check("status: a patch slot is present", st_status(slot_obj(0u)) == PLAT_STORE_PRESENT);
++    check("status: an MSP1 project slot is present", st_status(slot_obj(3u)) == PLAT_STORE_PRESENT);
++    {
++        int test_sector = -1;
++        uint32_t j;
++        for (j = 0; j < APP_STORE_POOL_N; j++) {
++            uint32_t k;
++            uint32_t off = 0x97000u + j * ST_SECTOR;
++            for (k = 0; k < ST_SECTOR && nor[off + k] == 0xFFu; k++)
++                ;
++            if (k == ST_SECTOR) {
++                test_sector = (int)j;
++                break;
++            }
++        }
++        check("status test: found an erased pool sector", test_sector >= 0);
++        if (test_sector >= 0) {
++            uint32_t test_off = 0x97000u + (uint32_t)test_sector * ST_SECTOR;
++            put(test_off, slot_obj(15u), (uint32_t)test_sector, 90u, junk, sizeof junk);
++            nor[test_off + ST_PAYLOAD_OFF] ^= 0x01u; /* storage payload CRC now fails */
++            check("status: an unrecoverable matching record is unknown",
++                  st_status(slot_obj(15u)) == PLAT_STORE_UNKNOWN);
++            memset(nor + test_off, 0xFF, ST_SECTOR);
++        }
++    }
++    read_fail_sector = 0;
++    check("status: a flash read failure never reports empty", st_status(slot_obj(15u)) == PLAT_STORE_UNKNOWN);
++    read_fail_sector = -1;
++
+     for (i = 0; i < 3u; i++)                          /* every slot, three times: each loads its last */
+         for (s = 0; s < N_PATCH; s++) {
+             o = slot_obj(s);
