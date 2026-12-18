@@ -14,6 +14,9 @@
 #include "fastmath.h"
 #include "dsp/synth.h"
 #include "song_project.h"
+#include "song_section_director.h"
+/* SONG_SECTION_DIRECTOR_9A: production state machine in unity build. */
+#include "song_section_director.c"
 #include "song_planner.h"
 /* SONG_PROJECT_CREATION_8D1: firmware unity implementation. */
 #include "song_planner.c"
