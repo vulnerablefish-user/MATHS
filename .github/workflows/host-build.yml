@@ -78,6 +78,11 @@ jobs:
           cc -std=c99 -Wall -Wextra -Werror -I. song_section_director.c tests/song_section_director_test.c -o build/song_section_director_test
           build/song_section_director_test
 
+      - name: Run Song Opportunity Detector 9B-1 tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. song_opportunity_detector.c tests/song_opportunity_detector_test.c -o build/song_opportunity_detector_test
+          build/song_opportunity_detector_test
+
       - name: Upload host simulator
         uses: actions/upload-artifact@v4
         with:

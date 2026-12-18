@@ -45,6 +45,9 @@
 #define MANIFOLD_DSP_UNIT
 #include "synth.h"
 #include "mstring.h"
+#include "../song_phrase.h"
+
+typedef char song_phrase_count_must_match[(NUM_PHRASES == SONG_PHRASE_COUNT) ? 1 : -1];
 
 static const uint8_t RH_K[RH_NH] = {1, 2, 4, 8, 16, 32, 3, 6, 12, 24, 18, 4};
 /* Linear pulse fractions: weighted by their occurrence in the eligible pattern corpus. */
@@ -52,7 +55,6 @@ static const uint8_t RH_K[RH_NH] = {1, 2, 4, 8, 16, 32, 3, 6, 12, 24, 18, 4};
 static const uint8_t PD_K[NPD] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 32};
 static const uint16_t PD_W[NPD] = {111, 91, 8, 194, 4, 6, 6, 308, 6, 4, 7, 1, 241, 1, 2, 0, 10};
 /* (1.0.14) the phrases: their length and each bar's kind (0 A, 1 A', 2 B, 3 C) */
-static const uint8_t PH_LEN[NUM_PHRASES] = {1, 2, 3, 4, 4, 4, 4};
 static const uint8_t PH_T[NUM_PHRASES][4] = {{0}, {0, 2}, {0, 1, 2}, {0, 1, 0, 2}, {0, 2, 0, 2}, {0, 1, 2, 0}, {0, 2, 0, 3}};
 static const char *const PH_N[NUM_PHRASES] = {"1 bar", "2: AB", "3: AAB", "4: AAAB", "4: ABAB", "4: AABA", "4: ABAC"};
 const char *phrase_name(int p) { return p >= 0 && p < NUM_PHRASES ? PH_N[p] : "?"; }
@@ -98,7 +100,7 @@ static __attribute__((noinline)) int rh_bar(const Synth *s, uint32_t bar, int *l
     if (s->rkf[0] <= 0.f || s->rk_for != s->pulse_seed) rh_pulses((Synth *)s);
     int p = pint(s, P_RH_PHRASE);
     if (p < 0 || p >= NUM_PHRASES) p = 0;
-    uint32_t n = PH_LEN[p], q = bar % n;
+    uint32_t n = song_phrase_length(p), q = bar % n;
     *last = n == 1 ? (bar & 3u) == 3u : q == n - 1u;
     return PH_T[p][q];
 }
