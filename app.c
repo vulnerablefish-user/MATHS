@@ -17,6 +17,9 @@
 #include "song_section_director.h"
 #include "song_opportunity_detector.h"
 #include "song_gesture_evaluator.h"
+#include "song_budget.h"
+/* SONG_BUDGET_9DA: production accounting in firmware unity build. */
+#include "song_budget.c"
 /* SONG_SECTION_DIRECTOR_9A: production state machine in unity build. */
 #include "song_section_director.c"
 #include "song_opportunity_detector.c"
