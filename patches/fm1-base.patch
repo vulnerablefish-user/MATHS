@@ -740,14 +740,6 @@ index f3ff8eb..d1318d0 100644
 +void plat_usb_record_stems(const float *l1l, const float *l1r,
 +                           const float *l2l, const float *l2r,
 +                           const float *drl, const float *drr, uint32_t n);
-@@ -242,5 +242,7 @@
- int plat_store_head(uint32_t obj, void *dst, uint32_t n);     /* its first n bytes (a header): n, < 0 = none / bad /
-                                                                * shorter */
- int plat_store_size(uint32_t obj);                           /* its length in bytes, < 0 = none / bad (an app that
-                                                                * wants it whole or not at all checks it first) */
-+enum { PLAT_STORE_EMPTY = 0, PLAT_STORE_PRESENT = 1, PLAT_STORE_UNKNOWN = 2 };
-+int plat_store_status(uint32_t obj);                         /* EMPTY / PRESENT / UNKNOWN; UNKNOWN is fail-closed */
- int plat_store_save(uint32_t obj, const void *src, uint32_t len);   /* 0 = ok; -8: the pool is full (nothing written) */
 diff --git a/tests/bt/bt_avdtp_test.c b/tests/bt/bt_avdtp_test.c
 index 025377d..ebf8d05 100644
 --- a/tests/bt/bt_avdtp_test.c
