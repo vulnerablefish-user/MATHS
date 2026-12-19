@@ -47,23 +47,6 @@ jobs:
           git -C fm1-base apply ../patches/fm1-base.patch
           git -C fm1-base/bsp apply ../../patches/felucca-bsp.patch
 
-      - name: Diagnose host preprocessor
-        working-directory: fm1-base
-        run: |
-          echo "Host preprocessor diagnostic (same include-directory order as build_host)"
-          if cc -E -H -std=c99 -DPLAT_HOST \
-              -Idevice -Iinclude -Ilib -I.. -I../build/gen \
-              host/plat_host.c -o /tmp/plat_host.i 2>/tmp/plat_host.includes; then
-            echo "Selected plat.h include(s):"
-            grep 'plat.h' /tmp/plat_host.includes || true
-            echo "Preprocessed storage declarations and call sites:"
-            grep -n -E 'PLAT_STORE_EMPTY|PLAT_STORE_PRESENT|plat_store_status|slot_inventory_classify' \
-              /tmp/plat_host.i | head -60 || true
-          else
-            echo "Preprocessor diagnostic failed; continuing to the normal host build."
-            cat /tmp/plat_host.includes || true
-          fi
-
       - name: Build host simulator
         working-directory: fm1-base
         run: python tools/build.py .. --host
