@@ -3002,9 +3002,10 @@ static void edit_param(int id, int32_t det)
         ui.pend_id = id;
         ui.pend_v = nv;
         ui.pend_t = plat_ms();
-    } else {
-        cmd(C_PARAM, 0, (uint32_t)id, nv, 0);
+        song_runtime_claim_param((unsigned)id);
+    } else if (cmd(C_PARAM, 0, (uint32_t)id, nv, 0)) {
         S.target[id] = nv;               /* (the render writes the same: the screen shows it at once) */
+        song_runtime_claim_param((unsigned)id);
     }
     scene_cur = 0xFF;
 }
@@ -3024,10 +3025,12 @@ static void edit_item(int it, int32_t det)
         int next = (int)S.pulse_seed + (det > 0 ? 1 : -1);
         if (next < 1) next = 255;
         if (next > 255) next = 1;
-        S.pulse_seed = (uint8_t)next;
-        cmd(C_PULSES, (uint32_t)S.pulse_seed, 0, 0.0f, 0);
-        scene_cur = 0xFF;
-        item_say(it);
+        if (cmd(C_PULSES, (uint32_t)next, 0, 0.0f, 0)) {
+            S.pulse_seed = (uint8_t)next;
+            song_runtime_claim_pulse_seed();
+            scene_cur = 0xFF;
+            item_say(it);
+        }
         return;
     }
     if (it < NUM_PARAMS) {
@@ -3041,8 +3044,10 @@ static void edit_item(int it, int32_t det)
         int k = it >= V_HH_NOISE_AMOUNT ? 1 : 0;
         int field = (it - (k ? V_HH_NOISE_AMOUNT : V_SN_NOISE_AMOUNT));
         int next = clamp((int)noise_ui[k][field] + (int)det, 0, 255);
-        if (next != noise_ui[k][field] && cmd(C_NOISE, (uint32_t)k, (uint32_t)field, 0.0f, (uint32_t)next))
+        if (next != noise_ui[k][field] && cmd(C_NOISE, (uint32_t)k, (uint32_t)field, 0.0f, (uint32_t)next)) {
             noise_ui[k][field] = (uint8_t)next;
+            song_runtime_claim_noise((unsigned)k, (unsigned)field);
+        }
         break;
     }
     case V_SPLIT_POINT:
@@ -3790,11 +3795,16 @@ static void perf_key(int pk, int down)
         app_say("Latch", ui.latch ? "On: keys hold" : "Off");
         break;
     }
-    case PK_MBANK: case PK_MPAD:
-        ui.mute[pk - PK_MBANK] = !ui.mute[pk - PK_MBANK];
-        cmd(C_LAYER, (uint32_t)(pk - PK_MBANK), 0, ui.mute[pk - PK_MBANK] ? 0.0f : 1.0f, 0);
-        app_say(pk == PK_MBANK ? "Layer 1" : "Layer 2", ui.mute[pk - PK_MBANK] ? "Muted" : "On");
+    case PK_MBANK: case PK_MPAD: {
+        unsigned layer = (unsigned)(pk - PK_MBANK);
+        int muted = !ui.mute[layer];
+        if (cmd(C_LAYER, layer, 0, muted ? 0.0f : 1.0f, 0)) {
+            ui.mute[layer] = (uint8_t)muted;
+            song_runtime_claim_layer(layer);
+            app_say(pk == PK_MBANK ? "Layer 1" : "Layer 2", muted ? "Muted" : "On");
+        }
         break;
+    }
     case PK_MSEQ:
         ui.mute[2] = !ui.mute[2];
         cmd(C_MUTESEQ, ui.mute[2], 0, 0.0f, 0);
@@ -4605,14 +4615,16 @@ static void encoders_in(void)
             if (d) {
                 char t[48];
                 float v = fm_clampf(S.macro[k] + (float)d * 0.03f, -1.0f, 1.0f);
-                cmd(C_MACRO, k, 0, v, 0);
-                S.macro[k] = v;
-                mo.knob_dirty |= (uint8_t)(1u << k);   /* (MIDI out: a knob you turned) */
-                int_text((int32_t)(v * 100.0f), t);
-                text_cat(t, "  ");
-                macro_targets((int)k, t + strlen_(t), (int)sizeof t - (int)strlen_(t));
-                app_say(knob_name((int)k), t);
-                ui.edit_t[k] = plat_ms();
+                if (cmd(C_MACRO, k, 0, v, 0)) {
+                    S.macro[k] = v;
+                    song_runtime_claim_macro((unsigned)k);
+                    mo.knob_dirty |= (uint8_t)(1u << k);   /* (MIDI out: a knob you turned) */
+                    int_text((int32_t)(v * 100.0f), t);
+                    text_cat(t, "  ");
+                    macro_targets((int)k, t + strlen_(t), (int)sizeof t - (int)strlen_(t));
+                    app_say(knob_name((int)k), t);
+                    ui.edit_t[k] = plat_ms();
+                }
             }
         }
         if (e[EN_SELECT]) {
