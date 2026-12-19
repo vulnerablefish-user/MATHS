@@ -40,6 +40,7 @@ static void test_phrase_lengths_and_global_grid(void)
     (void)update(&d, 0u, 1, &s, 1, 0); /* two-bar phrase */
     assert(update(&d, 1u, 1, &s, 1, 0) & SONG_OPP_BAR_BOUNDARY);
     assert(update(&d, 2u, 1, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 2u);
 
     song_opportunity_detector_init(&d);
     (void)update(&d, 0u, 2, &s, 1, 0); /* three-bar phrase */
@@ -50,6 +51,50 @@ static void test_phrase_lengths_and_global_grid(void)
     song_opportunity_detector_init(&d);
     (void)update(&d, 3u, 3, &s, 1, 0); /* four-bar phrase; global phase */
     assert(update(&d, 4u, 3, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+}
+
+static void test_phrase_completion_is_relative_to_instance_start(void)
+{
+    song_opportunity_detector_t d;
+    song_section_context_t s = section_make(0u, 0u, 12u, 0u);
+    song_opportunity_detector_init(&d);
+
+    /* A two-bar phrase begins off the global bar-zero grid at bar five. */
+    (void)update(&d, 5u, 1, &s, 1, 0);
+    assert(d.phrase_serial == 1u && d.phrase_start_bar == 5u);
+    assert(update(&d, 6u, 1, &s, 1, 0) & SONG_OPP_BAR_BOUNDARY);
+    assert(update(&d, 7u, 1, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 7u);
+}
+
+static void test_phrase_edit_does_not_suppress_following_bar(void)
+{
+    song_opportunity_detector_t d;
+    song_section_context_t s = section_make(0u, 0u, 12u, 0u);
+    song_opportunity_detector_init(&d);
+
+    /* Change to a one-bar phrase between bar edges. */
+    (void)update(&d, 5u, 0, &s, 1, 0);
+    (void)update(&d, 5u, 1, &s, 1, 0);
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 5u);
+    assert(update(&d, 6u, 1, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+    assert(d.phrase_serial == 3u && d.phrase_start_bar == 6u);
+}
+
+static void test_phrase_edit_on_bar_boundary_starts_fresh_instance(void)
+{
+    song_opportunity_detector_t d;
+    song_section_context_t s = section_make(0u, 0u, 12u, 0u);
+    song_opportunity_detector_init(&d);
+
+    (void)update(&d, 5u, 0, &s, 1, 0);
+    /* Phrase changes on the same poll that observes the next bar. */
+    assert(!(update(&d, 6u, 1, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED));
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 6u);
+    assert(!(update(&d, 7u, 1, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED));
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 6u);
+    assert(update(&d, 8u, 1, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+    assert(d.phrase_serial == 3u && d.phrase_start_bar == 8u);
 }
 
 static void test_one_bar_phrase_completes_each_bar(void)
@@ -69,7 +114,22 @@ static void test_phrase_change_does_not_fake_completion(void)
     song_opportunity_detector_init(&d);
     (void)update(&d, 0u, 1, &s, 1, 0);
     assert(!(update(&d, 2u, 2, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED));
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 2u);
     assert(update(&d, 3u, 2, &s, 1, 0) & SONG_OPP_BAR_BOUNDARY);
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 2u);
+}
+
+static void test_phrase_change_starts_new_instance_immediately(void)
+{
+    song_opportunity_detector_t d;
+    song_section_context_t s = section_make(0u, 0u, 8u, 0u);
+    song_opportunity_detector_init(&d);
+    (void)update(&d, 5u, 1, &s, 1, 0);
+    assert(d.phrase_serial == 1u && d.phrase_start_bar == 5u);
+    (void)update(&d, 5u, 2, &s, 1, 0);
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 5u);
+    assert(!(update(&d, 6u, 2, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED));
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 5u);
 }
 
 static void test_discontinuity_resynchronises(void)
@@ -83,6 +143,7 @@ static void test_discontinuity_resynchronises(void)
     assert(e & SONG_OPP_TRANSPORT_RESYNC);
     assert(!(e & SONG_OPP_BAR_BOUNDARY));
     assert(!(e & SONG_OPP_PHRASE_COMPLETED));
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 13u);
     e = update(&d, 14u, 1, &s, 1, 0);
     assert(e & SONG_OPP_BAR_BOUNDARY);
 }
@@ -123,8 +184,12 @@ static void test_busy_stop_and_reentry(void)
 int main(void)
 {
     test_phrase_lengths_and_global_grid();
+    test_phrase_completion_is_relative_to_instance_start();
+    test_phrase_edit_does_not_suppress_following_bar();
+    test_phrase_edit_on_bar_boundary_starts_fresh_instance();
     test_one_bar_phrase_completes_each_bar();
     test_phrase_change_does_not_fake_completion();
+    test_phrase_change_starts_new_instance_immediately();
     test_discontinuity_resynchronises();
     test_section_entry_and_final_bar_once();
     test_busy_stop_and_reentry();

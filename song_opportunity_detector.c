@@ -17,6 +17,14 @@ void song_opportunity_detector_init(song_opportunity_detector_t *d)
         detector_clear(d);
 }
 
+static void detector_begin_phrase(song_opportunity_detector_t *d, uint32_t bar)
+{
+    ++d->phrase_serial;
+    if (d->phrase_serial == 0u)
+        ++d->phrase_serial;
+    d->phrase_start_bar = bar;
+}
+
 static void detector_remember_section(song_opportunity_detector_t *d,
                                       const song_section_context_t *s)
 {
@@ -54,6 +62,8 @@ uint32_t song_opportunity_detector_update(song_opportunity_detector_t *d,
         d->phrase_index = (uint8_t)(in->phrase_index >= 0 &&
                                     in->phrase_index < SONG_PHRASE_COUNT ?
                                     in->phrase_index : 0);
+        d->phrase_serial = 1u;
+        d->phrase_start_bar = in->bar;
         if (!in->scene_busy && in->section && in->section->active) {
             detector_remember_section(d, in->section);
             events |= SONG_OPP_SECTION_ENTERED;
@@ -70,22 +80,29 @@ uint32_t song_opportunity_detector_update(song_opportunity_detector_t *d,
                      (d->phrase_index != 0u) :
                      (d->phrase_index != (uint8_t)in->phrase_index);
 
+    /* A phrase-type edit establishes a new instance immediately. If it is
+       observed on the same poll as a bar advance, anchoring at in->bar means
+       the new instance has not yet completed a bar. */
     if (phrase_changed)
-        d->phrase_change_pending = 1u;
+        detector_begin_phrase(d, in->bar);
 
     if (in->bar == d->last_bar + 1u) {
+        uint8_t length = song_phrase_length((int)d->phrase_index);
+        uint32_t bars_in_phrase = in->bar - d->phrase_start_bar;
+
         events |= SONG_OPP_BAR_BOUNDARY;
-        /* A phrase edit/morph may happen between bar boundaries. Suppress the
-           first completion after observing it, even if the edit and boundary
-           arrive in different application-loop polls. */
-        if (!d->phrase_change_pending) {
-            uint8_t length = song_phrase_length((int)d->phrase_index);
-            if (((d->last_bar + 1u) % (uint32_t)length) == 0u)
-                events |= SONG_OPP_PHRASE_COMPLETED;
+        /* Measure completion from this phrase instance's own start, not
+           from the transport's global bar-zero grid. A phrase edit observed
+           on this same poll starts at in->bar, so it cannot complete here. */
+        if (bars_in_phrase >= (uint32_t)length) {
+            events |= SONG_OPP_PHRASE_COMPLETED;
+            detector_begin_phrase(d, in->bar);
         }
-        d->phrase_change_pending = 0u;
     } else if (in->bar != d->last_bar) {
         events |= SONG_OPP_TRANSPORT_RESYNC;
+        /* A jump/reposition starts a fresh context, never a completion. */
+        if (!phrase_changed)
+            detector_begin_phrase(d, in->bar);
     }
 
     d->last_bar = in->bar;

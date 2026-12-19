@@ -24,11 +24,12 @@ typedef struct {
 typedef struct {
     uint8_t initialized;
     uint8_t phrase_index;
-    uint8_t phrase_change_pending;
     uint8_t section_active;
     uint8_t section_index;
     uint8_t section_end_reported;
     uint32_t last_bar;
+    uint32_t phrase_serial;       /* identity of the current phrase instance */
+    uint32_t phrase_start_bar;    /* absolute bar where this instance began */
 } song_opportunity_detector_t;
 
 void song_opportunity_detector_init(song_opportunity_detector_t *detector);
