@@ -277,7 +277,8 @@ typedef enum {
 } song_gesture_runtime_state_t;
 
 typedef struct {
-    uint32_t token;
+    uint32_t token;             /* Director/scheduler reservation token */
+    uint32_t audio_ack_id;      /* independent audio-command correlation ID */
     uint32_t project_generation;
     uint32_t start_bar;
     uint32_t discontinuity;
@@ -334,6 +335,13 @@ typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
 static cmd_t q[QN];
 static volatile uint32_t q_w, q_r;
+/* Stage 10F-B: one tagged autonomous parameter command at a time. The audio
+ * interrupt publishes only commands it actually applies; main-loop cancellation
+ * invalidates a still-queued ID under the platform IRQ lock. */
+static uint32_t song_audio_ack_next_id;
+static volatile uint32_t song_audio_ack_applied_id;
+static volatile uint32_t song_audio_ack_invalidated_id;
+static volatile uint32_t song_audio_ack_skipped_id;
 
 static int cmd(uint8_t op, uint32_t a, uint32_t b, float f, uint32_t u)
 {
@@ -364,7 +372,18 @@ static void drain(void)                  /* audio interrupt, start of a block */
     while (q_r != q_w) {
         const cmd_t *c = &q[q_r % QN];
         switch (c->op) {
-        case C_PARAM: synth_set_param(&S, c->b, c->f); break;
+        case C_PARAM:
+            if (!c->u || c->u != song_audio_ack_invalidated_id) {
+                synth_set_param(&S, c->b, c->f);
+                if (c->u) {
+                    BARRIER();
+                    song_audio_ack_applied_id = c->u;
+                }
+            } else {
+                BARRIER();
+                song_audio_ack_skipped_id = c->u;
+            }
+            break;
         case C_MACRO: synth_set_macro(&S, c->a, c->f); break;
         case C_ROLL: synth_roll_begin(&S, c->u, c->f, c->b); break;   /* (a part a block: synth_roll_step) */
         case C_MUTATE: synth_mutate(&S, c->f); break;
@@ -1191,13 +1210,112 @@ static uint8_t slot_inventory_classify(int slot)
     return SLOT_INVALID;
 }
 
+/* Resolve the audio-thread acknowledgement on the main loop. A queued command
+ * becomes ACTIVE only after synth_set_param() has returned in drain(). If the
+ * scheduler has already requested cancellation, the applied decision is committed
+ * and the reservation is released through the cancellation handshake instead. */
+static int song_runtime_process_audio_ack(void)
+{
+    uint32_t applied, token;
+    int completed;
+
+    uint32_t skipped;
+    plat_irq_lock();
+    applied = song_audio_ack_applied_id;
+    skipped = song_audio_ack_skipped_id;
+    if (skipped && skipped == song_audio_ack_invalidated_id) {
+        song_audio_ack_invalidated_id = 0u;
+        song_audio_ack_skipped_id = 0u;
+        BARRIER();
+    }
+    plat_irq_unlock();
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_QUEUED ||
+        !song_runtime_gesture.audio_ack_id)
+        return 0;
+    if (applied != song_runtime_gesture.audio_ack_id)
+        return 0;
+
+    token = song_runtime_gesture.token;
+    if (!token)
+        return 0;
+
+    /* Retire the scheduler reservation before committing the Director. Both
+     * operations run on the main loop, so the scheduler preconditions cannot
+     * change between the acknowledgement read and this completion attempt. If
+     * completion nevertheless fails, release whichever reservation remains;
+     * the audio change has happened, so retain it as ACTIVE either way. */
+    if (song_runtime_scheduler.cancel_requested)
+        completed = song_scheduler_cancel_confirm(&song_runtime_scheduler, token);
+    else
+        completed = song_scheduler_finish(&song_runtime_scheduler, token);
+    if (completed) {
+        if (!song_gesture_director_commit(&song_runtime_director, token))
+            (void)song_gesture_director_cancel(&song_runtime_director, token);
+    } else {
+        song_scheduler_result_t cancel_result;
+        if (song_scheduler_cancel(&song_runtime_scheduler, &cancel_result) &&
+            cancel_result.cancelled) {
+            (void)song_gesture_director_cancel(&song_runtime_director, token);
+            (void)song_scheduler_cancel_confirm(&song_runtime_scheduler, token);
+        } else {
+            (void)song_gesture_director_cancel(&song_runtime_director, token);
+        }
+    }
+
+    plat_irq_lock();
+    if (song_audio_ack_applied_id == applied)
+        song_audio_ack_applied_id = 0u;
+    plat_irq_unlock();
+    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_ACTIVE;
+    return 1;
+}
+
+/* Invalidate only a command which has not reached the synth. The IRQ lock makes
+ * the applied-ID check and invalidation atomic with respect to drain(). */
+static int song_runtime_invalidate_queued(uint32_t token)
+{
+    uint32_t applied, ack_id;
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_QUEUED ||
+        song_runtime_gesture.token != token)
+        return 1;
+
+    (void)song_runtime_process_audio_ack();
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_QUEUED)
+        return 0; /* It was applied; acknowledgement processing owns the commit. */
+
+    ack_id = song_runtime_gesture.audio_ack_id;
+    plat_irq_lock();
+    applied = song_audio_ack_applied_id;
+    if (applied != ack_id) {
+        song_audio_ack_invalidated_id = ack_id;
+        BARRIER();
+    }
+    plat_irq_unlock();
+    if (applied == ack_id) {
+        (void)song_runtime_process_audio_ack();
+        return 0;
+    }
+    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    song_runtime_gesture.audio_ack_id = 0u;
+    return 1;
+}
+
 /* Cancel the single outstanding scheduler reservation before changing project identity.
  * The scheduler is cleared only after the Director confirms cancellation. */
 static int song_runtime_cancel_pending(void)
 {
     song_scheduler_result_t result;
+    (void)song_runtime_process_audio_ack();
+    /* Stage 10F-B has no restoration path yet. Never let project replacement,
+     * disarm, or a component reset erase a gesture whose audio command applied. */
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE ||
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)
+        return 0;
     if (!song_runtime_scheduler.pending)
         return 1;
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_QUEUED &&
+        !song_runtime_invalidate_queued(song_runtime_scheduler.reservation_token))
+        return !song_runtime_scheduler.pending;
     if (!song_scheduler_cancel(&song_runtime_scheduler, &result) || !result.cancelled)
         return 0;
     if (!song_gesture_director_cancel(&song_runtime_director, result.cancel_token))
@@ -1212,8 +1330,12 @@ static void song_runtime_cancel_conflicting_pending(void)
     song_scheduler_result_t result;
     uint32_t token;
 
+    (void)song_runtime_process_audio_ack();
     if (!song_gesture_director_find_conflicting_pending(
             &song_runtime_director, &song_runtime_ownership, &token))
+        return;
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_QUEUED &&
+        !song_runtime_invalidate_queued(token))
         return;
     if (!song_scheduler_cancel(&song_runtime_scheduler, &result) ||
         !result.cancelled || result.cancel_token != token)
@@ -1474,24 +1596,53 @@ static int song_runtime_filter_target_valid(
            !pending->targets.pulse_seed;
 }
 
-/* A scheduler start is committed only after the normal command queue accepts
- * the action. Queue rejection or failed validation releases both reservations. */
+/* Queue the validated action, but defer Director commit and scheduler finish
+ * until the audio thread confirms that the parameter command was applied.
+ * Queue rejection or failed validation releases both reservations. */
 static int song_runtime_execute_ready(const song_scheduler_result_t *result)
 {
     song_gesture_pending_decision_t pending;
-    uint32_t token;
+    song_clock_snapshot_t clock;
+    uint32_t token, ack_id;
     int accepted = 0;
 
     if (!result || !result->start_ready)
         return 1;
     token = result->start_token;
     if (token && result->candidate_id &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
-        song_runtime_filter_target_valid(&pending)) {
-        /* Recheck player ownership immediately before enqueueing. */
-        if (!song_runtime_has_param(P_FLT_CUT))
-            accepted = cmd(C_PARAM, 0u, P_FLT_CUT, pending.target_value, 0u);
+        song_runtime_filter_target_valid(&pending) &&
+        !song_runtime_has_param(P_FLT_CUT) &&
+        song_audio_ack_invalidated_id == 0u) {
+        /* Reserve the runtime record before publishing q_w: the audio ISR may
+         * consume the command as soon as cmd() exposes it. */
+        ack_id = ++song_audio_ack_next_id;
+        if (!ack_id) ack_id = ++song_audio_ack_next_id;
+        song_audio_ack_applied_id = 0u;
+        song_audio_ack_skipped_id = 0u;
+        song_clock_read(&clock);
+        memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+        song_runtime_gesture.token = token;
+        song_runtime_gesture.audio_ack_id = ack_id;
+        song_runtime_gesture.project_generation = song_runtime_generation;
+        song_runtime_gesture.start_bar = clock.bar;
+        song_runtime_gesture.discontinuity = clock.discontinuity;
+        song_runtime_gesture.phrase_serial = song_runtime_scheduler.phrase_serial;
+        song_runtime_gesture.candidate_id = pending.candidate_id;
+        song_runtime_gesture.target_param_id = pending.target_param_id;
+        song_runtime_gesture.section_index = song_runtime_scheduler.section_index;
+        song_runtime_gesture.duration_bars = 4u;
+        song_runtime_gesture.return_value = S.target[P_FLT_CUT];
+        song_runtime_gesture.target_value = pending.target_value;
+        song_runtime_gesture.start_tau = clock.tau;
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_QUEUED;
+        accepted = cmd(C_PARAM, 0u, P_FLT_CUT, pending.target_value, ack_id);
+        if (!accepted) {
+            memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+            song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+        }
     }
 
     if (!accepted) {
@@ -1503,9 +1654,9 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
             return 0;
         return song_scheduler_cancel_confirm(&song_runtime_scheduler, token);
     }
-    if (!song_gesture_director_commit(&song_runtime_director, token))
-        return 0;
-    return song_scheduler_finish(&song_runtime_scheduler, token);
+    /* Do not commit the Director or finish the reservation here. The audio
+     * thread's acknowledgement is the execution boundary for both operations. */
+    return 1;
 }
 
 /* Main-loop Stage 10E integration: one bounded candidate exercises the reusable
@@ -1527,6 +1678,7 @@ static void song_runtime_director_tick(void)
         selected_project != song_runtime_slot)
         return;
 
+    (void)song_runtime_process_audio_ack();
     memset(&grid, 0, sizeof grid);
     memset(&input, 0, sizeof input);
     memset(&prepared, 0, sizeof prepared);
@@ -1591,6 +1743,12 @@ static void song_runtime_director_tick(void)
                                &grid, &scheduler_result))
         return;
     if (scheduler_result.cancelled) {
+        (void)song_runtime_process_audio_ack();
+        if (!song_runtime_scheduler.pending)
+            return;
+        if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_QUEUED &&
+            !song_runtime_invalidate_queued(scheduler_result.cancel_token))
+            return;
         if (!song_gesture_director_cancel(&song_runtime_director,
                                           scheduler_result.cancel_token))
             return;
