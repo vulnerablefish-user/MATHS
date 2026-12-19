@@ -1705,6 +1705,36 @@ static void song_runtime_cancel_active_gesture(void)
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_RESTORING;
 }
 
+/* Stage 10F-E: restore the captured pilot target only while this project still
+ * owns it. A full command queue leaves RESTORING intact for the next main-loop
+ * tick; accepting the ordinary C_PARAM command makes later player edits win by
+ * normal FIFO ordering. */
+static int song_runtime_restore_active_gesture(void)
+{
+    unsigned id;
+
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING)
+        return 1;
+    if (!song_runtime_armed || selected_project < 0 ||
+        selected_project != song_runtime_slot ||
+        song_runtime_gesture.project_generation != song_runtime_generation ||
+        !song_runtime_gesture.owns_target ||
+        song_runtime_gesture.target_param_id != P_FLT_CUT) {
+        memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+        return 1;
+    }
+
+    id = song_runtime_gesture.target_param_id;
+    if (!cmd(C_PARAM, 0u, id, song_runtime_gesture.return_value, 0u))
+        return 0;
+
+    S.target[id] = song_runtime_gesture.return_value;
+    memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    return 1;
+}
+
 /* Main-loop Stage 10E integration: one bounded candidate exercises the reusable
  * decision payload and execution boundary. Further gesture types are not yet enabled. */
 static void song_runtime_director_tick(void)
@@ -1720,6 +1750,12 @@ static void song_runtime_director_tick(void)
     song_gesture_candidate_t candidate;
     uint8_t section_budget[SONG_BUDGET_CLASS_COUNT];
 
+    /* Restoration must run before transport/Director processing and before
+     * the ordinary armed-project guard, so cancellation cannot strand it. */
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING) {
+        (void)song_runtime_restore_active_gesture();
+        return;
+    }
     if (!song_runtime_armed || selected_project < 0 ||
         selected_project != song_runtime_slot)
         return;
@@ -1745,8 +1781,6 @@ static void song_runtime_director_tick(void)
         song_runtime_cancel_active_gesture();
         return;
     }
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)
-        return;
     (void)song_grid_update(&song_runtime_grid, clock.transport,
                            clock.bar, clock.tau, clock.discontinuity, &grid);
 
@@ -1796,8 +1830,6 @@ static void song_runtime_director_tick(void)
         song_runtime_cancel_active_gesture();
         return;
     }
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)
-        return;
     memcpy(candidate.objective_level, prepared.section.objectives,
            sizeof candidate.objective_level);
 
