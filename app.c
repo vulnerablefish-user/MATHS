@@ -1220,6 +1220,139 @@ static int song_runtime_disarm(void)
     return 1;
 }
 
+/* Initial tuning estimates for a four-bar Blueprint section.
+ * These are weighted ceilings, not event quotas. Unused capacity is intentional. */
+static const uint8_t song_runtime_four_bar_budget[SONG_BUDGET_CLASS_COUNT] = {
+    2u, /* Structural */
+    4u, /* Development */
+    8u  /* Detail */
+};
+
+/* Scale the agreed four-bar baseline to the actual Blueprint section length.
+ * Round up so short sections retain some room for meaningful gestures. */
+static void song_runtime_section_budget_for_bar(
+    const song_project_t *project, uint8_t bar,
+    uint8_t limits[SONG_BUDGET_CLASS_COUNT])
+{
+    unsigned i, budget_class;
+
+    if (!limits)
+        return;
+    memset(limits, 0, SONG_BUDGET_CLASS_COUNT);
+    if (!project)
+        return;
+
+    for (i = 0u; i < project->section_count; ++i) {
+        const song_project_section_t *section = &project->sections[i];
+        unsigned start = section->start_bar;
+        unsigned end = start + section->length_bars;
+        unsigned length = section->length_bars;
+
+        if ((unsigned)bar < start || (unsigned)bar >= end)
+            continue;
+
+        for (budget_class = 0u;
+             budget_class < SONG_BUDGET_CLASS_COUNT; ++budget_class) {
+            unsigned scaled =
+                ((unsigned)song_runtime_four_bar_budget[budget_class] * length + 3u) / 4u;
+            limits[budget_class] = (uint8_t)(scaled > 255u ? 255u : scaled);
+        }
+        return;
+    }
+}
+
+/* Main-loop Stage 10C integration. The candidate catalogue and execution
+ * adapter are deliberately absent at this stage, so evaluation is no-action
+ * until real candidates are connected by the later event-runtime stage. */
+static void song_runtime_director_tick(void)
+{
+    song_clock_snapshot_t clock;
+    song_grid_result_t grid;
+    song_gesture_director_input_t input;
+    song_gesture_director_prepared_t prepared;
+    song_gesture_director_result_t decision;
+    song_scheduler_context_t scheduler_context;
+    song_scheduler_result_t scheduler_result;
+    song_scheduler_decision_t scheduler_decision;
+    uint8_t section_budget[SONG_BUDGET_CLASS_COUNT];
+
+    if (!song_runtime_armed || selected_project < 0 ||
+        selected_project != song_runtime_slot)
+        return;
+
+    memset(&grid, 0, sizeof grid);
+    memset(&input, 0, sizeof input);
+    memset(&prepared, 0, sizeof prepared);
+    memset(&decision, 0, sizeof decision);
+    memset(&scheduler_context, 0, sizeof scheduler_context);
+    memset(&scheduler_result, 0, sizeof scheduler_result);
+    memset(&scheduler_decision, 0, sizeof scheduler_decision);
+
+    song_clock_read(&clock);
+    (void)song_grid_update(&song_runtime_grid, clock.transport,
+                           clock.bar, clock.tau, clock.discontinuity, &grid);
+
+    input.project = &song_project_work;
+    input.new_project = (uint8_t)!song_runtime_director.initialized;
+    input.transport_running = clock.transport;
+    input.scene_busy = (uint8_t)(scene_busy != 0);
+    input.blueprint_bar = (uint8_t)(clock.bar % SONG_PROJECT_MAX_BARS);
+    input.absolute_bar = clock.bar;
+    input.phrase_index = pint(&S, P_RH_PHRASE);
+    input.manual_scene_valid = 0u;
+    input.manual_scene = 0u;
+    song_runtime_section_budget_for_bar(&song_project_work,
+                                        input.blueprint_bar, section_budget);
+    input.section_budget_limits = section_budget;
+    input.candidates = 0;
+    input.candidate_count = 0u;
+    input.minimum_score = 0u;
+
+    if (!song_gesture_director_prepare(&song_runtime_director, &input,
+                                       &prepared))
+        return;
+
+    scheduler_context.transport_running = input.transport_running;
+    scheduler_context.section_active = prepared.section_valid;
+    scheduler_context.section_index = prepared.section.section_index;
+    scheduler_context.phrase_serial = prepared.phrase_serial;
+    scheduler_context.discontinuity = clock.discontinuity;
+    scheduler_context.project_generation = song_runtime_generation;
+
+    /* Cancellation must be acknowledged by the Director before section
+     * bookkeeping can invalidate or replace its reservation. */
+    if (!song_scheduler_update(&song_runtime_scheduler, &scheduler_context,
+                               &grid, &scheduler_result))
+        return;
+    if (scheduler_result.cancelled) {
+        if (!song_gesture_director_cancel(&song_runtime_director,
+                                          scheduler_result.cancel_token))
+            return;
+        if (!song_scheduler_cancel_confirm(&song_runtime_scheduler,
+                                           scheduler_result.cancel_token))
+            return;
+    }
+
+    if (!song_gesture_director_evaluate(&song_runtime_director, &input,
+                                        &prepared, &decision))
+        return;
+
+    if (decision.has_decision) {
+        scheduler_decision.valid = 1u;
+        scheduler_decision.candidate_id = decision.candidate_id;
+        scheduler_decision.reservation_token = decision.reservation_token;
+        if (!song_scheduler_accept(&song_runtime_scheduler,
+                                   &scheduler_decision, &scheduler_context,
+                                   &grid, &scheduler_result)) {
+            (void)song_gesture_director_cancel(&song_runtime_director,
+                                               decision.reservation_token);
+        }
+    }
+
+    /* No start/commit is performed here. Stage 10E/10G must connect the
+     * scheduler's start_ready result to a real execution primitive first. */
+}
+
 static void slot_inventory_rebuild(void)
 {
     int slot;
@@ -6550,7 +6683,7 @@ void app_frame(void)
         ui.redraw = 1;
     }
     input();
-    song_tick();
+    song_runtime_director_tick();
     ann_tick(now);
     /* C_SCENE changes S.macro on the audio thread; redraw only after that update is complete. */
     if (scene_redraw_pending && !scene_busy) {
