@@ -39,29 +39,42 @@
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
 
-/* Stage 10C: coherent clock view shared by the DSP render ISR and main loop. */
+/* Stage 10C: coherent clock view shared by the DSP render ISR and main loop.
+ * The ISR is the sole writer. An odd sequence means publication is in progress;
+ * the main-loop reader retries if an interrupt overlaps its copy. */
+static volatile uint32_t song_clock_seq;
 static volatile song_clock_snapshot_t song_clock_snapshot;
 
-/* Called from the render path after the DSP block has completed. */
+/* Called from the render path after the DSP block has completed. Never waits. */
 static void song_clock_publish(void)
 {
+    ++song_clock_seq;                 /* odd: publication in progress */
+    __asm__ volatile("" ::: "memory");
     song_clock_snapshot.bar = S.meter.bar;
     song_clock_snapshot.tau = S.meter.tau;
     song_clock_snapshot.transport = (uint8_t)(S.transport != 0);
     song_clock_snapshot.discontinuity = S.clock_generation;
+    __asm__ volatile("" ::: "memory");
+    ++song_clock_seq;                 /* even: complete snapshot */
 }
 
-/* Main-loop reader: the short critical section prevents an ISR tearing the snapshot. */
+/* Main-loop reader: retry if the audio interrupt publishes during the copy. */
 void song_clock_read(song_clock_snapshot_t *out)
 {
-    uint32_t irq_state;
+    uint32_t before, after;
     if (!out) return;
-    irq_state = plat_irq_save();
-    out->bar = song_clock_snapshot.bar;
-    out->tau = song_clock_snapshot.tau;
-    out->transport = song_clock_snapshot.transport;
-    out->discontinuity = song_clock_snapshot.discontinuity;
-    plat_irq_restore(irq_state);
+    for (;;) {
+        before = song_clock_seq;
+        if (before & 1u) continue;
+        __asm__ volatile("" ::: "memory");
+        out->bar = song_clock_snapshot.bar;
+        out->tau = song_clock_snapshot.tau;
+        out->transport = song_clock_snapshot.transport;
+        out->discontinuity = song_clock_snapshot.discontinuity;
+        __asm__ volatile("" ::: "memory");
+        after = song_clock_seq;
+        if (before == after && !(after & 1u)) return;
+    }
 }
 /* Main-loop mirror of the shared Sequence settings; Synth is updated through the command queue. */
 static uint8_t seq_formula_ui, seq_voicing_ui;
