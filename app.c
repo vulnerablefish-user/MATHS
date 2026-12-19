@@ -1175,6 +1175,24 @@ static int song_runtime_cancel_pending(void)
     return song_scheduler_cancel_confirm(&song_runtime_scheduler, result.cancel_token);
 }
 
+/* A newly accepted player edit takes precedence over an already reserved gesture.
+ * Keep the scheduler's request/Director-release/acknowledgement ordering. */
+static void song_runtime_cancel_conflicting_pending(void)
+{
+    song_scheduler_result_t result;
+    uint32_t token;
+
+    if (!song_gesture_director_find_conflicting_pending(
+            &song_runtime_director, &song_runtime_ownership, &token))
+        return;
+    if (!song_scheduler_cancel(&song_runtime_scheduler, &result) ||
+        !result.cancelled || result.cancel_token != token)
+        return;
+    if (!song_gesture_director_cancel(&song_runtime_director, token))
+        return;
+    (void)song_scheduler_cancel_confirm(&song_runtime_scheduler, token);
+}
+
 /* Generic indexed-bit helpers keep ownership claims bounded and allocation-free. */
 static inline void song_runtime_ownership_claim(uint32_t *bits, unsigned count,
                                                unsigned index)
@@ -1196,6 +1214,7 @@ static inline int song_runtime_ownership_has(const uint32_t *bits, unsigned coun
 static inline void song_runtime_claim_param(unsigned id)
 {
     song_runtime_ownership_claim(song_runtime_ownership.param, NUM_PARAMS, id);
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_param(unsigned id)
@@ -1207,6 +1226,7 @@ static inline void song_runtime_claim_macro(unsigned id)
 {
     if (id < NUM_MACRO)
         song_runtime_ownership.macro_mask |= (uint8_t)(1u << id);
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_macro(unsigned id)
@@ -1219,6 +1239,7 @@ static inline void song_runtime_claim_layer(unsigned id)
 {
     if (id < NUM_LAYERS)
         song_runtime_ownership.layer_mask |= (uint8_t)(1u << id);
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_layer(unsigned id)
@@ -1231,6 +1252,7 @@ static inline void song_runtime_claim_noise(unsigned noise, unsigned field)
 {
     if (noise < 2u && field < 3u)
         song_runtime_ownership.noise_mask[noise] |= (uint8_t)(1u << field);
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_noise(unsigned noise, unsigned field)
@@ -1242,6 +1264,7 @@ static inline int song_runtime_has_noise(unsigned noise, unsigned field)
 static inline void song_runtime_claim_mod_route(unsigned route)
 {
     song_runtime_ownership_claim(song_runtime_ownership.mod_route, MOD_SLOTS, route);
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_mod_route(unsigned route)
@@ -1253,6 +1276,7 @@ static inline void song_runtime_claim_mod_bypass(unsigned route)
 {
     if (route < 8u)
         song_runtime_ownership.mod_bypass_mask |= (uint8_t)(1u << route);
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_mod_bypass(unsigned route)
@@ -1269,6 +1293,7 @@ static inline void song_runtime_claim_seq_setting(unsigned setting, unsigned lay
         song_runtime_ownership.seq_setting_mask |= 1u << 1;
     else if (setting == 2u && layer < NUM_LAYERS)
         song_runtime_ownership.seq_setting_mask |= (uint8_t)(1u << (2u + layer));
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_seq_setting(unsigned setting, unsigned layer)
@@ -1284,6 +1309,7 @@ static inline int song_runtime_has_seq_setting(unsigned setting, unsigned layer)
 static inline void song_runtime_claim_pulse_seed(void)
 {
     song_runtime_ownership.pulse_seed = 1u;
+    song_runtime_cancel_conflicting_pending();
 }
 
 static inline int song_runtime_has_pulse_seed(void)

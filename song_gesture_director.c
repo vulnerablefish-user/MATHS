@@ -295,6 +295,7 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
         pending->candidate_id = evaluator_out.candidate_id;
         pending->section_index = out->section.section_index;
         pending->section_role = out->section.role;
+        pending->targets = in->candidates[evaluator_out.candidate_index].targets;
         pending->active = 1u;
     }
 
@@ -334,6 +335,29 @@ int song_gesture_director_commit(song_gesture_director_t *d, uint32_t token)
     return song_memory_record_gesture(&d->memory, pending.candidate_id,
                                       pending.absolute_bar, pending.section_index,
                                       pending.section_role, pending.opportunities);
+}
+
+/* Inspect retained reservation footprints without changing Director state.
+ * The scheduler remains responsible for requesting and acknowledging cancellation. */
+int song_gesture_director_find_conflicting_pending(
+    const song_gesture_director_t *d,
+    const song_gesture_target_set_t *player_owned_targets,
+    uint32_t *token)
+{
+    unsigned i;
+    if (token)
+        *token = 0u;
+    if (!d || !d->initialized || !player_owned_targets || !token)
+        return 0;
+    for (i = 0u; i < SONG_BUDGET_MAX_RESERVATIONS; ++i) {
+        const song_gesture_pending_decision_t *pending = &d->pending[i];
+        if (pending->active &&
+            candidate_targets_conflict(&pending->targets, player_owned_targets)) {
+            *token = pending->token;
+            return pending->token != 0u;
+        }
+    }
+    return 0;
 }
 
 int song_gesture_director_cancel(song_gesture_director_t *d, uint32_t token)
