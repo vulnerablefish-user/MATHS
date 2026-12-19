@@ -327,17 +327,30 @@ int song_gesture_director_commit(song_gesture_director_t *d, uint32_t token)
 {
     int slot;
     song_gesture_pending_decision_t pending;
+    song_arrangement_memory_t staged_memory;
     if (!d || !d->initialized) return 0;
     slot = pending_find(d, token);
     if (slot < 0) return 0;
     pending = d->pending[(unsigned)slot];
     if (!pending.candidate_id || !pending.opportunities) return 0;
+
+    /* Stage the history update before consuming the budget reservation. The
+       memory object is self-contained, so publishing this copy is atomic at
+       the Director's transaction boundary. */
+    staged_memory = d->memory;
+    if (!song_memory_record_gesture(&staged_memory, pending.candidate_id,
+                                    pending.absolute_bar, pending.section_index,
+                                    pending.section_role, pending.opportunities))
+        return 0;
+
+    /* Budget commit validates all classes before mutating any of them. If it
+       fails, the live memory and pending decision are both left untouched. */
     if (!song_budget_commit(&d->budget, token)) return 0;
+
+    d->memory = staged_memory;
     director_clear(&d->pending[(unsigned)slot],
                    (unsigned)sizeof d->pending[(unsigned)slot]);
-    return song_memory_record_gesture(&d->memory, pending.candidate_id,
-                                      pending.absolute_bar, pending.section_index,
-                                      pending.section_role, pending.opportunities);
+    return 1;
 }
 
 /* Inspect retained reservation footprints without changing Director state.
