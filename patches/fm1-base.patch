@@ -1373,3 +1373,26 @@ index 4d4f45c..108781b 100644
 +    }
      lcd_sync();                     /* one-shots (boot, crash, UBOOT, update) finish here */
  }
+--- a/include/plat.h
++++ b/include/plat.h
+@@ -33,2 +33,5 @@
+ uint32_t plat_ms(void);
++/* Main-loop-only critical section against local interrupts. Unlock re-enables them. */
++void plat_irq_lock(void);
++void plat_irq_unlock(void);
+ uint32_t plat_buttons(void);           /* held: bit B_* */
+--- a/device/plat_fm1.c
++++ b/device/plat_fm1.c
+@@ -7,1 +7,5 @@
++/* Match the BSP input code short main-loop critical section. This lock is not nestable. */
++void plat_irq_lock(void) { (void)fm1__lock(); }
++void plat_irq_unlock(void) { fm1__unlock(0u); }
++
+ /* remote control over USB-MIDI (main_fm1.c remote_frame, tools/fm1_remote.py): buttons and keys held, turns and
+--- a/host/plat_host.c
++++ b/host/plat_host.c
+@@ -174,2 +174,4 @@
+ uint32_t plat_ms(void) { return now_ms; }
++void plat_irq_lock(void) {}
++void plat_irq_unlock(void) {}
+ uint32_t plat_buttons(void) { return held_btn | mirror_in_buttons(); }   /* (+ the host's: the mirror's remote) */

@@ -265,6 +265,19 @@ static song_project_t song_project_work __attribute__((section(".pool")));
 static song_grid_t song_runtime_grid;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
+/* Stage 10D: transient player ownership. Each bit identifies one independently
+ * owned target; this state is deliberately not part of the saved project/patch. */
+typedef struct {
+    uint32_t param[(NUM_PARAMS + 31u) / 32u];
+    uint8_t macro_mask;
+    uint8_t layer_mask;
+    uint8_t noise_mask[2];       /* amount, tone and decay for snare/hat */
+    uint32_t mod_route[(MOD_SLOTS + 31u) / 32u];
+    uint8_t mod_bypass_mask;     /* the eight bypassable modulation slots */
+    uint8_t seq_setting_mask;    /* formula, voicing, and per-layer arpeggiator */
+    uint8_t pulse_seed;
+} song_player_ownership_t;
+static song_player_ownership_t song_runtime_ownership;
 static uint32_t song_runtime_generation;
 static int8_t song_runtime_slot = -1;
 static uint8_t song_runtime_armed;
@@ -581,6 +594,7 @@ static uint32_t clk_from;                /* output mask of the MIDI clock source
 
 static volatile uint32_t midi_count;
 static volatile uint8_t midi_perf_pending; /* 1 ENV, 2 ARP, 3 SEQ, 4 LFO; consumed by app_frame */
+static volatile uint8_t song_midi_macro_claim_pending; /* ISR -> app_frame ownership handoff */
 static void midi_in(void)                /* audio interrupt: notes play the nearest node, CCs move the macros */
 {
     uint32_t pkt;
@@ -635,10 +649,14 @@ static void midi_in(void)                /* audio interrupt: notes play the near
                 synth_note(&S, nd, (float)d2 * (1.0f / 127.0f), 1);
             }
         } else if ((st & 0xF0u) == 0xB0u) {
-            if (d1 == 1u)
+            if (d1 == 1u) {
                 synth_set_macro(&S, 0, (float)d2 * (2.0f / 127.0f) - 1.0f);
-            else if (d1 >= 21u && d1 <= 24u)
-                synth_set_macro(&S, (int)(d1 - 21u), (float)d2 * (2.0f / 127.0f) - 1.0f);
+                song_midi_macro_claim_pending |= 1u;
+            } else if (d1 >= 21u && d1 <= 24u) {
+                unsigned macro = (unsigned)(d1 - 21u);
+                synth_set_macro(&S, (int)macro, (float)d2 * (2.0f / 127.0f) - 1.0f);
+                song_midi_macro_claim_pending |= (uint8_t)(1u << macro);
+            }
         }
     }
 }
@@ -1163,11 +1181,148 @@ static int song_runtime_cancel_pending(void)
     return song_scheduler_cancel_confirm(&song_runtime_scheduler, result.cancel_token);
 }
 
+/* Generic indexed-bit helpers keep ownership claims bounded and allocation-free. */
+static inline void song_runtime_ownership_claim(uint32_t *bits, unsigned count,
+                                               unsigned index)
+{
+    if (bits && index < count)
+        bits[index >> 5] |= (uint32_t)1u << (index & 31u);
+}
+
+static inline int song_runtime_ownership_has(const uint32_t *bits, unsigned count,
+                                             unsigned index)
+{
+    return bits && index < count &&
+           (bits[index >> 5] & ((uint32_t)1u << (index & 31u))) != 0u;
+}
+
+/* Target-specific API: callers use the same indices as the corresponding
+ * application commands. Sequence setting indices are formula=0, voicing=1,
+ * arpeggiator=2 (with layer supplied only for the arpeggiator). */
+static inline void song_runtime_claim_param(unsigned id)
+{
+    song_runtime_ownership_claim(song_runtime_ownership.param, NUM_PARAMS, id);
+}
+
+static inline int song_runtime_has_param(unsigned id)
+{
+    return song_runtime_ownership_has(song_runtime_ownership.param, NUM_PARAMS, id);
+}
+
+static inline void song_runtime_claim_macro(unsigned id)
+{
+    if (id < NUM_MACRO)
+        song_runtime_ownership.macro_mask |= (uint8_t)(1u << id);
+}
+
+static inline int song_runtime_has_macro(unsigned id)
+{
+    return id < NUM_MACRO &&
+           (song_runtime_ownership.macro_mask & (uint8_t)(1u << id)) != 0u;
+}
+
+static inline void song_runtime_claim_layer(unsigned id)
+{
+    if (id < NUM_LAYERS)
+        song_runtime_ownership.layer_mask |= (uint8_t)(1u << id);
+}
+
+static inline int song_runtime_has_layer(unsigned id)
+{
+    return id < NUM_LAYERS &&
+           (song_runtime_ownership.layer_mask & (uint8_t)(1u << id)) != 0u;
+}
+
+static inline void song_runtime_claim_noise(unsigned noise, unsigned field)
+{
+    if (noise < 2u && field < 3u)
+        song_runtime_ownership.noise_mask[noise] |= (uint8_t)(1u << field);
+}
+
+static inline int song_runtime_has_noise(unsigned noise, unsigned field)
+{
+    return noise < 2u && field < 3u &&
+           (song_runtime_ownership.noise_mask[noise] & (uint8_t)(1u << field)) != 0u;
+}
+
+static inline void song_runtime_claim_mod_route(unsigned route)
+{
+    song_runtime_ownership_claim(song_runtime_ownership.mod_route, MOD_SLOTS, route);
+}
+
+static inline int song_runtime_has_mod_route(unsigned route)
+{
+    return song_runtime_ownership_has(song_runtime_ownership.mod_route, MOD_SLOTS, route);
+}
+
+static inline void song_runtime_claim_mod_bypass(unsigned route)
+{
+    if (route < 8u)
+        song_runtime_ownership.mod_bypass_mask |= (uint8_t)(1u << route);
+}
+
+static inline int song_runtime_has_mod_bypass(unsigned route)
+{
+    return route < 8u &&
+           (song_runtime_ownership.mod_bypass_mask & (uint8_t)(1u << route)) != 0u;
+}
+
+static inline void song_runtime_claim_seq_setting(unsigned setting, unsigned layer)
+{
+    if (setting == 0u)
+        song_runtime_ownership.seq_setting_mask |= 1u << 0;
+    else if (setting == 1u)
+        song_runtime_ownership.seq_setting_mask |= 1u << 1;
+    else if (setting == 2u && layer < NUM_LAYERS)
+        song_runtime_ownership.seq_setting_mask |= (uint8_t)(1u << (2u + layer));
+}
+
+static inline int song_runtime_has_seq_setting(unsigned setting, unsigned layer)
+{
+    if (setting == 0u)
+        return (song_runtime_ownership.seq_setting_mask & (1u << 0)) != 0u;
+    if (setting == 1u)
+        return (song_runtime_ownership.seq_setting_mask & (1u << 1)) != 0u;
+    return setting == 2u && layer < NUM_LAYERS &&
+           (song_runtime_ownership.seq_setting_mask & (1u << (2u + layer))) != 0u;
+}
+
+static inline void song_runtime_claim_pulse_seed(void)
+{
+    song_runtime_ownership.pulse_seed = 1u;
+}
+
+static inline int song_runtime_has_pulse_seed(void)
+{
+    return song_runtime_ownership.pulse_seed != 0u;
+}
+
+/* MIDI runs in the audio interrupt. Transfer its compact macro-claim mask under
+ * the platform's short main-loop critical section; the ownership bitsets remain
+ * exclusively owned by the application context. */
+static uint8_t song_runtime_take_midi_macro_claims(void)
+{
+    uint8_t pending;
+    plat_irq_lock();
+    pending = song_midi_macro_claim_pending;
+    song_midi_macro_claim_pending = 0u;
+    plat_irq_unlock();
+    return pending;
+}
+
+static void song_runtime_clear_midi_macro_claims(void)
+{
+    plat_irq_lock();
+    song_midi_macro_claim_pending = 0u;
+    plat_irq_unlock();
+}
+
 static void song_runtime_reset_components(void)
 {
     song_grid_init(&song_runtime_grid);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
+    memset(&song_runtime_ownership, 0, sizeof song_runtime_ownership);
 }
 
 /* Explicit selection/creation is the only project-identity activation signal. */
@@ -1178,6 +1333,8 @@ static int song_runtime_activate(int slot)
     ++song_runtime_generation;
     if (!song_runtime_generation)
         ++song_runtime_generation;
+    song_runtime_armed = 0u;
+    song_runtime_clear_midi_macro_claims();
     song_runtime_reset_components();
     song_runtime_slot = (int8_t)slot;
     song_runtime_armed = 1u;
@@ -1188,9 +1345,10 @@ static int song_runtime_disarm(void)
 {
     if (!song_runtime_cancel_pending())
         return 0;
+    song_runtime_armed = 0u;
+    song_runtime_clear_midi_macro_claims();
     song_runtime_reset_components();
     song_runtime_slot = -1;
-    song_runtime_armed = 0u;
     return 1;
 }
 
@@ -5935,6 +6093,14 @@ void app_frame(void)
         if (last_bt == PLAT_BTA_STREAMING)
             app_say("Bluetooth audio", "streaming (the speaker is muted)");
         ui.redraw = 1;
+    }
+    {
+        uint8_t pending = song_runtime_take_midi_macro_claims();
+        unsigned macro;
+        if (song_runtime_armed)
+            for (macro = 0u; macro < NUM_MACRO; ++macro)
+                if (pending & (uint8_t)(1u << macro))
+                    song_runtime_claim_macro(macro);
     }
     input();
     song_runtime_director_tick();
