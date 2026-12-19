@@ -47,45 +47,22 @@ jobs:
           git -C fm1-base apply ../patches/fm1-base.patch
           git -C fm1-base/bsp apply ../../patches/felucca-bsp.patch
 
-      - name: Install temporary host preprocessor diagnostic
+      - name: Diagnose host preprocessor
         working-directory: fm1-base
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          p = Path("tools/build.py")
-          s = p.read_text(encoding="utf-8")
-          start = s.index("def build_host():")
-          end = s.index("\ndef build_web():", start)
-          part = s[start:end]
-          marker = '    r = subprocess.run(cmd, capture_output=True, text=True)'
-          lines = [
-              '    # TEMPORARY CI DIAGNOSTIC: runs after generate(), with exact host flags.',
-              '    diag_cmd = [cmd[0], "-E", "-H", *cmd[1:cmd.index("-o")], str(SRC / "host" / "plat_host.c")]',
-              '    diag = subprocess.run(diag_cmd, capture_output=True, text=True)',
-              '    print(f"host diagnostic: preprocessor exit={diag.returncode}", flush=True)',
-              '    print("host diagnostic: selected plat.h include(s):", flush=True)',
-              '    [print("  " + line, flush=True) for line in diag.stderr.splitlines() if "plat.h" in line]',
-              '    pp_lines = diag.stdout.splitlines()',
-              '    needles = ("PLAT_STORE_EMPTY", "PLAT_STORE_PRESENT", "plat_store_status", "slot_inventory_classify")',
-              '    hits = [i for i, line in enumerate(pp_lines) if any(token in line for token in needles)]',
-              '    shown = set()',
-              '    print("host diagnostic: preprocessed storage declarations/usages:", flush=True)',
-              '    for i in hits:',
-              '        for j in range(max(0, i - 2), min(len(pp_lines), i + 3)):',
-              '            if j not in shown:',
-              '                print(f"  [{j + 1}] {pp_lines[j]}", flush=True)',
-              '                shown.add(j)',
-              '    if not hits: print("  no storage API tokens found", flush=True)',
-              '    if diag.returncode: print(diag.stderr, flush=True)',
-          ]
-          if part.count(marker) != 1:
-              raise SystemExit("Expected one host compile anchor; no CI patch applied.")
-          insert = "\n".join(lines) + "\n"
-          part = part.replace(marker, insert + marker, 1)
-          s = s[:start] + part + s[end:]
-          p.write_text(s, encoding="utf-8")
-          print("Installed diagnostic inside build_host().")
-          PY
+          echo "Host preprocessor diagnostic (same include-directory order as build_host)"
+          if cc -E -H -std=c99 -DPLAT_HOST \
+              -Idevice -Iinclude -Ilib -I.. -I../build/gen \
+              host/plat_host.c -o /tmp/plat_host.i 2>/tmp/plat_host.includes; then
+            echo "Selected plat.h include(s):"
+            grep 'plat.h' /tmp/plat_host.includes || true
+            echo "Preprocessed storage declarations and call sites:"
+            grep -n -E 'PLAT_STORE_EMPTY|PLAT_STORE_PRESENT|plat_store_status|slot_inventory_classify' \
+              /tmp/plat_host.i | head -60 || true
+          else
+            echo "Preprocessor diagnostic failed; continuing to the normal host build."
+            cat /tmp/plat_host.includes || true
+          fi
 
       - name: Build host simulator
         working-directory: fm1-base
