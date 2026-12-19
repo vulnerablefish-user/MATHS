@@ -15,6 +15,9 @@
 #include "fastmath.h"
 #include "dsp/synth.h"
 #include "song_clock.h"
+#include "song_grid.h"
+#include "song_scheduler.h"
+#include "song_gesture_director.h"
 #include "song_project.h"
 #include "song_section_director.h"
 #include "song_opportunity_detector.h"
@@ -35,6 +38,10 @@
 #include "song_blueprint.h"
 /* SONG_PROJECT_SAVE_8D2: unity-build Blueprint editor support. */
 #include "song_blueprint.c"
+/* Stage 10C: runtime-only grid, scheduler and Director implementation. */
+#include "song_grid.c"
+#include "song_scheduler.c"
+#include "song_gesture_director.c"
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
@@ -254,6 +261,13 @@ static uint8_t backup_hold;              /* fm1-base backup: freeze persistent w
 static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE + key and HOME + key use its 16 slots */
 static int8_t selected_project = -1;     /* selected Song Project; independent of last_patch */
 static song_project_t song_project_work __attribute__((section(".pool")));
+/* Stage 10C runtime ownership. These are transient; project data remains in song_project_work. */
+static song_grid_t song_runtime_grid;
+static song_scheduler_t song_runtime_scheduler;
+static song_gesture_director_t song_runtime_director;
+static uint32_t song_runtime_generation;
+static int8_t song_runtime_slot = -1;
+static uint8_t song_runtime_armed;
 typedef char song_project_wire_fits_pbuf[(sizeof(pbuf) >= SONG_PROJECT_MAX_SIZE) ? 1 : -1];
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
 {
@@ -1161,6 +1175,51 @@ static uint8_t slot_inventory_classify(int slot)
     return SLOT_INVALID;
 }
 
+/* Cancel the single outstanding scheduler reservation before changing project identity.
+ * The scheduler is cleared only after the Director confirms cancellation. */
+static int song_runtime_cancel_pending(void)
+{
+    song_scheduler_result_t result;
+    if (!song_runtime_scheduler.pending)
+        return 1;
+    if (!song_scheduler_cancel(&song_runtime_scheduler, &result) || !result.cancelled)
+        return 0;
+    if (!song_gesture_director_cancel(&song_runtime_director, result.cancel_token))
+        return 0;
+    return song_scheduler_cancel_confirm(&song_runtime_scheduler, result.cancel_token);
+}
+
+static void song_runtime_reset_components(void)
+{
+    song_grid_init(&song_runtime_grid);
+    song_scheduler_init(&song_runtime_scheduler);
+    song_gesture_director_init(&song_runtime_director);
+}
+
+/* Explicit selection/creation is the only project-identity activation signal. */
+static int song_runtime_activate(int slot)
+{
+    if (slot < 0 || slot >= (int)N_PATCH || !song_runtime_cancel_pending())
+        return 0;
+    ++song_runtime_generation;
+    if (!song_runtime_generation)
+        ++song_runtime_generation;
+    song_runtime_reset_components();
+    song_runtime_slot = (int8_t)slot;
+    song_runtime_armed = 1u;
+    return 1;
+}
+
+static int song_runtime_disarm(void)
+{
+    if (!song_runtime_cancel_pending())
+        return 0;
+    song_runtime_reset_components();
+    song_runtime_slot = -1;
+    song_runtime_armed = 0u;
+    return 1;
+}
+
 static void slot_inventory_rebuild(void)
 {
     int slot;
@@ -1175,8 +1234,10 @@ static void slot_inventory_rebuild(void)
     for (slot = 0; slot < (int)N_PATCH; ++slot)
         slot_inventory_set(slot, slot_inventory_classify(slot));
     if (selected_project >= 0 &&
-        slot_inventory_get((int)selected_project) != SLOT_SONG_PROJECT)
-        selected_project = -1;
+        slot_inventory_get((int)selected_project) != SLOT_SONG_PROJECT) {
+        if (song_runtime_disarm())
+            selected_project = -1;
+    }
 }
 
 /* the power-on scale: Hijaz, unrotated, its ding on A1 (MIDI 33) */
@@ -1274,6 +1335,10 @@ void app_init(void)
     set.keys_to = 2;
     split_mode = 1;
     plat_cpu2_set(1);                    /* the second core: only now may it start (power-on, before the audio) */
+    song_runtime_generation = 0u;
+    song_runtime_slot = -1;
+    song_runtime_armed = 0u;
+    song_runtime_reset_components();
     synth_init(&S, set.seed);
     S.clock = plat_ticks24;
     S.par_run = plat_cpu2_run;
@@ -2948,6 +3013,10 @@ static void song_project_create(int destination)
         brief.scene_params[i] = pbuf.scene[i];
         brief.scene_macros[i] = pbuf.scene_macro[i];
     }
+    if (!song_runtime_disarm()) {
+        app_say("Project busy", "generation refused"); return;
+    }
+    selected_project = -1;
     if (!song_planner_generate(&brief, &song_project_work) ||
         !song_project_validate(&song_project_work) ||
         !song_project_encode(&song_project_work, (uint8_t *)&pbuf,
@@ -2963,6 +3032,11 @@ static void song_project_create(int destination)
     }
     if (plat_store_save(patch_obj(destination), &pbuf, (uint32_t)written) == 0) {
         slot_inventory_set(destination, SLOT_SONG_PROJECT);
+        if (!song_runtime_activate(destination)) {
+            selected_project = -1;
+            app_say("Project saved", "runtime activation failed");
+            return;
+        }
         selected_project = (int8_t)destination;
         slot_name(destination, name);
         title[0] = 0; text_cat(title, "Project "); text_cat(title, name); text_cat(title, " created");
@@ -3179,8 +3253,17 @@ static void song_project_select(int slot)
         return;
     }
     got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
-    if (got != n || !song_project_wire_valid(wire, (size_t)got) ||
-        !song_project_decode(wire, (size_t)got, &song_project_work)) {
+    if (got != n || !song_project_wire_valid(wire, (size_t)got)) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        app_say("Invalid project", "selection refused");
+        return;
+    }
+    if (!song_runtime_disarm()) {
+        app_say("Project busy", "selection refused");
+        return;
+    }
+    selected_project = -1;
+    if (!song_project_decode(wire, (size_t)got, &song_project_work)) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Invalid project", "selection refused");
         return;
@@ -3196,6 +3279,10 @@ static void song_project_select(int slot)
     if (source_slot < N_PATCH && patch_read((int)source_slot, &pbuf, &current_fp))
         attached = (current_fp == source_fp);
 
+    if (!song_runtime_activate(slot)) {
+        app_say("Project busy", "selection refused");
+        return;
+    }
     selected_project = (int8_t)slot;
     slot_name(slot, name);
     title[0] = 0;
@@ -6583,8 +6670,9 @@ void app_backup_restored(void)
         if (plat_store_head(patch_obj((int)i), &magic, 4) == 4 && magic == PATCH_DISK_MAGIC)
             patch_here |= 1ull << i;
     }
-    /* A restore may replace the selected project in-place; discard cached selection. */
-    selected_project = -1;
+    /* A restore may replace the selected project in-place; discard runtime identity. */
+    (void)song_runtime_disarm();
+    selected_project = -1; /* no project remains selected after a restore */
     slot_inventory_rebuild();
     scene_cur = 0xFF;
     ui.redraw = 1;
