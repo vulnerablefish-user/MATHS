@@ -2726,11 +2726,13 @@ static void mx_edit(int it, int32_t det)
         v = fm_clampf(v, -1.0f, 1.0f);
         m.depth = (float)(int32_t)(v * 100.0f + (v < 0.0f ? -0.5f : 0.5f)) * 0.01f;   /* whole percents */
     }
-    cmd(C_SLOT, (uint32_t)ui.mx_sel, (uint32_t)m.src << 8 | m.dst, m.depth, 0);
-    S.slot[ui.mx_sel].depth = m.depth;
-    S.slot[ui.mx_sel].dst = m.dst;
-    BARRIER();
-    S.slot[ui.mx_sel].src = m.src;
+    if (cmd(C_SLOT, (uint32_t)ui.mx_sel, (uint32_t)m.src << 8 | m.dst, m.depth, 0)) {
+        S.slot[ui.mx_sel].depth = m.depth;
+        S.slot[ui.mx_sel].dst = m.dst;
+        BARRIER();
+        S.slot[ui.mx_sel].src = m.src;
+        song_runtime_claim_mod_route((unsigned)ui.mx_sel);
+    }
 }
 
 static void item_name(int it, char *b, int max)
@@ -3916,8 +3918,10 @@ static void keys_in(uint32_t keys)
                         app_say("Route", "Empty slot");
                     } else {
                         int bypass = !(S.mod_bypass & (1u << route));
-                        if (cmd(C_MOD_BYPASS, (uint32_t)route, (uint32_t)bypass, 0.0f, 0))
+                        if (cmd(C_MOD_BYPASS, (uint32_t)route, (uint32_t)bypass, 0.0f, 0)) {
+                            song_runtime_claim_mod_bypass((unsigned)route);
                             app_say("Route", bypass ? "Bypassed" : "Enabled");
+                        }
                     }
                     ui.redraw = 1;
                 }
@@ -4455,35 +4459,6 @@ static void encoders_in(void)
             e[EN_ALGO] = 0;
         }
     }
-    /* GLO + K1/K2 on Perform Home / Map: Sequence chord formula and voicing.
-       Consume GLO's pending tap so releasing it does not open the Pad page. */
-    if (ui.page == PG_HOME && ui.glo_pending && (ui.btn & (1u << B_GLO)) &&
-        (pint(&S, P_G1_FUNC) == GEN_SEQUENCE || pint(&S, P_G2_FUNC) == GEN_SEQUENCE)) {
-        if (e[EN_K1]) {
-            int v = ((int)seq_formula_ui + e[EN_K1]) % NUM_SEQ_CHORDS;
-            if (v < 0) v += NUM_SEQ_CHORDS;
-            if (cmd(C_SEQ_SETTING, 0, (uint32_t)v, 0.0f, 0)) {
-                seq_formula_ui = (uint8_t)v;
-                app_say("Sequence chord", SEQ_CHORD_N[v]);
-            } else {
-                app_say("Sequence chord", "Queue busy");
-            }
-            ui.glo_pending = 0;
-            e[EN_K1] = 0; ui.edit_t[0] = plat_ms(); ui.redraw = 1;
-        }
-        if (e[EN_K2]) {
-            int v = ((int)seq_voicing_ui + e[EN_K2]) % NUM_SEQ_VOICINGS;
-            if (v < 0) v += NUM_SEQ_VOICINGS;
-            if (cmd(C_SEQ_SETTING, 1, (uint32_t)v, 0.0f, 0)) {
-                seq_voicing_ui = (uint8_t)v;
-                app_say("Sequence voicing", SEQ_VOICING_N[v]);
-            } else {
-                app_say("Sequence voicing", "Queue busy");
-            }
-            ui.glo_pending = 0;
-            e[EN_K2] = 0; ui.edit_t[1] = plat_ms(); ui.redraw = 1;
-        }
-    }
     /* SEL + performance knobs on Perform Home / Map: edit the Envelope page
        of the layer currently receiving keyboard input. Both / Drums safely consume
        the turn without changing either macros or envelope parameters. */
@@ -4546,6 +4521,7 @@ static void encoders_in(void)
                             if (next >= NUM_SEQ_CHORDS) next = NUM_SEQ_CHORDS - 1;
                             if (cmd(C_SEQ_SETTING, 0, (uint32_t)next, 0.0f, 0u)) {
                                 seq_formula_ui = (uint8_t)next;
+                                song_runtime_claim_seq_setting(0u, 0u);
                                 if (!active)
                                     edit_param(func_id, GEN_SEQUENCE - current_func);
                                 app_say("Sequence chord", SEQ_CHORD_N[next]);
@@ -4556,6 +4532,7 @@ static void encoders_in(void)
                         if (next < 0) next += NUM_SEQ_VOICINGS;
                         if (cmd(C_SEQ_SETTING, 1, (uint32_t)next, 0.0f, 0u)) {
                             seq_voicing_ui = (uint8_t)next;
+                            song_runtime_claim_seq_setting(1u, 0u);
                             app_say("Sequence voicing", SEQ_VOICING_N[next]);
                         } else app_say("Sequence voicing", "Queue busy");
                     } else if (k == 2) {
@@ -4563,6 +4540,7 @@ static void encoders_in(void)
                         if (next < 0) next += 8;
                         if (cmd(C_SEQ_SETTING, 2, (uint32_t)next, 0.0f, (uint32_t)layer)) {
                             seq_arp_ui[layer] = (uint8_t)next;
+                            song_runtime_claim_seq_setting(2u, (unsigned)layer);
                             app_say("Sequence Arp", SEQ_ARP_N[next]);
                         } else app_say("Sequence Arp", "Queue busy");
                     } else {
