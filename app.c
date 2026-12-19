@@ -1282,6 +1282,7 @@ static int song_runtime_process_audio_ack(void)
     song_runtime_gesture.start_bar = applied_bar;
     song_runtime_gesture.start_tau = applied_tau;
     song_runtime_gesture.discontinuity = applied_discontinuity;
+    song_runtime_gesture.owns_target = 1u;
     song_runtime_gesture.state = SONG_GESTURE_RUNTIME_ACTIVE;
     return 1;
 }
@@ -1382,6 +1383,14 @@ static inline int song_runtime_ownership_has(const uint32_t *bits, unsigned coun
 static inline void song_runtime_claim_param(unsigned id)
 {
     song_runtime_ownership_claim(song_runtime_ownership.param, NUM_PARAMS, id);
+    /* A successful player edit is authoritative immediately, including while a
+     * temporary Song Mode gesture is waiting for its restoration path. */
+    if (id == song_runtime_gesture.target_param_id &&
+        (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE ||
+         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)) {
+        song_runtime_gesture.owns_target = 0u;
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    }
     song_runtime_cancel_conflicting_pending();
 }
 
@@ -1687,6 +1696,15 @@ static int song_runtime_gesture_duration_elapsed(const song_clock_snapshot_t *cl
     return clock->tau >= song_runtime_gesture.start_tau;
 }
 
+/* Stage 10F-D: cancellation is a lifecycle transition, not restoration. Keep
+ * the captured return value and ownership record until Stage 10F-E performs the
+ * actual restore. Repeated cancellation requests are harmless. */
+static void song_runtime_cancel_active_gesture(void)
+{
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_RESTORING;
+}
+
 /* Main-loop Stage 10E integration: one bounded candidate exercises the reusable
  * decision payload and execution boundary. Further gesture types are not yet enabled. */
 static void song_runtime_director_tick(void)
@@ -1717,8 +1735,18 @@ static void song_runtime_director_tick(void)
     memset(&candidate, 0, sizeof candidate);
 
     song_clock_read(&clock);
-    if (song_runtime_gesture_duration_elapsed(&clock))
-        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_RESTORING;
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE &&
+        (!clock.transport ||
+         clock.discontinuity != song_runtime_gesture.discontinuity)) {
+        song_runtime_cancel_active_gesture();
+        return;
+    }
+    if (song_runtime_gesture_duration_elapsed(&clock)) {
+        song_runtime_cancel_active_gesture();
+        return;
+    }
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)
+        return;
     (void)song_grid_update(&song_runtime_grid, clock.transport,
                            clock.bar, clock.tau, clock.discontinuity, &grid);
 
@@ -1755,7 +1783,20 @@ static void song_runtime_director_tick(void)
     input.player_owned_targets = &song_runtime_ownership;
 
     if (!song_gesture_director_prepare(&song_runtime_director, &input,
-                                       &prepared))
+                                       &prepared)) {
+        if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+            song_runtime_cancel_active_gesture();
+        return;
+    }
+    /* A section exit or change ends the active gesture even if the global
+     * transport clock itself remains continuous. */
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE &&
+        (!prepared.section_valid ||
+         prepared.section.section_index != song_runtime_gesture.section_index)) {
+        song_runtime_cancel_active_gesture();
+        return;
+    }
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)
         return;
     memcpy(candidate.objective_level, prepared.section.objectives,
            sizeof candidate.objective_level);
