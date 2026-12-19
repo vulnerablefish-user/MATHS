@@ -111,6 +111,11 @@ jobs:
           mkdir -p build
           cc -std=c99 -Wall -Wextra -Werror -I. song_grid.c tests/song_grid_test.c -o build/song_grid_test
           build/song_grid_test
+      - name: Run Song Decision Scheduler 10C tests
+        run: |
+          mkdir -p build
+          cc -std=c99 -Wall -Wextra -Werror -I. song_scheduler.c tests/song_scheduler_test.c -o build/song_scheduler_test
+          build/song_scheduler_test
 
       - name: Upload host simulator
         uses: actions/upload-artifact@v4
