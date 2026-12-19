@@ -588,6 +588,7 @@ typedef struct Synth {
     Engine eng;
     Rhythm meter;              /* the rhythm (rhythm.c); the bar's clock is in it */
     ClockIn clk;
+    uint32_t clock_generation; /* increments when transport phase/context is discontinuous */
     Layer layer[NUM_LAYERS];
     int   style;
     uint8_t held[MAX_NODES];   /* nodes held by a key or MIDI */

@@ -106,6 +106,12 @@ jobs:
           cc -std=c99 -Wall -Wextra -Werror -I. song_section_director.c song_opportunity_detector.c song_gesture_evaluator.c song_budget.c song_arrangement_memory.c song_gesture_director.c tests/song_gesture_director_test.c -o build/song_gesture_director_test
           build/song_gesture_director_test
 
+      - name: Run Song 16th-note Grid 10C tests
+        run: |
+          mkdir -p build
+          cc -std=c99 -Wall -Wextra -Werror -I. song_grid.c tests/song_grid_test.c -o build/song_grid_test
+          build/song_grid_test
+
       - name: Upload host simulator
         uses: actions/upload-artifact@v4
         with:

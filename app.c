@@ -13,6 +13,7 @@
 #include <stddef.h>                     /* offsetof (patch_up) */
 #include "fastmath.h"
 #include "dsp/synth.h"
+#include "song_clock.h"
 #include "song_project.h"
 #include "song_section_director.h"
 #include "song_opportunity_detector.h"
@@ -36,6 +37,31 @@
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
+
+/* Stage 10C: coherent clock view shared by the DSP render ISR and main loop. */
+static volatile song_clock_snapshot_t song_clock_snapshot;
+
+/* Called from the render path after the DSP block has completed. */
+static void song_clock_publish(void)
+{
+    song_clock_snapshot.bar = S.meter.bar;
+    song_clock_snapshot.tau = S.meter.tau;
+    song_clock_snapshot.transport = (uint8_t)(S.transport != 0);
+    song_clock_snapshot.discontinuity = S.clock_generation;
+}
+
+/* Main-loop reader: the short critical section prevents an ISR tearing the snapshot. */
+void song_clock_read(song_clock_snapshot_t *out)
+{
+    uint32_t irq_state;
+    if (!out) return;
+    irq_state = plat_irq_save();
+    out->bar = song_clock_snapshot.bar;
+    out->tau = song_clock_snapshot.tau;
+    out->transport = song_clock_snapshot.transport;
+    out->discontinuity = song_clock_snapshot.discontinuity;
+    plat_irq_restore(irq_state);
+}
 /* Main-loop mirror of the shared Sequence settings; Synth is updated through the command queue. */
 static uint8_t seq_formula_ui, seq_voicing_ui;
 static uint8_t seq_arp_ui[NUM_LAYERS];
@@ -306,7 +332,11 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_STYLE: synth_set_style(&S, c->a); break;
         case C_NOTE: synth_note(&S, c->b, c->f, c->a); break;
         case C_KEY_NOTE: synth_key_note(&S, c->b, c->f, (uint8_t)c->u, c->a); break;
-        case C_TRANSPORT: S.transport = c->a; clock_transport(&S, c->a); break;
+        case C_TRANSPORT:
+            if (S.transport != (int)c->a) ++S.clock_generation;
+            S.transport = c->a;
+            clock_transport(&S, c->a);
+            break;
         case C_LOCK: S.locked[c->a % NUM_SECTIONS] = (uint8_t)c->b; break;
         case C_LAYER: S.lay_t[c->a & 1u] = c->f; break;
         case C_MUTESEQ: S.mute_seq = c->a; break;
@@ -694,6 +724,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     mo_blk_ms = plat_ms();               /* (MIDI out: this block plays a block from now; its hits go out then) */
     mo_blk_s = S.nsamp;
     APP_FAR(app_out)(lr, n, gain);
+    song_clock_publish();             /* publish the completed DSP clock state */
 }
 
 void app_panic(void)

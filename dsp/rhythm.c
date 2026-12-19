@@ -506,6 +506,7 @@ static void clock_lose(Synth *s)
         const ParamMeta *tm = &g_param_meta[P_TEMPO];
         s->target[P_TEMPO] = s->base[P_TEMPO] = fclamp((c->bpm - tm->lo) / (tm->hi - tm->lo), 0.f, 1.f);
     }
+    if (c->n || c->pend || c->lock) ++s->clock_generation;
     c->n = 0; c->bpm = 0.f; c->lock = 0; c->pend = 0; c->src = 0; c->mrun = 0; c->snap = 0;
 }
 
@@ -519,6 +520,7 @@ void clock_age(Synth *s)
         int32_t b = (int32_t)floorf(x);
         if ((int32_t)m->bar + b < 0) { b = -(int32_t)m->bar; x = (float)b; }
         m->bar += (uint32_t)b; m->tau = x - (float)b;
+        ++s->clock_generation;
     }
     if (c->snap == 2) c->snap = 0;
     if (!c->on) c->held = 0;
@@ -580,11 +582,16 @@ void clock_in(Synth *s, uint32_t st, int port, int lossy)
         if (!c->src) { c->src = (uint8_t)(port + 1); c->lossy = (uint8_t)lossy; }
         clock_pulse(s, s->nsamp);
     } else if (st == 0xFAu) {
+        ++s->clock_generation;
         s->transport = 0; c->lock = 0; c->pend = 1; c->held = 0;
         s->meter.tau = 0.f; s->meter.bar = 0;
     } else if (st == 0xFBu) {
-        if (!s->transport) { c->lock = 0; c->pend = c->held ? 4 : 2; c->held = 0; }
+        if (!s->transport) {
+            ++s->clock_generation;
+            c->lock = 0; c->pend = c->held ? 4 : 2; c->held = 0;
+        }
     } else if (st == 0xFCu) {
+        ++s->clock_generation;
         s->transport = 0; c->pend = 0; c->mrun = 0;
         if (c->lock) {
             float x = c->tau0 + (float)(c->cnt + 1u) * (1.f / 96.f);
