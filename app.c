@@ -11,6 +11,7 @@
  *   - a rebuild (new scale, engine, surface...) is too long for the interrupt (~15 ms): the render goes silent and
  *     raises S.build_req, the main loop builds (synth_build_now), the render carries on. */
 #include <stddef.h>                     /* offsetof (patch_up) */
+#include "plat.h"
 #include "fastmath.h"
 #include "dsp/synth.h"
 #include "song_clock.h"
