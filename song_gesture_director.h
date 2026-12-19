@@ -47,6 +47,9 @@ typedef struct {
     uint8_t section_role;
     uint8_t active;
     song_gesture_target_set_t targets; /* retained for player-takeover arbitration */
+    uint8_t action_type;
+    uint8_t target_param_id;
+    float target_value;
 } song_gesture_pending_decision_t;
 
 typedef struct {
@@ -91,6 +94,10 @@ int song_gesture_director_update(song_gesture_director_t *director,
                                  song_gesture_director_result_t *result);
 /* Stage 10 calls commit only when execution begins, or cancel if it does not. */
 int song_gesture_director_commit(song_gesture_director_t *director, uint32_t token);
+/* Copy the immutable execution payload retained with a pending reservation. */
+int song_gesture_director_get_pending(const song_gesture_director_t *director,
+                                      uint32_t token,
+                                      song_gesture_pending_decision_t *pending);
 int song_gesture_director_cancel(song_gesture_director_t *director, uint32_t token);
 /* Return the token of a pending decision whose targets intersect player ownership. */
 int song_gesture_director_find_conflicting_pending(

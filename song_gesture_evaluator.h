@@ -27,6 +27,11 @@ typedef struct {
     uint8_t pulse_seed;
 } song_gesture_target_set_t;
 
+typedef enum {
+    SONG_GESTURE_ACTION_NONE = 0u,
+    SONG_GESTURE_ACTION_PARAM = 1u
+} song_gesture_action_type_t;
+
 typedef struct {
     uint8_t id;                 /* zero is reserved for no action */
     uint16_t role_mask;         /* bit N permits Section Director role N */
@@ -37,6 +42,11 @@ typedef struct {
     uint8_t repeat_max_count;           /* zero disables frequency limit */
     uint32_t repeat_min_spacing_bars;   /* zero disables minimum spacing */
     song_gesture_target_set_t targets; /* every player-visible target this gesture may change */
+    /* Stage 10E: explicit, pre-approved execution payload. The executor still
+     * validates this descriptor against the target footprint and firmware metadata. */
+    uint8_t action_type;
+    uint8_t target_param_id;
+    float target_value;         /* normalized parameter target, 0..1 */
 } song_gesture_candidate_t;
 
 /* Independent deterministic gesture stream. Initialise from the project's

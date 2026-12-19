@@ -296,6 +296,9 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
         pending->section_index = out->section.section_index;
         pending->section_role = out->section.role;
         pending->targets = in->candidates[evaluator_out.candidate_index].targets;
+        pending->action_type = in->candidates[evaluator_out.candidate_index].action_type;
+        pending->target_param_id = in->candidates[evaluator_out.candidate_index].target_param_id;
+        pending->target_value = in->candidates[evaluator_out.candidate_index].target_value;
         pending->active = 1u;
     }
 
@@ -339,6 +342,21 @@ int song_gesture_director_commit(song_gesture_director_t *d, uint32_t token)
 
 /* Inspect retained reservation footprints without changing Director state.
  * The scheduler remains responsible for requesting and acknowledging cancellation. */
+int song_gesture_director_get_pending(const song_gesture_director_t *d,
+                                      uint32_t token,
+                                      song_gesture_pending_decision_t *pending)
+{
+    int slot;
+    if (!pending)
+        return 0;
+    director_clear(pending, (unsigned)sizeof *pending);
+    slot = pending_find(d, token);
+    if (slot < 0)
+        return 0;
+    *pending = d->pending[(unsigned)slot];
+    return 1;
+}
+
 int song_gesture_director_find_conflicting_pending(
     const song_gesture_director_t *d,
     const song_gesture_target_set_t *player_owned_targets,

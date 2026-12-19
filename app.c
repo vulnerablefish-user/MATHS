@@ -1413,9 +1413,71 @@ static void song_runtime_section_budget_for_bar(
     }
 }
 
-/* Main-loop Stage 10C integration. The candidate catalogue and execution
- * adapter are deliberately absent at this stage, so evaluation is no-action
- * until real candidates are connected by the later event-runtime stage. */
+/* Stage 10E: the first production execution primitive is intentionally narrow.
+ * It accepts only the explicitly described non-structural filter-cutoff action. */
+#define SONG_GESTURE_ID_FILTER_CUTOFF 1u
+
+static int song_runtime_filter_target_valid(
+    const song_gesture_pending_decision_t *pending)
+{
+    unsigned i;
+    unsigned bit = (unsigned)P_FLT_CUT;
+    if (!pending || pending->candidate_id != SONG_GESTURE_ID_FILTER_CUTOFF ||
+        pending->action_type != SONG_GESTURE_ACTION_PARAM ||
+        pending->target_param_id != P_FLT_CUT ||
+        !(pending->target_value >= 0.0f && pending->target_value <= 1.0f) ||
+        g_param_meta[P_FLT_CUT].structural ||
+        g_param_meta[P_FLT_CUT].curve == CURVE_DISC)
+        return 0;
+    for (i = 0u; i < SONG_GESTURE_TARGET_PARAM_WORDS; ++i) {
+        uint32_t expected = i == (bit >> 5) ? (uint32_t)1u << (bit & 31u) : 0u;
+        if (pending->targets.param[i] != expected)
+            return 0;
+    }
+    for (i = 0u; i < SONG_GESTURE_TARGET_MOD_ROUTE_WORDS; ++i)
+        if (pending->targets.mod_route[i]) return 0;
+    return !pending->targets.macro_mask && !pending->targets.layer_mask &&
+           !pending->targets.noise_mask[0] && !pending->targets.noise_mask[1] &&
+           !pending->targets.mod_bypass_mask && !pending->targets.seq_setting_mask &&
+           !pending->targets.pulse_seed;
+}
+
+/* A scheduler start is committed only after the normal command queue accepts
+ * the action. Queue rejection or failed validation releases both reservations. */
+static int song_runtime_execute_ready(const song_scheduler_result_t *result)
+{
+    song_gesture_pending_decision_t pending;
+    uint32_t token;
+    int accepted = 0;
+
+    if (!result || !result->start_ready)
+        return 1;
+    token = result->start_token;
+    if (token && result->candidate_id &&
+        song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
+        pending.candidate_id == result->candidate_id &&
+        song_runtime_filter_target_valid(&pending)) {
+        /* Recheck player ownership immediately before enqueueing. */
+        if (!song_runtime_has_param(P_FLT_CUT))
+            accepted = cmd(C_PARAM, 0u, P_FLT_CUT, pending.target_value, 0u);
+    }
+
+    if (!accepted) {
+        song_scheduler_result_t cancel_result;
+        if (!song_gesture_director_cancel(&song_runtime_director, token))
+            return 0;
+        if (!song_scheduler_cancel(&song_runtime_scheduler, &cancel_result) ||
+            !cancel_result.cancelled || cancel_result.cancel_token != token)
+            return 0;
+        return song_scheduler_cancel_confirm(&song_runtime_scheduler, token);
+    }
+    if (!song_gesture_director_commit(&song_runtime_director, token))
+        return 0;
+    return song_scheduler_finish(&song_runtime_scheduler, token);
+}
+
+/* Main-loop Stage 10E integration: one bounded candidate exercises the reusable
+ * decision payload and execution boundary. Further gesture types are not yet enabled. */
 static void song_runtime_director_tick(void)
 {
     song_clock_snapshot_t clock;
@@ -1426,6 +1488,7 @@ static void song_runtime_director_tick(void)
     song_scheduler_context_t scheduler_context;
     song_scheduler_result_t scheduler_result;
     song_scheduler_decision_t scheduler_decision;
+    song_gesture_candidate_t candidate;
     uint8_t section_budget[SONG_BUDGET_CLASS_COUNT];
 
     if (!song_runtime_armed || selected_project < 0 ||
@@ -1439,6 +1502,7 @@ static void song_runtime_director_tick(void)
     memset(&scheduler_context, 0, sizeof scheduler_context);
     memset(&scheduler_result, 0, sizeof scheduler_result);
     memset(&scheduler_decision, 0, sizeof scheduler_decision);
+    memset(&candidate, 0, sizeof candidate);
 
     song_clock_read(&clock);
     (void)song_grid_update(&song_runtime_grid, clock.transport,
@@ -1456,14 +1520,31 @@ static void song_runtime_director_tick(void)
     song_runtime_section_budget_for_bar(&song_project_work,
                                         input.blueprint_bar, section_budget);
     input.section_budget_limits = section_budget;
-    input.candidates = 0;
-    input.candidate_count = 0u;
+    candidate.id = SONG_GESTURE_ID_FILTER_CUTOFF;
+    candidate.role_mask = 0xFFFFu;
+    candidate.opportunity_mask = SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    candidate.budget_cost[SONG_BUDGET_DETAIL] = 1u;
+    candidate.repeat_window_bars = 4u;
+    candidate.repeat_max_count = 1u;
+    candidate.repeat_min_spacing_bars = 2u;
+    candidate.targets.param[(unsigned)P_FLT_CUT >> 5] =
+        (uint32_t)1u << ((unsigned)P_FLT_CUT & 31u);
+    candidate.action_type = SONG_GESTURE_ACTION_PARAM;
+    candidate.target_param_id = P_FLT_CUT;
+    candidate.target_value = S.target[P_FLT_CUT] < 0.90f ?
+        S.target[P_FLT_CUT] + 0.06f : S.target[P_FLT_CUT] - 0.06f;
+    if (candidate.target_value < 0.05f) candidate.target_value = 0.05f;
+    if (candidate.target_value > 0.95f) candidate.target_value = 0.95f;
+    input.candidates = &candidate;
+    input.candidate_count = 1u;
     input.minimum_score = 0u;
     input.player_owned_targets = &song_runtime_ownership;
 
     if (!song_gesture_director_prepare(&song_runtime_director, &input,
                                        &prepared))
         return;
+    memcpy(candidate.objective_level, prepared.section.objectives,
+           sizeof candidate.objective_level);
 
     scheduler_context.transport_running = input.transport_running;
     scheduler_context.section_active = prepared.section_valid;
@@ -1485,6 +1566,13 @@ static void song_runtime_director_tick(void)
                                            scheduler_result.cancel_token))
             return;
     }
+    if (scheduler_result.start_ready) {
+        if (!song_runtime_execute_ready(&scheduler_result))
+            return;
+        /* This opportunity has been consumed. Do not evaluate and accept a
+         * second decision against the same grid observation. */
+        return;
+    }
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
@@ -1499,11 +1587,11 @@ static void song_runtime_director_tick(void)
                                    &grid, &scheduler_result)) {
             (void)song_gesture_director_cancel(&song_runtime_director,
                                                decision.reservation_token);
+        } else if (scheduler_result.start_ready &&
+                   !song_runtime_execute_ready(&scheduler_result)) {
+            return;
         }
     }
-
-    /* No start/commit is performed here. Stage 10E/10G must connect the
-     * scheduler's start_ready result to a real execution primitive first. */
 }
 
 static void slot_inventory_rebuild(void)
