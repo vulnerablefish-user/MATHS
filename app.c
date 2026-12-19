@@ -1342,9 +1342,9 @@ static int song_runtime_invalidate_queued(uint32_t token)
     return 1;
 }
 
-/* Cancel a queued restoration before changing project identity. The same
- * applied-ID/invalidation handshake used for gesture starts closes the race with
- * drain(): an applied restore is acknowledged; an unapplied one is skipped. */
+/* A project identity change must not abandon a temporary gesture's restore.
+ * If it has not been queued yet, leave RESTORING intact so the normal Director
+ * tick can queue it. If queued, let drain() apply it and wait for its ack. */
 static int song_runtime_cancel_restoration(void)
 {
     uint32_t ack_id, applied;
@@ -1356,27 +1356,20 @@ static int song_runtime_cancel_restoration(void)
         return 1;
 
     ack_id = song_runtime_gesture.audio_ack_id;
-    if (!ack_id) {
-        memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
-        return 1;
-    }
+    if (!ack_id)
+        return 0;
 
     plat_irq_lock();
     applied = song_audio_ack_applied_id;
-    if (applied != ack_id) {
-        song_audio_ack_invalidated_id = ack_id;
-        BARRIER();
-    }
     plat_irq_unlock();
     if (applied == ack_id) {
         (void)song_runtime_process_audio_ack();
         return song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING;
     }
 
-    memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
-    return 1;
+    /* Do not invalidate the command or clear RESTORING. Project activation or
+       disarm will be retried after the audio thread acknowledges this restore. */
+    return 0;
 }
 
 /* Cancel the single outstanding scheduler reservation before changing project identity.
