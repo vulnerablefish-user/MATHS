@@ -10,6 +10,23 @@
 #define SONG_GESTURE_MAX_ROLE 15u
 #define SONG_GESTURE_MAX_SCORE 12u
 
+/* Target footprint uses the same granularity as Stage 10D player ownership.
+ * Eight parameter words cover the uint8_t parameter-ID space; one route word
+ * covers the current 24 modulation slots. Keep this independent of DSP headers. */
+#define SONG_GESTURE_TARGET_PARAM_WORDS 8u
+#define SONG_GESTURE_TARGET_MOD_ROUTE_WORDS 1u
+
+typedef struct {
+    uint32_t param[SONG_GESTURE_TARGET_PARAM_WORDS];
+    uint8_t macro_mask;
+    uint8_t layer_mask;
+    uint8_t noise_mask[2];       /* amount, tone and decay for snare/hat */
+    uint32_t mod_route[SONG_GESTURE_TARGET_MOD_ROUTE_WORDS];
+    uint8_t mod_bypass_mask;
+    uint8_t seq_setting_mask;    /* formula, voicing, and per-layer arpeggiator */
+    uint8_t pulse_seed;
+} song_gesture_target_set_t;
+
 typedef struct {
     uint8_t id;                 /* zero is reserved for no action */
     uint16_t role_mask;         /* bit N permits Section Director role N */
@@ -19,6 +36,7 @@ typedef struct {
     uint32_t repeat_window_bars;       /* zero disables frequency limit */
     uint8_t repeat_max_count;           /* zero disables frequency limit */
     uint32_t repeat_min_spacing_bars;   /* zero disables minimum spacing */
+    song_gesture_target_set_t targets; /* every player-visible target this gesture may change */
 } song_gesture_candidate_t;
 
 /* Independent deterministic gesture stream. Initialise from the project's

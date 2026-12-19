@@ -49,6 +49,33 @@ static int candidate_repeat_policy_valid(const song_gesture_candidate_t *c)
     return ((c->repeat_window_bars == 0u) == (c->repeat_max_count == 0u));
 }
 
+static int candidate_targets_conflict(const song_gesture_target_set_t *targets,
+                                      const song_gesture_target_set_t *owned)
+{
+    unsigned i;
+
+    if (!targets || !owned)
+        return 0;
+    for (i = 0u; i < SONG_GESTURE_TARGET_PARAM_WORDS; ++i)
+        if (targets->param[i] & owned->param[i])
+            return 1;
+    for (i = 0u; i < SONG_GESTURE_TARGET_MOD_ROUTE_WORDS; ++i)
+        if (targets->mod_route[i] & owned->mod_route[i])
+            return 1;
+    if (targets->macro_mask & owned->macro_mask)
+        return 1;
+    if (targets->layer_mask & owned->layer_mask)
+        return 1;
+    if ((targets->noise_mask[0] & owned->noise_mask[0]) ||
+        (targets->noise_mask[1] & owned->noise_mask[1]))
+        return 1;
+    if (targets->mod_bypass_mask & owned->mod_bypass_mask)
+        return 1;
+    if (targets->seq_setting_mask & owned->seq_setting_mask)
+        return 1;
+    return targets->pulse_seed && owned->pulse_seed;
+}
+
 static int candidate_affordable(const song_budget_t *budget,
                                 const song_gesture_candidate_t *c)
 {
@@ -235,6 +262,8 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
     for (i = 0u; i < in->candidate_count; ++i) {
         const song_gesture_candidate_t *candidate = &in->candidates[i];
         eligible[i] = (uint8_t)(
+            !candidate_targets_conflict(&candidate->targets,
+                                        in->player_owned_targets) &&
             candidate_affordable(&d->budget, candidate) &&
             candidate_repetition_allowed(d, candidate, in->absolute_bar));
     }

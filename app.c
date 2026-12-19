@@ -265,19 +265,13 @@ static song_project_t song_project_work __attribute__((section(".pool")));
 static song_grid_t song_runtime_grid;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
-/* Stage 10D: transient player ownership. Each bit identifies one independently
- * owned target; this state is deliberately not part of the saved project/patch. */
-typedef struct {
-    uint32_t param[(NUM_PARAMS + 31u) / 32u];
-    uint8_t macro_mask;
-    uint8_t layer_mask;
-    uint8_t noise_mask[2];       /* amount, tone and decay for snare/hat */
-    uint32_t mod_route[(MOD_SLOTS + 31u) / 32u];
-    uint8_t mod_bypass_mask;     /* the eight bypassable modulation slots */
-    uint8_t seq_setting_mask;    /* formula, voicing, and per-layer arpeggiator */
-    uint8_t pulse_seed;
-} song_player_ownership_t;
-static song_player_ownership_t song_runtime_ownership;
+/* Stage 10D: transient player ownership, shared with Director target arbitration.
+ * The fixed footprint covers the full uint8_t parameter-ID space and 32 routes. */
+typedef char song_target_param_capacity[(NUM_PARAMS <=
+    SONG_GESTURE_TARGET_PARAM_WORDS * 32u) ? 1 : -1];
+typedef char song_target_route_capacity[(MOD_SLOTS <=
+    SONG_GESTURE_TARGET_MOD_ROUTE_WORDS * 32u) ? 1 : -1];
+static song_gesture_target_set_t song_runtime_ownership;
 static uint32_t song_runtime_generation;
 static int8_t song_runtime_slot = -1;
 static uint8_t song_runtime_armed;
@@ -1439,6 +1433,7 @@ static void song_runtime_director_tick(void)
     input.candidates = 0;
     input.candidate_count = 0u;
     input.minimum_score = 0u;
+    input.player_owned_targets = &song_runtime_ownership;
 
     if (!song_gesture_director_prepare(&song_runtime_director, &input,
                                        &prepared))

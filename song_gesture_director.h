@@ -22,6 +22,7 @@ typedef struct {
     const song_gesture_candidate_t *candidates;
     uint8_t candidate_count;
     uint8_t minimum_score;
+    const song_gesture_target_set_t *player_owned_targets; /* NULL means no player claims */
 } song_gesture_director_input_t;
 
 typedef struct {
