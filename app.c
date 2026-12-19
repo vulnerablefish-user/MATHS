@@ -3663,9 +3663,11 @@ static void scene_recall(int k)
     if (scene_busy)
         return;
     for (i = 0; i < NUM_PARAMS; i++)
-        scene_buf[i] = (float)scene[k][i] * (1.0f / 65535.0f);
+        scene_buf[i] = song_runtime_has_param((unsigned)i) ? S.target[i] :
+                        (float)scene[k][i] * (1.0f / 65535.0f);
     for (i = 0; i < NUM_MACRO; i++)
-        scene_mbuf[i] = (float)scene_macro[k][i] * (1.0f / 127.0f);
+        scene_mbuf[i] = song_runtime_has_macro((unsigned)i) ? S.macro[i] :
+                        (float)scene_macro[k][i] * (1.0f / 127.0f);
     scene_busy = 1;
     BARRIER();
     if (!cmd(C_SCENE, 0, 0, 1.2f, 0)) {
