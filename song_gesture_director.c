@@ -111,22 +111,16 @@ static int candidate_repetition_allowed(const song_gesture_director_t *d,
     return 1;
 }
 
-int song_gesture_director_update(song_gesture_director_t *d,
-                                 const song_gesture_director_input_t *in,
-                                 song_gesture_director_result_t *out)
+int song_gesture_director_prepare(song_gesture_director_t *d,
+                                  const song_gesture_director_input_t *in,
+                                  song_gesture_director_prepared_t *p)
 {
     song_section_input_t section_in;
     song_opportunity_input_t opportunity_in;
-    song_gesture_evaluator_input_t evaluator_in;
-    song_gesture_evaluator_result_t evaluator_out;
-    uint8_t eligible[UINT8_MAX];
-    uint32_t opportunities;
-    unsigned i;
-    int genuine_entry = 0;
 
-    if (!out)
+    if (!p)
         return 0;
-    director_result_clear(out);
+    director_clear(p, (unsigned)sizeof *p);
     if (!d || !in || !in->project)
         return 0;
 
@@ -142,8 +136,8 @@ int song_gesture_director_update(song_gesture_director_t *d,
         return 0;
     }
 
-    /* A running, valid project needs explicit section ceilings. They are
-       supplied by runtime/style configuration, never invented here. */
+    /* Preserve legacy behavior: do not advance section/opportunity state
+       until the section budget limits are available. */
     if (in->transport_running && !in->section_budget_limits)
         return 0;
 
@@ -155,66 +149,98 @@ int song_gesture_director_update(song_gesture_director_t *d,
     section_in.manual_scene = in->manual_scene;
 
     if (!song_section_director_update(&d->section_director, &section_in,
-                                      &out->section)) {
+                                      &p->section)) {
         opportunity_in.transport_running = in->transport_running;
         opportunity_in.scene_busy = in->scene_busy;
         opportunity_in.bar = in->absolute_bar;
         opportunity_in.phrase_index = in->phrase_index;
-        opportunity_in.section = &out->section;
-        (void)song_opportunity_detector_update(&d->opportunity_detector,
-                                               &opportunity_in);
-        if (in->transport_running && out->section.exited) {
-            d->current_section_valid = 0u;
-            pending_clear_all(d);
-        }
-        return 1;
+        opportunity_in.section = &p->section;
+        p->opportunities = song_opportunity_detector_update(
+            &d->opportunity_detector, &opportunity_in);
+        p->section_exit = (uint8_t)(in->transport_running && p->section.exited);
+    } else {
+        p->section_valid = 1u;
+        p->genuine_entry = (uint8_t)(
+            !d->current_section_valid ||
+            d->current_section_index != p->section.section_index);
+
+        opportunity_in.transport_running = in->transport_running;
+        opportunity_in.scene_busy = in->scene_busy;
+        opportunity_in.bar = in->absolute_bar;
+        opportunity_in.phrase_index = in->phrase_index;
+        opportunity_in.section = &p->section;
+        p->opportunities = song_opportunity_detector_update(
+            &d->opportunity_detector, &opportunity_in);
+
+        /* The first SECTION_ENTERED after transport resume is synthetic when
+           retained section identity agrees, not a genuine Blueprint entry. */
+        if (!p->genuine_entry)
+            p->opportunities &= (uint32_t)~SONG_OPP_SECTION_ENTERED;
     }
 
-    /* entered is also pulsed after transport stop/start because the low-level
-       Section Director intentionally reinitializes. Compare retained identity
-       to distinguish a real Blueprint transition from a transport restart. */
-    genuine_entry = !d->current_section_valid ||
-                    d->current_section_index != out->section.section_index;
-    if (genuine_entry) {
-        if (!song_budget_begin_section(&d->budget, out->section.section_index,
+    p->phrase_serial = d->opportunity_detector.phrase_serial;
+    p->phrase_start_bar = d->opportunity_detector.phrase_start_bar;
+    return 1;
+}
+
+int song_gesture_director_evaluate(song_gesture_director_t *d,
+                                   const song_gesture_director_input_t *in,
+                                   const song_gesture_director_prepared_t *p,
+                                   song_gesture_director_result_t *out)
+{
+    song_gesture_evaluator_input_t evaluator_in;
+    song_gesture_evaluator_result_t evaluator_out;
+    uint8_t eligible[UINT8_MAX];
+    unsigned i;
+
+    if (!out)
+        return 0;
+    director_result_clear(out);
+    if (!d || !in || !p || !in->project || !d->initialized)
+        return 0;
+
+    out->section = p->section;
+    out->opportunities = p->opportunities;
+
+    /* Scheduler cancels any pending token before this transition is applied. */
+    if (p->section_exit) {
+        d->current_section_valid = 0u;
+        pending_clear_all(d);
+        return 1;
+    }
+    if (!p->section_valid)
+        return 1;
+
+    if (in->transport_running && !in->section_budget_limits)
+        return 0;
+
+    if (p->genuine_entry) {
+        if (!song_budget_begin_section(&d->budget, p->section.section_index,
                                        in->section_budget_limits))
             return 0;
-        /* begin_section invalidates old reservations; discard their metadata too. */
         pending_clear_all(d);
-        if (!song_memory_record_section(&d->memory, out->section.section_index,
-                                        &in->project->sections[out->section.section_index],
+        if (!song_memory_record_section(&d->memory, p->section.section_index,
+                                        &in->project->sections[p->section.section_index],
                                         in->absolute_bar))
             return 0;
         d->current_section_valid = 1u;
-        d->current_section_index = out->section.section_index;
+        d->current_section_index = p->section.section_index;
         out->section_entered = 1u;
     }
 
-    opportunity_in.transport_running = in->transport_running;
-    opportunity_in.scene_busy = in->scene_busy;
-    opportunity_in.bar = in->absolute_bar;
-    opportunity_in.phrase_index = in->phrase_index;
-    opportunity_in.section = &out->section;
-    opportunities = song_opportunity_detector_update(&d->opportunity_detector,
-                                                       &opportunity_in);
-    /* The opportunity detector also reinitializes on transport stop. Its first
-       post-resume SECTION_ENTERED is synthetic when the section identity agrees. */
-    if (!genuine_entry && !out->section_entered)
-        opportunities &= (uint32_t)~SONG_OPP_SECTION_ENTERED;
-    out->opportunities = opportunities;
-
-    if (!opportunities || in->scene_busy || !in->candidates ||
+    if (!p->opportunities || in->scene_busy || !in->candidates ||
         !in->candidate_count || in->minimum_score > SONG_GESTURE_MAX_SCORE)
         return 1;
 
     for (i = 0u; i < in->candidate_count; ++i) {
-        const song_gesture_candidate_t *c = &in->candidates[i];
-        eligible[i] = (uint8_t)(candidate_affordable(&d->budget, c) &&
-                                candidate_repetition_allowed(d, c, in->absolute_bar));
+        const song_gesture_candidate_t *candidate = &in->candidates[i];
+        eligible[i] = (uint8_t)(
+            candidate_affordable(&d->budget, candidate) &&
+            candidate_repetition_allowed(d, candidate, in->absolute_bar));
     }
 
     evaluator_in.section = &out->section;
-    evaluator_in.opportunities = opportunities;
+    evaluator_in.opportunities = p->opportunities;
     evaluator_in.candidates = in->candidates;
     evaluator_in.candidate_count = in->candidate_count;
     evaluator_in.minimum_score = in->minimum_score;
@@ -236,7 +262,7 @@ int song_gesture_director_update(song_gesture_director_t *d,
         pending = &d->pending[(unsigned)slot];
         pending->token = out->reservation_token;
         pending->absolute_bar = in->absolute_bar;
-        pending->opportunities = opportunities;
+        pending->opportunities = p->opportunities;
         pending->candidate_id = evaluator_out.candidate_id;
         pending->section_index = out->section.section_index;
         pending->section_role = out->section.role;
@@ -249,6 +275,19 @@ int song_gesture_director_update(song_gesture_director_t *d,
     out->candidate_index = evaluator_out.candidate_index;
     out->score = evaluator_out.score;
     return 1;
+}
+
+int song_gesture_director_update(song_gesture_director_t *d,
+                                 const song_gesture_director_input_t *in,
+                                 song_gesture_director_result_t *out)
+{
+    song_gesture_director_prepared_t prepared;
+    if (!out)
+        return 0;
+    director_result_clear(out);
+    if (!song_gesture_director_prepare(d, in, &prepared))
+        return 0;
+    return song_gesture_director_evaluate(d, in, &prepared, out);
 }
 
 int song_gesture_director_commit(song_gesture_director_t *d, uint32_t token)

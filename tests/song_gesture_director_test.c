@@ -334,6 +334,84 @@ static void test_frequency_limit_and_unrestricted_policy(void)
     assert(out.has_decision);
 }
 
+
+static void test_prepare_defers_section_entry_until_scheduler_cancel(void)
+{
+    song_project_t project;
+    song_gesture_director_t director;
+    song_gesture_director_input_t in;
+    song_gesture_director_prepared_t prepared;
+    song_gesture_director_result_t out;
+    song_gesture_candidate_t candidate;
+    const uint8_t limits[SONG_BUDGET_CLASS_COUNT] = { 4u, 4u, 4u };
+    uint32_t token;
+
+    make_project(&project);
+    make_candidate(&candidate, 70u, 1u, 0u);
+    song_gesture_director_init(&director);
+    song_project_bytes_zero((uint8_t *)&in, sizeof in);
+    in.project = &project;
+    in.new_project = 1u;
+    in.transport_running = 1u;
+    in.section_budget_limits = limits;
+    in.candidates = &candidate;
+    in.candidate_count = 1u;
+    assert(song_gesture_director_update(&director, &in, &out));
+    assert(out.has_decision);
+    token = out.reservation_token;
+    in.new_project = 0u;
+
+    in.blueprint_bar = 4u;
+    in.absolute_bar = 4u;
+    assert(song_gesture_director_prepare(&director, &in, &prepared));
+    assert(prepared.section_valid && prepared.genuine_entry);
+    assert(director.pending[0].active);
+    assert(song_gesture_director_cancel(&director, token));
+    assert(!director.pending[0].active);
+    assert(song_gesture_director_evaluate(&director, &in, &prepared, &out));
+    assert(out.section_entered);
+    assert(director.memory.section_count == 2u);
+}
+
+static void test_prepare_defers_section_exit_until_scheduler_cancel(void)
+{
+    song_project_t project;
+    song_gesture_director_t director;
+    song_gesture_director_input_t in;
+    song_gesture_director_prepared_t prepared;
+    song_gesture_director_result_t out;
+    song_gesture_candidate_t candidate;
+    const uint8_t limits[SONG_BUDGET_CLASS_COUNT] = { 4u, 4u, 4u };
+    uint32_t token;
+
+    make_project(&project);
+    make_candidate(&candidate, 71u, 1u, 0u);
+    song_gesture_director_init(&director);
+    song_project_bytes_zero((uint8_t *)&in, sizeof in);
+    in.project = &project;
+    in.new_project = 1u;
+    in.transport_running = 1u;
+    in.section_budget_limits = limits;
+    in.candidates = &candidate;
+    in.candidate_count = 1u;
+    assert(song_gesture_director_update(&director, &in, &out));
+    assert(out.has_decision);
+    token = out.reservation_token;
+    in.new_project = 0u;
+
+    in.blueprint_bar = 8u;
+    in.absolute_bar = 8u;
+    assert(song_gesture_director_prepare(&director, &in, &prepared));
+    assert(prepared.section_exit);
+    assert(director.current_section_valid);
+    assert(director.pending[0].active);
+    assert(song_gesture_director_cancel(&director, token));
+    assert(!director.pending[0].active);
+    assert(song_gesture_director_evaluate(&director, &in, &prepared, &out));
+    assert(!director.current_section_valid);
+    assert(director.memory.section_count == 1u);
+}
+
 int main(void)
 {
     test_affordability_before_scoring();
@@ -343,5 +421,7 @@ int main(void)
     test_pending_reservation_obeys_repeat_policy();
     test_blueprint_exit_then_reentry_is_new_entry();
     test_frequency_limit_and_unrestricted_policy();
+    test_prepare_defers_section_entry_until_scheduler_cancel();
+    test_prepare_defers_section_exit_until_scheduler_cancel();
     return 0;
 }

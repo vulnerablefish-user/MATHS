@@ -62,7 +62,28 @@ typedef struct {
 /* State is runtime-only. Caller must assert new_project for each genuinely new
  * project; pointer changes and transport restarts are deliberately not identity
  * signals. No persistent Song Project fields or global/DSP RNG are used. */
+typedef struct {
+    song_section_context_t section;
+    uint32_t opportunities;
+    uint32_t phrase_serial;
+    uint32_t phrase_start_bar;
+    uint8_t section_valid;
+    uint8_t genuine_entry;
+    uint8_t section_exit;
+} song_gesture_director_prepared_t;
+
 void song_gesture_director_init(song_gesture_director_t *director);
+/* Prepare advances section/opportunity state exactly once, but leaves pending
+ * reservations and section budgets untouched for scheduler arbitration. */
+int song_gesture_director_prepare(song_gesture_director_t *director,
+                                  const song_gesture_director_input_t *input,
+                                  song_gesture_director_prepared_t *prepared);
+/* Evaluate applies section-entry/exit bookkeeping after scheduler cancellations. */
+int song_gesture_director_evaluate(song_gesture_director_t *director,
+                                   const song_gesture_director_input_t *input,
+                                   const song_gesture_director_prepared_t *prepared,
+                                   song_gesture_director_result_t *result);
+/* Compatibility wrapper for existing Stage 9 tests and callers. */
 int song_gesture_director_update(song_gesture_director_t *director,
                                  const song_gesture_director_input_t *input,
                                  song_gesture_director_result_t *result);
