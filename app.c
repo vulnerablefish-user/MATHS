@@ -265,6 +265,36 @@ static song_project_t song_project_work __attribute__((section(".pool")));
 static song_grid_t song_runtime_grid;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
+
+/* Stage 10F-A: one active gesture, deliberately separate from the Director's
+ * pending decision and the scheduler's single reservation. QUEUED is not ACTIVE:
+ * only a later audio-thread acknowledgement may advance that state. */
+typedef enum {
+    SONG_GESTURE_RUNTIME_IDLE = 0,
+    SONG_GESTURE_RUNTIME_QUEUED,
+    SONG_GESTURE_RUNTIME_ACTIVE,
+    SONG_GESTURE_RUNTIME_RESTORING
+} song_gesture_runtime_state_t;
+
+typedef struct {
+    uint32_t token;
+    uint32_t project_generation;
+    uint32_t start_bar;
+    uint32_t discontinuity;
+    uint32_t phrase_serial;
+    uint8_t candidate_id;
+    uint8_t target_param_id;
+    uint8_t section_index;
+    uint8_t duration_bars;
+    uint8_t state;
+    uint8_t owns_target;
+    float return_value;
+    float target_value;
+    float start_tau;
+} song_gesture_runtime_t;
+
+static song_gesture_runtime_t song_runtime_gesture;
+
 /* Stage 10D: transient player ownership, shared with Director target arbitration.
  * The fixed footprint covers the full uint8_t parameter-ID space and 32 routes. */
 typedef char song_target_param_capacity[(NUM_PARAMS <=
@@ -1342,6 +1372,8 @@ static void song_runtime_reset_components(void)
     song_grid_init(&song_runtime_grid);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
+    memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
     memset(&song_runtime_ownership, 0, sizeof song_runtime_ownership);
 }
 
