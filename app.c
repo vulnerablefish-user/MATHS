@@ -6670,7 +6670,9 @@ void app_frame(void)
 /* fm1-base USB backup hooks. The backup contains all 64 shared MATHS slot objects. */
 int app_backup_playing(void)
 {
-    return S.transport != 0 || pbuf_busy != 0;
+    return S.transport != 0 || pbuf_busy != 0 ||
+           song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+           song_runtime_scheduler.pending;
 }
 
 void app_backup_flush(void)
