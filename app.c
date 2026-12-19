@@ -1240,6 +1240,31 @@ static int song_runtime_process_audio_ack(void)
         BARRIER();
     }
     plat_irq_unlock();
+
+    /* A cancelled restoration is acknowledged separately from a gesture start:
+     * it owns no Director or scheduler reservation and must never become ACTIVE. */
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING &&
+        song_runtime_gesture.audio_ack_id) {
+        uint32_t restore_id = song_runtime_gesture.audio_ack_id;
+        if (skipped == restore_id) {
+            memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+            song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+            return 1;
+        }
+        if (applied != restore_id)
+            return 0;
+        plat_irq_lock();
+        if (song_audio_ack_applied_id == restore_id)
+            song_audio_ack_applied_id = 0u;
+        plat_irq_unlock();
+        if (song_runtime_gesture.owns_target)
+            S.target[song_runtime_gesture.target_param_id] =
+                song_runtime_gesture.return_value;
+        memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+        return 1;
+    }
+
     if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_QUEUED ||
         !song_runtime_gesture.audio_ack_id)
         return 0;
@@ -1317,16 +1342,53 @@ static int song_runtime_invalidate_queued(uint32_t token)
     return 1;
 }
 
+/* Cancel a queued restoration before changing project identity. The same
+ * applied-ID/invalidation handshake used for gesture starts closes the race with
+ * drain(): an applied restore is acknowledged; an unapplied one is skipped. */
+static int song_runtime_cancel_restoration(void)
+{
+    uint32_t ack_id, applied;
+
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING)
+        return 1;
+    (void)song_runtime_process_audio_ack();
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING)
+        return 1;
+
+    ack_id = song_runtime_gesture.audio_ack_id;
+    if (!ack_id) {
+        memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+        return 1;
+    }
+
+    plat_irq_lock();
+    applied = song_audio_ack_applied_id;
+    if (applied != ack_id) {
+        song_audio_ack_invalidated_id = ack_id;
+        BARRIER();
+    }
+    plat_irq_unlock();
+    if (applied == ack_id) {
+        (void)song_runtime_process_audio_ack();
+        return song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING;
+    }
+
+    memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    return 1;
+}
+
 /* Cancel the single outstanding scheduler reservation before changing project identity.
  * The scheduler is cleared only after the Director confirms cancellation. */
 static int song_runtime_cancel_pending(void)
 {
     song_scheduler_result_t result;
     (void)song_runtime_process_audio_ack();
-    /* Stage 10F-B has no restoration path yet. Never let project replacement,
-     * disarm, or a component reset erase a gesture whose audio command applied. */
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE ||
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING &&
+        !song_runtime_cancel_restoration())
+        return 0;
+    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
         return 0;
     if (!song_runtime_scheduler.pending)
         return 1;
@@ -1386,10 +1448,20 @@ static inline void song_runtime_claim_param(unsigned id)
     /* A successful player edit is authoritative immediately, including while a
      * temporary Song Mode gesture is waiting for its restoration path. */
     if (id == song_runtime_gesture.target_param_id &&
-        (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE ||
-         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING)) {
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE) {
         song_runtime_gesture.owns_target = 0u;
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    } else if (id == song_runtime_gesture.target_param_id &&
+               song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING) {
+        /* If restore is already queued, retain its ID until audio acknowledges
+         * it (or project cancellation invalidates it). FIFO then lets this
+         * accepted player edit take precedence without losing stale-command
+         * tracking. If no restore was queued yet, the player simply wins. */
+        song_runtime_gesture.owns_target = 0u;
+        if (!song_runtime_gesture.audio_ack_id) {
+            memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+            song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+        }
     }
     song_runtime_cancel_conflicting_pending();
 }
@@ -1705,16 +1777,20 @@ static void song_runtime_cancel_active_gesture(void)
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_RESTORING;
 }
 
-/* Stage 10F-E: restore the captured pilot target only while this project still
- * owns it. A full command queue leaves RESTORING intact for the next main-loop
- * tick; accepting the ordinary C_PARAM command makes later player edits win by
- * normal FIFO ordering. */
+/* Stage 10G: restoration remains tracked until the audio thread confirms
+ * application. Project replacement can therefore invalidate a restore that has
+ * entered the queue but has not yet reached synth_set_param(). */
 static int song_runtime_restore_active_gesture(void)
 {
     unsigned id;
+    uint32_t ack_id;
 
     if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING)
         return 1;
+    if (song_runtime_gesture.audio_ack_id) {
+        (void)song_runtime_process_audio_ack();
+        return song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING;
+    }
     if (!song_runtime_armed || selected_project < 0 ||
         selected_project != song_runtime_slot ||
         song_runtime_gesture.project_generation != song_runtime_generation ||
@@ -1726,13 +1802,21 @@ static int song_runtime_restore_active_gesture(void)
     }
 
     id = song_runtime_gesture.target_param_id;
-    if (!cmd(C_PARAM, 0u, id, song_runtime_gesture.return_value, 0u))
-        return 0;
+    ack_id = ++song_audio_ack_next_id;
+    if (!ack_id) ack_id = ++song_audio_ack_next_id;
+    plat_irq_lock();
+    song_audio_ack_applied_id = 0u;
+    song_audio_ack_skipped_id = 0u;
+    song_runtime_gesture.audio_ack_id = ack_id;
+    BARRIER();
+    plat_irq_unlock();
 
-    S.target[id] = song_runtime_gesture.return_value;
-    memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
-    return 1;
+    if (!cmd(C_PARAM, 0u, id, song_runtime_gesture.return_value, ack_id)) {
+        song_runtime_gesture.audio_ack_id = 0u;
+        return 0;
+    }
+    /* Do not update S.target or clear RESTORING until audio application is acked. */
+    return 0;
 }
 
 /* Main-loop Stage 10E integration: one bounded candidate exercises the reusable
