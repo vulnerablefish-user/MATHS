@@ -342,6 +342,10 @@ static uint32_t song_audio_ack_next_id;
 static volatile uint32_t song_audio_ack_applied_id;
 static volatile uint32_t song_audio_ack_invalidated_id;
 static volatile uint32_t song_audio_ack_skipped_id;
+/* Musical position captured at the exact block where a tagged command applies. */
+static volatile uint32_t song_audio_ack_applied_bar;
+static volatile float song_audio_ack_applied_tau;
+static volatile uint32_t song_audio_ack_applied_discontinuity;
 
 static int cmd(uint8_t op, uint32_t a, uint32_t b, float f, uint32_t u)
 {
@@ -376,6 +380,9 @@ static void drain(void)                  /* audio interrupt, start of a block */
             if (!c->u || c->u != song_audio_ack_invalidated_id) {
                 synth_set_param(&S, c->b, c->f);
                 if (c->u) {
+                    song_audio_ack_applied_bar = S.meter.bar;
+                    song_audio_ack_applied_tau = S.meter.tau;
+                    song_audio_ack_applied_discontinuity = S.clock_generation;
                     BARRIER();
                     song_audio_ack_applied_id = c->u;
                 }
@@ -1216,12 +1223,16 @@ static uint8_t slot_inventory_classify(int slot)
  * and the reservation is released through the cancellation handshake instead. */
 static int song_runtime_process_audio_ack(void)
 {
-    uint32_t applied, token;
+    uint32_t applied, token, applied_bar, applied_discontinuity;
+    float applied_tau;
     int completed;
 
     uint32_t skipped;
     plat_irq_lock();
     applied = song_audio_ack_applied_id;
+    applied_bar = song_audio_ack_applied_bar;
+    applied_tau = song_audio_ack_applied_tau;
+    applied_discontinuity = song_audio_ack_applied_discontinuity;
     skipped = song_audio_ack_skipped_id;
     if (skipped && skipped == song_audio_ack_invalidated_id) {
         song_audio_ack_invalidated_id = 0u;
@@ -1266,6 +1277,11 @@ static int song_runtime_process_audio_ack(void)
     if (song_audio_ack_applied_id == applied)
         song_audio_ack_applied_id = 0u;
     plat_irq_unlock();
+    /* The lifetime begins at the audio-thread application boundary, not when
+     * the main loop reserved or queued the command. */
+    song_runtime_gesture.start_bar = applied_bar;
+    song_runtime_gesture.start_tau = applied_tau;
+    song_runtime_gesture.discontinuity = applied_discontinuity;
     song_runtime_gesture.state = SONG_GESTURE_RUNTIME_ACTIVE;
     return 1;
 }
@@ -1602,7 +1618,6 @@ static int song_runtime_filter_target_valid(
 static int song_runtime_execute_ready(const song_scheduler_result_t *result)
 {
     song_gesture_pending_decision_t pending;
-    song_clock_snapshot_t clock;
     uint32_t token, ack_id;
     int accepted = 0;
 
@@ -1622,13 +1637,10 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         if (!ack_id) ack_id = ++song_audio_ack_next_id;
         song_audio_ack_applied_id = 0u;
         song_audio_ack_skipped_id = 0u;
-        song_clock_read(&clock);
         memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
         song_runtime_gesture.token = token;
         song_runtime_gesture.audio_ack_id = ack_id;
         song_runtime_gesture.project_generation = song_runtime_generation;
-        song_runtime_gesture.start_bar = clock.bar;
-        song_runtime_gesture.discontinuity = clock.discontinuity;
         song_runtime_gesture.phrase_serial = song_runtime_scheduler.phrase_serial;
         song_runtime_gesture.candidate_id = pending.candidate_id;
         song_runtime_gesture.target_param_id = pending.target_param_id;
@@ -1636,7 +1648,6 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_runtime_gesture.duration_bars = 4u;
         song_runtime_gesture.return_value = S.target[P_FLT_CUT];
         song_runtime_gesture.target_value = pending.target_value;
-        song_runtime_gesture.start_tau = clock.tau;
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_QUEUED;
         accepted = cmd(C_PARAM, 0u, P_FLT_CUT, pending.target_value, ack_id);
         if (!accepted) {
@@ -1657,6 +1668,23 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
     /* Do not commit the Director or finish the reservation here. The audio
      * thread's acknowledgement is the execution boundary for both operations. */
     return 1;
+}
+
+/* Stage 10F-C: the temporary gesture ends at the same musical position four
+ * bars after the audio thread applied it. A transport discontinuity is left to
+ * the cancellation lifecycle (Stage 10F-D), not mistaken for elapsed duration. */
+static int song_runtime_gesture_duration_elapsed(const song_clock_snapshot_t *clock)
+{
+    uint32_t bars_elapsed;
+    if (!clock || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_ACTIVE ||
+        !clock->transport ||
+        song_runtime_gesture.project_generation != song_runtime_generation ||
+        clock->discontinuity != song_runtime_gesture.discontinuity)
+        return 0;
+    bars_elapsed = clock->bar - song_runtime_gesture.start_bar;
+    if (bars_elapsed > (uint32_t)song_runtime_gesture.duration_bars) return 1;
+    if (bars_elapsed < (uint32_t)song_runtime_gesture.duration_bars) return 0;
+    return clock->tau >= song_runtime_gesture.start_tau;
 }
 
 /* Main-loop Stage 10E integration: one bounded candidate exercises the reusable
@@ -1689,6 +1717,8 @@ static void song_runtime_director_tick(void)
     memset(&candidate, 0, sizeof candidate);
 
     song_clock_read(&clock);
+    if (song_runtime_gesture_duration_elapsed(&clock))
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_RESTORING;
     (void)song_grid_update(&song_runtime_grid, clock.transport,
                            clock.bar, clock.tau, clock.discontinuity, &grid);
 
