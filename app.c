@@ -265,6 +265,7 @@ static int8_t selected_project = -1;     /* selected Song Project; independent o
 static uint8_t selected_project_source_slot;
 static song_project_t song_project_work __attribute__((section(".pool")));
 static uint8_t song_editor_active, song_editor_page, song_editor_selected, song_editor_source_slot;
+static uint8_t song_editor_home_chord_latched;
 /* Stage 11E: page-scoped recovery state; one 16-event snapshot, not a second project. */
 static song_project_event_t song_editor_page_snapshot[SONG_PROJECT_EVENTS_PER_PAGE];
 static uint8_t song_editor_prompt; /* 0 none, 1 page navigation, 2 editor exit */
@@ -4357,6 +4358,7 @@ static void patch_load(int slot)
             song_editor_snapshot_page();
             song_editor_sync_cursor();
             song_editor_active = 1u;
+            song_editor_home_chord_latched = 1u;
             ui.map_view = 0u;
             ui.perf_mode = 0u;
             ui.redraw = 1u;
@@ -5110,7 +5112,9 @@ static void buttons_in(uint32_t btn)
         ui.rec_t = 0;
     }
     if (up >> B_HOME & 1u) {                         /* HOME: Map -> Perform -> Setup -> Map */
-        if (song_editor_active) {
+        if (song_editor_active && song_editor_home_chord_latched) {
+            song_editor_home_chord_latched = 0u;
+        } else if (song_editor_active) {
             if (song_editor_prompt) {
                 song_editor_prompt_action(2u);
             } else if (song_editor_page_dirty()) {
@@ -7170,7 +7174,7 @@ static void draw_song_editor_main(void)
             for (row = 0; row < 4; ++row) {
                 int index = col * 4 + row;
                 int event_index = (int)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE + index;
-                int x = col * 60, y = row * 36 - (int)band_;
+                int x = col * 60, y = row * 36;
                 const song_project_event_t *event = &song_project_work.events[event_index];
                 int selected = index == song_editor_selected;
 
@@ -7202,10 +7206,11 @@ static void draw_song_editor_main(void)
             }
         }
         for (col = 1; col < 4; ++col)
-            cv_rect(col * 60 - 1, 0, 2, SMALL_BAND, C_BLACK);
+            cv_rect(col * 60 - 1, (int)band_, 2, SMALL_BAND, C_BLACK);
         for (row = 1; row < 4; ++row) {
-            int separator_y = row * 36 - (int)band_;
-            if (separator_y >= 0 && separator_y < SMALL_BAND)
+            int separator_y = row * 36;
+            if (separator_y >= (int)band_ &&
+                separator_y < (int)band_ + SMALL_BAND)
                 cv_rect(0, separator_y - 1, 240, 2, C_BLACK);
         }
         cv_blit_local_band(0, (uint32_t)(36 + band_));
