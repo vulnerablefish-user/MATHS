@@ -264,9 +264,10 @@ static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE +
 static int8_t selected_project = -1;     /* selected Song Project; independent of last_patch */
 static song_project_t song_project_work __attribute__((section(".pool")));
 static uint8_t song_editor_active, song_editor_page, song_editor_selected, song_editor_source_slot;
-/* Stage 11B: transient Event Dictionary browsing selection; never persisted. */
-static uint8_t song_editor_family = SONG_EVENT_FAMILY_A;
-static uint8_t song_editor_event_id = SONG_EVENT_ID_01;
+/* Stage 11B/11D: transient Event Dictionary cursor; never persisted. */
+#define SONG_EDITOR_FAMILY_OFF 0xFFu
+static uint8_t song_editor_family = SONG_EDITOR_FAMILY_OFF;
+static uint8_t song_editor_event_id = 0u;
 /* Stage 10C runtime ownership. These are transient; project data remains in song_project_work. */
 static song_grid_t song_runtime_grid;
 static song_scheduler_t song_runtime_scheduler;
@@ -3791,6 +3792,8 @@ static void song_editor_enter(void)
     song_editor_source_slot = (uint8_t)source;
     song_editor_page = 0u;
     song_editor_selected = 0u;
+    song_editor_family = SONG_EDITOR_FAMILY_OFF;
+    song_editor_event_id = 0u;
     song_editor_active = 1u;
     ui.map_view = 0u;
     ui.perf_mode = 0u;
@@ -4939,6 +4942,15 @@ static void buttons_in(uint32_t btn)
     if (up >> B_SEL & 1u) {
         if (song_editor_active) {
             song_editor_selected = (uint8_t)((song_editor_selected + 1u) & 15u);
+            {
+                unsigned event_index = (unsigned)song_editor_page *
+                    SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
+                if (song_project_work.events[event_index].type == 0u) {
+                    song_editor_family = SONG_EDITOR_FAMILY_OFF;
+                    song_editor_event_id = 0u;
+                    app_say("Family", "Off");
+                }
+            }
             ui.redraw = 1u;
         } else if (ui.sel_pending && !ui.sel_used)
             go_page(PG_SCALE);
@@ -5014,19 +5026,23 @@ static uint8_t song_editor_first_event(uint8_t family)
 
 static void song_editor_step_family(int delta)
 {
-    int family = song_editor_family;
+    int family_index = song_editor_family == SONG_EDITOR_FAMILY_OFF ? 0 :
+                       (int)song_editor_family + 1;
     int steps = delta;
     while (steps > 0) {
-        family = (family + 1) % 7;
+        family_index = (family_index + 1) % 8;
         --steps;
     }
     while (steps < 0) {
-        family = (family + 6) % 7;
+        family_index = (family_index + 7) % 8;
         ++steps;
     }
-    song_editor_family = (uint8_t)family;
-    song_editor_event_id = song_editor_first_event(song_editor_family);
-    app_say("Family", song_event_family_name(song_editor_family));
+    song_editor_family = family_index == 0 ? SONG_EDITOR_FAMILY_OFF :
+                         (uint8_t)(family_index - 1);
+    song_editor_event_id = song_editor_family == SONG_EDITOR_FAMILY_OFF ? 0u :
+                           song_editor_first_event(song_editor_family);
+    app_say("Family", song_editor_family == SONG_EDITOR_FAMILY_OFF ?
+            "Off" : song_event_family_name(song_editor_family));
     ui.redraw = 1u;
 }
 
@@ -5034,7 +5050,8 @@ static void song_editor_step_event(int delta)
 {
     int id = (int)song_editor_event_id;
     int steps = delta;
-    if (song_editor_first_event(song_editor_family) == 0u) return;
+    if (song_editor_family == SONG_EDITOR_FAMILY_OFF ||
+        song_editor_first_event(song_editor_family) == 0u) return;
     while (steps > 0) {
         int found = 0;
         int candidate;
@@ -6474,7 +6491,8 @@ static void draw_footer(void)
     if (song_editor_active) {
         const song_event_definition_t *d = song_event_definition(song_editor_event_id);
         char line[64];
-        const char *family_name = song_event_family_name(song_editor_family);
+        const char *family_name = song_editor_family == SONG_EDITOR_FAMILY_OFF ?
+                                  "Off" : song_event_family_name(song_editor_family);
         cv_text(4, 3, &FONT_XS, "K1 FAMILY", C_DIM);
         clip_text(66, 3, 170, &FONT_T, family_name ? family_name : "?", C_WHITE);
         cv_text(4, 19, &FONT_XS, "K2 EVENT", C_DIM);
