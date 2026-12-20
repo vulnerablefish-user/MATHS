@@ -264,6 +264,13 @@ static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE +
 static int8_t selected_project = -1;     /* selected Song Project; independent of last_patch */
 static song_project_t song_project_work __attribute__((section(".pool")));
 static uint8_t song_editor_active, song_editor_page, song_editor_selected, song_editor_source_slot;
+/* Stage 11E: page-scoped recovery state; one 16-event snapshot, not a second project. */
+static song_project_event_t song_editor_page_snapshot[SONG_PROJECT_EVENTS_PER_PAGE];
+static uint8_t song_editor_prompt; /* 0 none, 1 page navigation, 2 editor exit */
+static uint8_t song_editor_pending_page;
+#define SONG_EDITOR_PROMPT_NONE 0u
+#define SONG_EDITOR_PROMPT_PAGE 1u
+#define SONG_EDITOR_PROMPT_EXIT 2u
 /* Stage 11B/11D: transient Event Dictionary cursor; never persisted. */
 #define SONG_EDITOR_FAMILY_OFF 0xFFu
 static uint8_t song_editor_family = SONG_EDITOR_FAMILY_OFF;
@@ -3720,6 +3727,8 @@ static uint8_t song_project_style_profile(uint8_t style)
     return SONG_PLANNER_PROFILE_GROOVE;
 }
 
+static void song_editor_snapshot_page(void);
+
 /* Stage 11A: generate an unsaved Blueprint from the exact stored source patch. */
 static void song_editor_enter(void)
 {
@@ -3792,6 +3801,8 @@ static void song_editor_enter(void)
     song_editor_source_slot = (uint8_t)source;
     song_editor_page = 0u;
     song_editor_selected = 0u;
+    song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
+    song_editor_snapshot_page();
     song_editor_family = SONG_EDITOR_FAMILY_OFF;
     song_editor_event_id = 0u;
     song_editor_active = 1u;
@@ -3922,7 +3933,7 @@ static int song_project_stored_identity_matches(const uint8_t *wire, size_t leng
 
 /* SAVE + key updates the selected Song Project only when the key names its slot.
  * It never changes set.last_patch or the loaded performance patch. */
-static void song_project_save(int slot)
+static int song_project_save(int slot)
 {
     int n, got, status;
     uint32_t expected_crc;
@@ -3932,14 +3943,14 @@ static void song_project_save(int slot)
 
     if (slot < 0 || slot >= (int)N_PATCH || selected_project != slot) {
         app_say("No selected project", "save refused");
-        return;
+        return 0;
     }
-    if (backup_hold) { app_say("Backup busy", "try again"); return; }
-    if (pbuf_busy) { app_say("Busy", "try again"); return; }
+    if (backup_hold) { app_say("Backup busy", "try again"); return 0; }
+    if (pbuf_busy) { app_say("Busy", "try again"); return 0; }
     if (!song_blueprint_validate(&song_project_work) ||
         !song_project_validate(&song_project_work)) {
         app_say("Invalid Blueprint", "save refused");
-        return;
+        return 0;
     }
 
     /* Read the existing object into pbuf and prove that this is still the same
@@ -3951,21 +3962,21 @@ static void song_project_save(int slot)
         n > (int)SONG_PROJECT_MAX_SIZE || n > (int)sizeof pbuf) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Project changed", "save refused");
-        return;
+        return 0;
     }
     got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
     if (got != n || !song_project_stored_identity_matches(
             wire, (size_t)(got > 0 ? got : 0), &song_project_work)) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Project mismatch", "save refused");
-        return;
+        return 0;
     }
 
     if (!song_project_encode(&song_project_work, wire, sizeof pbuf, &written) ||
         written == 0u || written > SONG_PROJECT_STORAGE_MAX ||
         written > (size_t)SONG_PROJECT_MAX_SIZE) {
         app_say("Project invalid", "encoding failed");
-        return;
+        return 0;
     }
     expected_crc = song_project_get_u32(wire + 28u);
 
@@ -3974,11 +3985,11 @@ static void song_project_save(int slot)
     if (plat_store_status(patch_obj(slot)) != PLAT_STORE_PRESENT ||
         plat_store_size(patch_obj(slot)) != n || backup_hold) {
         app_say(backup_hold ? "Backup busy" : "Project changed", "save refused");
-        return;
+        return 0;
     }
     if (plat_store_save(patch_obj(slot), &pbuf, (uint32_t)written) != 0) {
         app_say("Project save failed", "write was rejected");
-        return;
+        return 0;
     }
 
     /* Read-back verification checks the complete wire object and its revision. */
@@ -3990,7 +4001,7 @@ static void song_project_save(int slot)
         song_project_get_u32(wire + 52u) != song_project_work.blueprint_revision) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Save verify failed", "check project slot");
-        return;
+        return 0;
     }
 
     slot_inventory_set(slot, SLOT_SONG_PROJECT);
@@ -4005,6 +4016,91 @@ static void song_project_save(int slot)
     text_cat(detail, number);
     ui.redraw = 1;
     app_say(title, detail);
+    return 1;
+}
+
+static int song_editor_save(void);
+
+static void song_editor_sync_cursor(void);
+
+/* Snapshot only the visible page. The prompt prevents leaving a dirty page
+ * without either saving the project or restoring exactly these 16 records. */
+static void song_editor_snapshot_page(void)
+{
+    unsigned first = (unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE;
+    memcpy(song_editor_page_snapshot, &song_project_work.events[first],
+           sizeof song_editor_page_snapshot);
+}
+
+static int song_editor_page_dirty(void)
+{
+    unsigned first = (unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE;
+    return memcmp(song_editor_page_snapshot, &song_project_work.events[first],
+                  sizeof song_editor_page_snapshot) != 0;
+}
+
+static void song_editor_go_page(uint8_t page)
+{
+    if (page > 23u) page = 23u;
+    song_editor_page = page;
+    song_editor_sync_cursor();
+    song_editor_snapshot_page();
+    song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
+    ui.redraw = 1u;
+}
+
+static void song_editor_exit(void)
+{
+    song_editor_active = 0u;
+    song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
+    ui.page = PG_HOME;
+    ui.map_view = 0u;
+    ui.perf_mode = 0u;
+    ui.redraw = 1u;
+    app_say("Perform", "");
+}
+
+/* action: 1 SAVE, 2 HOME/discard, 3 SELECT/cancel. */
+static void song_editor_prompt_action(unsigned action)
+{
+    uint8_t prompt = song_editor_prompt;
+    if (!prompt) return;
+    if (action == 3u) {
+        song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
+        app_say("Cancelled", "still editing");
+        ui.redraw = 1u;
+        return;
+    }
+    if (prompt == SONG_EDITOR_PROMPT_PAGE) {
+        if (action == 1u) {
+            if (!song_editor_save()) return;
+        } else {
+            unsigned first = (unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE;
+            memcpy(&song_project_work.events[first], song_editor_page_snapshot,
+                   sizeof song_editor_page_snapshot);
+        }
+        song_editor_go_page(song_editor_pending_page);
+        app_say(action == 1u ? "Project saved" : "Page discarded", "next page");
+        return;
+    }
+    if (prompt == SONG_EDITOR_PROMPT_EXIT) {
+        if (action == 1u && !song_editor_save()) return;
+        /* HOME here discards the entire in-memory project; storage is untouched. */
+        song_editor_exit();
+    }
+}
+
+static void song_editor_request_page(uint8_t page)
+{
+    if (page == song_editor_page) return;
+    if (song_editor_page_dirty()) {
+        song_editor_pending_page = page;
+        song_editor_prompt = SONG_EDITOR_PROMPT_PAGE;
+        app_say("Save page changes?", "SAVE save / HOME discard / SELECT cancel");
+        ui.redraw = 1u;
+    } else {
+        song_editor_go_page(page);
+    }
 }
 
 static void patch_save(int slot)
@@ -4063,81 +4159,65 @@ static void song_project_u32_text(uint32_t v, char *b)
     *b = 0;
 }
 
-/* Stage 11E-1: persist the Blueprint currently being edited. SAVE + white key
- * may create in an empty slot or intentionally replace a valid Song Project.
- * Patches and unrecognised objects remain protected. Once saved, the destination
- * becomes selected so later saves use song_project_save()'s identity check. */
-static void song_editor_save_to_slot(int slot)
+/* Stage 11E: persist the open editor project. A first save may use only the
+ * first slot proven EMPTY by both type-aware inventory and storage status.
+ * Once saved, subsequent saves update that same project through its identity check. */
+static int song_editor_save(void)
 {
-    int type, status, old_size, got;
+    int slot, type, status, got;
     uint32_t expected_crc;
     size_t written = 0u;
     uint8_t *wire = (uint8_t *)&pbuf;
     char name[8], title[24], detail[48], number[12];
 
-    if (slot < 0 || slot >= (int)N_PATCH) {
-        app_say("Invalid slot", "save refused");
-        return;
-    }
-    if (backup_hold) { app_say("Backup busy", "try again"); return; }
-    if (pbuf_busy) { app_say("Busy", "try again"); return; }
+    if (backup_hold) { app_say("Backup busy", "try again"); return 0; }
+    if (pbuf_busy) { app_say("Busy", "try again"); return 0; }
     if (!song_blueprint_validate(&song_project_work) ||
         !song_project_validate(&song_project_work)) {
-        app_say("Invalid Blueprint", "save refused");
-        return;
+        app_say("Invalid Blueprint", "save refused"); return 0;
     }
 
-    /* Saving back to this already-selected project retains its stronger identity
-     * protection; choosing another project is an explicit replacement gesture. */
-    if (selected_project == slot) {
-        song_project_save(slot);
-        return;
-    }
+    if (selected_project >= 0)
+        return song_project_save((int)selected_project);
 
-    type = slot_inventory_classify(slot);
-    slot_inventory_set(slot, (uint8_t)type);
-    if (type == SLOT_PATCH) {
-        app_say("Patch occupies slot", "save refused");
-        return;
+    /* Inventory classification is authoritative only when it says EMPTY;
+       independently require the platform status to agree. UNKNOWN fails closed. */
+    for (slot = 0; slot < (int)N_PATCH; ++slot) {
+        type = slot_inventory_classify(slot);
+        slot_inventory_set(slot, (uint8_t)type);
+        if (type == SLOT_EMPTY &&
+            plat_store_status(patch_obj(slot)) == PLAT_STORE_EMPTY)
+            break;
     }
-    if (type == SLOT_INVALID) {
-        app_say("Unknown data", "save refused");
-        return;
+    if (slot >= (int)N_PATCH) {
+        app_say("No empty slots", "project not saved");
+        return 0;
     }
     status = plat_store_status(patch_obj(slot));
-    old_size = plat_store_size(patch_obj(slot));
-    if ((type == SLOT_EMPTY && status != PLAT_STORE_EMPTY) ||
-        (type == SLOT_SONG_PROJECT &&
-         (status != PLAT_STORE_PRESENT || old_size < (int)SONG_PROJECT_HEADER_SIZE ||
-          old_size > (int)SONG_PROJECT_MAX_SIZE || old_size > (int)sizeof pbuf))) {
+    if (status != PLAT_STORE_EMPTY) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Slot changed", "save refused");
-        return;
+        return 0;
     }
 
     if (!song_project_encode(&song_project_work, wire, sizeof pbuf, &written) ||
         written == 0u || written > SONG_PROJECT_STORAGE_MAX ||
         written > (size_t)SONG_PROJECT_MAX_SIZE) {
         app_say("Project invalid", "encoding failed");
-        return;
+        return 0;
     }
     expected_crc = song_project_get_u32(wire + 28u);
 
-    /* Recheck the exact destination state immediately before writing. */
-    if (backup_hold ||
-        (type == SLOT_EMPTY && plat_store_status(patch_obj(slot)) != PLAT_STORE_EMPTY) ||
-        (type == SLOT_SONG_PROJECT &&
-         (plat_store_status(patch_obj(slot)) != PLAT_STORE_PRESENT ||
-          plat_store_size(patch_obj(slot)) != old_size))) {
+    /* Recheck EMPTY immediately before writing; never overwrite PRESENT/UNKNOWN. */
+    if (backup_hold || plat_store_status(patch_obj(slot)) != PLAT_STORE_EMPTY) {
         app_say(backup_hold ? "Backup busy" : "Slot changed", "save refused");
-        return;
+        return 0;
     }
     if (plat_store_save(patch_obj(slot), &pbuf, (uint32_t)written) != 0) {
         app_say("Project save failed", "write was rejected");
-        return;
+        return 0;
     }
 
-    /* Verify the complete stored object before treating the slot as a project. */
     got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
     if (got != (int)written ||
         !song_project_wire_valid(wire, (size_t)(got > 0 ? got : 0)) ||
@@ -4145,30 +4225,27 @@ static void song_editor_save_to_slot(int slot)
         song_project_get_u32(wire + 24u) != song_project_work.revision ||
         song_project_get_u32(wire + 52u) != song_project_work.blueprint_revision) {
         slot_inventory_set(slot, SLOT_INVALID);
-        selected_project = -1;
         app_say("Save verify failed", "check project slot");
-        return;
+        return 0;
     }
 
     slot_inventory_set(slot, SLOT_SONG_PROJECT);
-    if (!song_runtime_activate(slot)) {
-        selected_project = -1;
-        app_say("Project saved", "runtime activation failed");
-        ui.redraw = 1u;
-        return;
-    }
     selected_project = (int8_t)slot;
+    /* Persistence is verified. Runtime activation is best-effort and must not
+       turn a durable save into a reported failure or cause a duplicate first-save. */
+    (void)song_runtime_activate(slot);
     slot_name(slot, name);
     title[0] = 0;
     text_cat(title, "Project ");
     text_cat(title, name);
-    text_cat(title, type == SLOT_EMPTY ? " created" : " replaced");
+    text_cat(title, " created");
     detail[0] = 0;
     text_cat(detail, "Blueprint R");
     song_project_u32_text(song_project_work.blueprint_revision, number);
     text_cat(detail, number);
     ui.redraw = 1u;
     app_say(title, detail);
+    return 1;
 }
 
 static void song_project_select(int slot)
@@ -4578,6 +4655,7 @@ static void song_editor_toggle_key(uint32_t key)
     event = &song_project_work.events[event_index];
     if (event->type == 0u)
         return;
+    if (song_editor_prompt) return;
 
     if (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED) {
         event->flags &= (uint8_t)~SONG_PROJECT_EVENT_FLAG_DISABLED;
@@ -4600,17 +4678,8 @@ static void keys_in(uint32_t keys)
         if ((keys & bit) && !(ui.keys & bit)) {
             /* The editor owns key-downs: white keys toggle slots; all other keys are ignored. */
             if (song_editor_active) {
-                if (mod_save) {
-                    unsigned slot;
-                    for (slot = 0u; slot < 16u; ++slot)
-                        if (WK[slot] == k)
-                            break;
-                    ui.save_used = 1;
-                    if (slot < 16u)
-                        song_editor_save_to_slot(bank * 16 + (int)slot);
-                } else {
+                if (!song_editor_prompt)
                     song_editor_toggle_key(k);
-                }
                 continue;
             }
             if (ui.glo_pending && (btn >> B_GLO & 1u)) {
@@ -4901,7 +4970,7 @@ static void buttons_in(uint32_t btn)
         case B_HOME:
             ui.home_t = now; ui.home_used = 0;
             if (ui.rec_t) { ui.rec_used = 1; ui.home_used = 1; roll(ROLL_KNOBS, "Roll the knobs"); }   /* REC + HOME: the knobs */
-            else if (ui.save_t && ui.page != PG_PATCH) { /* SAVE + HOME: lock the knobs */
+            else if (ui.save_t && ui.page != PG_PATCH && !song_editor_active) { /* SAVE + HOME: lock the knobs */
                 int on = !S.locked[SEC_KNOBS];
                 ui.save_used = 1; ui.home_used = 1;
                 cmd(C_LOCK, SEC_KNOBS, on, 0.0f, 0);
@@ -4916,7 +4985,7 @@ static void buttons_in(uint32_t btn)
             break;
         case B_OCTDN: case B_OCTUP:
             if (ui.sel_oct_combo || ui.oct_combo) break;
-            if (ui.save_t || (btn & (1u << B_SAVE))) {
+            if ((ui.save_t || (btn & (1u << B_SAVE))) && !song_editor_active) {
                 ui.save_used = 1;
                 if (b == B_OCTUP) keep_settings();
                 break;
@@ -5023,12 +5092,14 @@ static void buttons_in(uint32_t btn)
     }
     if (up >> B_HOME & 1u) {                         /* HOME: Map -> Perform -> Setup -> Map */
         if (song_editor_active) {
-            song_editor_active = 0u;
-            ui.page = PG_HOME;
-            ui.map_view = 0u;
-            ui.perf_mode = 0u;
-            ui.redraw = 1u;
-            app_say("Perform", "");
+            if (song_editor_prompt) {
+                song_editor_prompt_action(2u);
+            } else if (song_editor_page_dirty()) {
+                song_editor_prompt = SONG_EDITOR_PROMPT_EXIT;
+                app_say("Save project changes?", "SAVE save / HOME discard all / SELECT cancel");
+            } else {
+                song_editor_exit();
+            }
         } else if (!ui.home_used) {
             if (ui.page == PG_HOME) {
                 if (ui.map_view) {
@@ -5083,8 +5154,12 @@ static void buttons_in(uint32_t btn)
     }
     if (up >> B_SAVE & 1u) {                         /* a SAVE tap: the Patches page, and back */
         if (song_editor_active) {
-            if (!ui.save_used)
-                app_say("Save", "hold + white key");
+            if (!ui.save_used) {
+                if (song_editor_prompt)
+                    song_editor_prompt_action(1u);
+                else if (song_editor_save())
+                    song_editor_snapshot_page();
+            }
         } else if (!ui.save_used) {
             if (ui.page == PG_PATCH)
                 go_page(ui.prev_page);
@@ -5096,7 +5171,9 @@ static void buttons_in(uint32_t btn)
         ui.save_t = 0;
     }
     if (up >> B_SEL & 1u) {
-        if (song_editor_active) {
+        if (song_editor_active && song_editor_prompt) {
+            song_editor_prompt_action(3u);
+        } else if (song_editor_active) {
             song_editor_selected = (uint8_t)((song_editor_selected + 1u) & 15u);
             song_editor_sync_cursor();
             if (song_editor_family == SONG_EDITOR_FAMILY_OFF) {
@@ -5138,17 +5215,19 @@ static void buttons_in(uint32_t btn)
     } else if (!ui.oct_combo && (up & oct_mask) && ui.oct_pending) {
         int pending = ui.oct_pending;
         ui.oct_pending = 0;
-        if (ui.save_t || (btn & (1u << B_SAVE))) {
+        if ((ui.save_t || (btn & (1u << B_SAVE))) && !song_editor_active) {
             ui.save_used = 1;
             if (pending == 2) keep_settings();
         } else if (song_editor_active) {
-            if (pending == 2) {
-                if (song_editor_page < 23u) ++song_editor_page;
-            } else if (song_editor_page > 0u) {
-                --song_editor_page;
+            if (!(ui.save_t || (btn & (1u << B_SAVE))) && !song_editor_prompt) {
+                uint8_t target = song_editor_page;
+                if (pending == 2) {
+                    if (target < 23u) ++target;
+                } else if (target > 0u) {
+                    --target;
+                }
+                song_editor_request_page(target);
             }
-            song_editor_sync_cursor();
-            ui.redraw = 1u;
         } else oct_step(pending == 2 ? B_OCTUP : B_OCTDN);
     }
 }
@@ -5467,6 +5546,7 @@ static void encoders_in(void)
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
     if (song_editor_active) {
+        if (song_editor_prompt) return;
         /* Stage 11D-4: PRESET/ALGO edit timing; K1/K2 browse the dictionary;
            K3/K4 edit the selected event's two parameter bytes. */
         if (e[EN_PRESET] || e[EN_ALGO])
@@ -6837,6 +6917,19 @@ static void draw_load(void)              /* the profiler: where each block's tim
 static void draw_footer(void)
 {
     cv_begin(240, 60, C_BLACK);
+    if (song_editor_active && song_editor_prompt) {
+        cv_text(4, 3, &FONT_B, "SAVE CHANGES?", C_WHITE);
+        if (song_editor_prompt == SONG_EDITOR_PROMPT_PAGE) {
+            cv_text(4, 17, &FONT_XS, "SAVE  Save project + move", C_HI);
+            cv_text(4, 31, &FONT_XS, "HOME  Discard this page + move", C_WHITE);
+        } else {
+            cv_text(4, 17, &FONT_XS, "SAVE  Save project + exit", C_HI);
+            cv_text(4, 31, &FONT_XS, "HOME  Discard all + exit", C_WHITE);
+        }
+        cv_text(4, 46, &FONT_XS, "SELECT  Cancel", C_GRAY);
+        cv_blit(0, 180);
+        return;
+    }
     if (song_editor_active) {
         const song_event_definition_t *d = song_event_definition(song_editor_event_id);
         char line[64];
