@@ -4697,6 +4697,8 @@ static void home_perf_mode(uint8_t mode)
             mode == 3u ? "Drum patterns" : "Modulation", "");
 }
 
+static void song_editor_sync_cursor(void);
+
 static void buttons_in(uint32_t btn)
 {
     uint32_t b, now = plat_ms() | 1u;
@@ -4942,14 +4944,14 @@ static void buttons_in(uint32_t btn)
     if (up >> B_SEL & 1u) {
         if (song_editor_active) {
             song_editor_selected = (uint8_t)((song_editor_selected + 1u) & 15u);
-            {
-                unsigned event_index = (unsigned)song_editor_page *
-                    SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
-                if (song_project_work.events[event_index].type == 0u) {
-                    song_editor_family = SONG_EDITOR_FAMILY_OFF;
-                    song_editor_event_id = 0u;
-                    app_say("Family", "Off");
-                }
+            song_editor_sync_cursor();
+            if (song_editor_family == SONG_EDITOR_FAMILY_OFF) {
+                app_say("Family", "Off");
+            } else {
+                const song_event_definition_t *d =
+                    song_event_definition(song_editor_event_id);
+                app_say("Family", song_event_family_name(song_editor_family));
+                if (d) app_say("Event", d->name);
             }
             ui.redraw = 1u;
         } else if (ui.sel_pending && !ui.sel_used)
@@ -4991,6 +4993,7 @@ static void buttons_in(uint32_t btn)
             } else if (song_editor_page > 0u) {
                 --song_editor_page;
             }
+            song_editor_sync_cursor();
             ui.redraw = 1u;
         } else oct_step(pending == 2 ? B_OCTUP : B_OCTDN);
     }
@@ -5024,8 +5027,31 @@ static uint8_t song_editor_first_event(uint8_t family)
     return 0u;
 }
 
+/* Keep the transient dictionary cursor aligned with the selected slot. */
+static void song_editor_sync_cursor(void)
+{
+    unsigned event_index = (unsigned)song_editor_page *
+        SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
+    const song_project_event_t *event = &song_project_work.events[event_index];
+    const song_event_definition_t *d = event->type ?
+        song_event_definition(event->type) : 0;
+    if (d) {
+        song_editor_family = d->family;
+        song_editor_event_id = event->type;
+    } else {
+        song_editor_family = SONG_EDITOR_FAMILY_OFF;
+        song_editor_event_id = 0u;
+    }
+}
+
 static void song_editor_step_family(int delta)
 {
+    unsigned event_index = (unsigned)song_editor_page *
+        SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
+    if (song_project_work.events[event_index].type != 0u) {
+        song_editor_sync_cursor();
+        return;
+    }
     int family_index = song_editor_family == SONG_EDITOR_FAMILY_OFF ? 0 :
                        (int)song_editor_family + 1;
     int steps = delta;
@@ -5050,6 +5076,12 @@ static void song_editor_step_event(int delta)
 {
     int id = (int)song_editor_event_id;
     int steps = delta;
+    unsigned event_index = (unsigned)song_editor_page *
+        SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
+    if (song_project_work.events[event_index].type != 0u) {
+        song_editor_sync_cursor();
+        return;
+    }
     if (song_editor_family == SONG_EDITOR_FAMILY_OFF ||
         song_editor_first_event(song_editor_family) == 0u) return;
     while (steps > 0) {
@@ -5092,8 +5124,21 @@ static void song_editor_step_event(int delta)
     }
     song_editor_event_id = (uint8_t)id;
     {
+        unsigned event_index = (unsigned)song_editor_page *
+            SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
+        song_project_event_t *event = &song_project_work.events[event_index];
         const song_event_definition_t *d = song_event_definition(song_editor_event_id);
-        if (d) app_say("Event", d->name);
+        if (event->type == 0u && d) {
+            event->type = song_editor_event_id;
+            event->flags = SONG_PROJECT_EVENT_FLAG_DISABLED;
+            event->position = 0u;
+            event->duration = 16u;
+            event->param_a = 0u;
+            event->param_b = 0u;
+            app_say("Event created", d->name);
+        } else if (d) {
+            app_say("Event", d->name);
+        }
     }
     ui.redraw = 1u;
 }
@@ -5115,6 +5160,41 @@ static const char *song_editor_boundary_name(uint8_t boundary)
     return boundary < (sizeof(names) / sizeof(names[0])) ? names[boundary] : "Unknown";
 }
 
+static void song_editor_step_timing(int position_delta, int duration_delta)
+{
+    unsigned event_index = (unsigned)song_editor_page *
+        SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
+    song_project_event_t *event = &song_project_work.events[event_index];
+    int position;
+    uint32_t duration;
+
+    if (event->type == 0u) return;
+
+    if (position_delta) {
+        position = (int)event->position + position_delta;
+        if (position < 0) position = 0;
+        if (position > 15) position = 15;
+        event->position = (uint8_t)position;
+    }
+
+    if (duration_delta) {
+        duration = event->duration;
+        if (duration_delta > 0) {
+            uint32_t step = (uint32_t)duration_delta;
+            uint32_t remaining = (uint32_t)0xFFFFu - duration;
+            duration = step >= remaining ?
+                (uint32_t)0xFFFFu : duration + step;
+        } else {
+            uint32_t step = (uint32_t)(-(duration_delta + 1)) + 1u;
+            duration = duration > step ? duration - step : 1u;
+        }
+        if (duration == 0u) duration = 1u;
+        event->duration = (uint16_t)duration;
+    }
+
+    ui.redraw = 1u;
+}
+
 static void encoders_in(void)
 {
     int32_t e[NE];
@@ -5122,8 +5202,10 @@ static void encoders_in(void)
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
     if (song_editor_active) {
-        /* Stage 11B: K1 browses families; K2 browses events within that family.
-           K3/K4 remain reserved until event-specific parameter schemas exist. */
+        /* Stage 11D-3: PRESET edits start position; ALGO edits duration.
+           K1/K2 remain the event dictionary controls; K3/K4 are reserved. */
+        if (e[EN_PRESET] || e[EN_ALGO])
+            song_editor_step_timing(e[EN_PRESET], e[EN_ALGO]);
         if (e[EN_K1]) song_editor_step_family(e[EN_K1]);
         if (e[EN_K2]) song_editor_step_event(e[EN_K2]);
         return;

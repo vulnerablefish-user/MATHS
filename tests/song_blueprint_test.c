@@ -53,6 +53,25 @@ static void test_edit_and_roundtrip(void)
     assert(written == written2 && memcmp(bytes, bytes2, written) == 0);
 }
 
+static void test_event_record_validation(void)
+{
+    song_project_t p;
+    make_project(&p, 16u);
+    p.events[0].type = 1u;
+    p.events[0].flags = SONG_PROJECT_EVENT_FLAG_DISABLED;
+    p.events[0].position = 0u;
+    p.events[0].duration = 16u;
+    assert(song_blueprint_validate(&p));
+    p.events[0].type = 55u;
+    assert(!song_blueprint_validate(&p));
+    p.events[0].type = 1u; p.events[0].position = 16u;
+    assert(!song_blueprint_validate(&p));
+    p.events[0].position = 0u; p.events[0].duration = 0u;
+    assert(!song_blueprint_validate(&p));
+    p.events[0].duration = 16u; p.events[0].flags = 0x02u;
+    assert(!song_blueprint_validate(&p));
+}
+
 static void test_rejections_are_atomic(void)
 {
     song_project_t p, before;
@@ -114,6 +133,7 @@ static void test_capacity_and_duration_limits(void)
 int main(void)
 {
     test_edit_and_roundtrip();
+    test_event_record_validation();
     test_rejections_are_atomic();
     test_boundaries_and_repeat_reference_remap();
     test_capacity_and_duration_limits();

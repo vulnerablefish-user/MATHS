@@ -1,13 +1,21 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "song_blueprint.h"
+#include "song_event_catalog.h"
 
-static int blueprint_events_empty(const song_project_t *p)
+static int blueprint_events_valid(const song_project_t *p)
 {
     unsigned i;
     for (i = 0; i < SONG_PROJECT_MAX_EVENTS; ++i) {
         const song_project_event_t *e = &p->events[i];
-        if (e->type || e->flags || e->position || e->duration || e->param_a || e->param_b)
-            return 0;
+        if (e->type == 0u) {
+            if (e->flags || e->position || e->duration || e->param_a || e->param_b)
+                return 0;
+        } else {
+            if (!song_event_definition(e->type) || e->position >= 16u ||
+                e->duration == 0u ||
+                (e->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u)
+                return 0;
+        }
     }
     return 1;
 }
@@ -60,7 +68,7 @@ int song_blueprint_validate(const song_project_t *p)
 {
     unsigned i, end = 0u, bars;
     if (!p || !song_project_validate(p) || p->section_count == 0u ||
-        !blueprint_events_empty(p)) return 0;
+        !blueprint_events_valid(p)) return 0;
     for (i = 0; i < p->section_count; ++i) {
         const song_project_section_t *s = &p->sections[i];
         if (s->start_bar != end) return 0;

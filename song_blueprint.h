@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include "song_project.h"
 
-/* Editing is structural only. Event-bearing projects are rejected until the
- * event editor can update event timing and ownership coherently. */
+/* Blueprint validation checks event record IDs, flags and timing. Event
+ * execution capability remains separate from catalogue membership. */
 int song_blueprint_validate(const song_project_t *project);
 int song_blueprint_set_section(song_project_t *project, uint8_t index,
                                uint8_t scene, uint8_t role, uint8_t objectives,
