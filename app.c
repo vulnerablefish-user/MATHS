@@ -4451,6 +4451,36 @@ static int lfo_overlay_shown(void)
            (uint32_t)(plat_ms() - ui.lfo_t) >= 450u;
 }
 
+/* Stage 11D-5: white keys toggle existing events on the visible editor page. */
+static void song_editor_toggle_key(uint32_t key)
+{
+    unsigned slot;
+    unsigned event_index;
+    song_project_event_t *event;
+
+    for (slot = 0u; slot < 16u; ++slot)
+        if (WK[slot] == key)
+            break;
+    if (slot >= 16u)
+        return;
+
+    event_index = (unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE + slot;
+    if (event_index >= SONG_PROJECT_MAX_EVENTS)
+        return;
+    event = &song_project_work.events[event_index];
+    if (event->type == 0u)
+        return;
+
+    if (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED) {
+        event->flags &= (uint8_t)~SONG_PROJECT_EVENT_FLAG_DISABLED;
+        app_say("Event", "Enabled");
+    } else {
+        event->flags |= SONG_PROJECT_EVENT_FLAG_DISABLED;
+        app_say("Event", "Disabled");
+    }
+    ui.redraw = 1u;
+}
+
 /* ------------------------------------------------------------------ input --- */
 static void keys_in(uint32_t keys)
 {
@@ -4460,6 +4490,11 @@ static void keys_in(uint32_t keys)
     for (k = 0; k < NKEYS; k++) {
         uint32_t bit = 1u << k;
         if ((keys & bit) && !(ui.keys & bit)) {
+            /* The editor owns key-downs: white keys toggle slots; all other keys are ignored. */
+            if (song_editor_active) {
+                song_editor_toggle_key(k);
+                continue;
+            }
             if (ui.glo_pending && (btn >> B_GLO & 1u)) {
                 int i;
                 for (i = 0; i < 10; i++)
@@ -5123,6 +5158,11 @@ static void song_editor_step_event(int delta)
         ++steps;
     }
     song_editor_event_id = (uint8_t)id;
+    if (song_editor_event_id >= 48u) {
+        app_say("Pending", "Structural editor");
+        ui.redraw = 1u;
+        return;
+    }
     {
         unsigned event_index = (unsigned)song_editor_page *
             SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
@@ -5158,6 +5198,112 @@ static const char *song_editor_boundary_name(uint8_t boundary)
         "Live", "Blueprint", "Pattern cycle"
     };
     return boundary < (sizeof(names) / sizeof(names[0])) ? names[boundary] : "Unknown";
+}
+
+/* Stage 11D-4: editor-facing names and safe storage ranges for event parameters.
+ * Continuous/choice values use a compact 0..127 editor range. Binary choices use
+ * 0/1. This is an editor vocabulary; it does not imply a runtime executor. */
+typedef struct {
+    uint8_t id;
+    const char *a_name;
+    const char *b_name;
+    uint8_t a_max;
+    uint8_t b_max;
+} song_editor_param_info_t;
+
+static const song_editor_param_info_t song_editor_param_info[] = {
+    { 1u, "Direction", "Amount", 1u, 127u },
+    { 2u, "Point count", 0, 127u, 0u },
+    { 3u, "Direction", "Strength", 1u, 127u },
+    { 4u, "Function", "Transition", 127u, 1u },
+    { 5u, "A value", "B value", 127u, 127u },
+    { 6u, "Cycles/bar ratio", 0, 127u, 0u },
+    { 7u, "Spread", 0, 127u, 0u },
+    { 8u, "Energy", "Reach", 127u, 127u },
+    { 9u, "Envelope route", "Envelope rate", 3u, 127u },
+    {10u, "Direction", "Activity", 1u, 127u },
+    {11u, "Evolve intensity", 0, 127u, 0u },
+    {12u, "Character", "Intensity", 127u, 127u },
+    {13u, "Motion", "Turn / Swing", 127u, 127u },
+    {14u, "Engine", 0, 1u, 0u },
+    {15u, "Assignment", 0, 1u, 0u },
+    {16u, "Arrangement", "Variation", 127u, 127u },
+    {17u, "Fill", "Ghost", 127u, 127u },
+    {18u, "Kick enabled", "Kick level", 1u, 127u },
+    {19u, "Drum voice", "Mute state", 127u, 1u },
+    {20u, "Groove character", "Intensity", 127u, 127u },
+    {21u, "Hat presence", "Brightness", 127u, 127u },
+    {22u, "Density", "Accent", 127u, 127u },
+    {23u, "Voices to remove", "Reduction", 127u, 127u },
+    {24u, "Voices to restore", "Impact", 127u, 127u },
+    {25u, "Noise amount", "Noise tone", 127u, 127u },
+    {26u, "Pattern", 0, 127u, 0u },
+    {27u, "Layer", "Presence", 1u, 1u },
+    {28u, "Level", "Balance", 127u, 127u },
+    {29u, "Target balance", "Fade curve", 127u, 127u },
+    {30u, "Layer", "Register offset", 1u, 127u },
+    {31u, "Timbre target", "Movement", 127u, 127u },
+    {32u, "Distribution", "Spread", 127u, 127u },
+    {33u, "Partials", "Clarity", 127u, 127u },
+    {34u, "Density target", "Transition", 127u, 127u },
+    {35u, "Route", "Active / bypass", 127u, 1u },
+    {36u, "LFO parameter", "Target value", 127u, 127u },
+    {37u, "Macro", "Target value", 127u, 127u },
+    {38u, "Modulation target", "Evolution depth", 127u, 127u },
+    {39u, "Modulation source", "Rhythmic division", 127u, 127u },
+    {40u, "Instability", "Movement rate", 127u, 127u },
+    {41u, "Route state", "Convergence", 1u, 127u },
+    {42u, "Cutoff target", "Sweep range", 127u, 127u },
+    {43u, "Delay send", "Delay time", 127u, 127u },
+    {44u, "Reverb send", "Decay", 127u, 127u },
+    {45u, "Fuzz", "Drive", 127u, 127u },
+    {46u, "Freeze state", "Release condition", 1u, 127u },
+    {47u, "Compression", "Pumping", 127u, 127u }
+};
+
+static const song_editor_param_info_t *song_editor_get_param_info(uint8_t id)
+{
+    unsigned i;
+    for (i = 0u; i < sizeof(song_editor_param_info) / sizeof(song_editor_param_info[0]); ++i)
+        if (song_editor_param_info[i].id == id) return &song_editor_param_info[i];
+    return 0;
+}
+
+static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
+                                         uint8_t value, char *out)
+{
+    if (event_id == 9u && !parameter_b) {
+        static const char *const routes[4] = {
+            "Plays own points", "Moves other layer",
+            "Adds to other layer", "Multiplies other layer"
+        };
+        text_cpy(out, routes[value < 4u ? value : 0u], 32u);
+    } else {
+        int_text(value, out);
+    }
+}
+
+static void song_editor_step_param(int delta, int parameter_b)
+{
+    unsigned event_index = (unsigned)song_editor_page *
+        SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected;
+    song_project_event_t *event = &song_project_work.events[event_index];
+    const song_editor_param_info_t *info;
+    uint8_t *value;
+    uint8_t maximum;
+    int next;
+
+    if (event->type == 0u || event->type >= 48u) return;
+    info = song_editor_get_param_info(event->type);
+    if (!info) return;
+    maximum = parameter_b ? info->b_max : info->a_max;
+    if (maximum == 0u) return;
+    value = parameter_b ? &event->param_b : &event->param_a;
+    next = (int)*value + delta;
+    if (next < 0) next = 0;
+    if (next > (int)maximum) next = (int)maximum;
+    *value = (uint8_t)next;
+    ui.redraw = 1u;
 }
 
 static void song_editor_step_timing(int position_delta, int duration_delta)
@@ -5202,12 +5348,14 @@ static void encoders_in(void)
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
     if (song_editor_active) {
-        /* Stage 11D-3: PRESET edits start position; ALGO edits duration.
-           K1/K2 remain the event dictionary controls; K3/K4 are reserved. */
+        /* Stage 11D-4: PRESET/ALGO edit timing; K1/K2 browse the dictionary;
+           K3/K4 edit the selected event's two parameter bytes. */
         if (e[EN_PRESET] || e[EN_ALGO])
             song_editor_step_timing(e[EN_PRESET], e[EN_ALGO]);
         if (e[EN_K1]) song_editor_step_family(e[EN_K1]);
         if (e[EN_K2]) song_editor_step_event(e[EN_K2]);
+        if (e[EN_K3]) song_editor_step_param(e[EN_K3], 0);
+        if (e[EN_K4]) song_editor_step_param(e[EN_K4], 1);
         return;
     }
     /* Home Perform: the three navigation encoders directly control performance routing.
@@ -6575,18 +6723,42 @@ static void draw_footer(void)
         char line[64];
         const char *family_name = song_editor_family == SONG_EDITOR_FAMILY_OFF ?
                                   "Off" : song_event_family_name(song_editor_family);
-        cv_text(4, 3, &FONT_XS, "K1 FAMILY", C_DIM);
-        clip_text(66, 3, 170, &FONT_T, family_name ? family_name : "?", C_WHITE);
-        cv_text(4, 19, &FONT_XS, "K2 EVENT", C_DIM);
-        if (d) clip_text(66, 18, 170, &FONT_T, d->name, C_HI);
-        if (d) {
-            text_cpy(line, "Model: ", sizeof line);
-            text_cat(line, song_editor_param_model_name(d->parameter_model));
-            text_cat(line, "   At: ");
-            text_cat(line, song_editor_boundary_name(d->boundary));
-            clip_text(4, 32, 232, &FONT_XS, line, C_GRAY);
+        const song_editor_param_info_t *info = d ? song_editor_get_param_info(d->id) : 0;
+        char value_text[32];
+        cv_text(4, 2, &FONT_XS, "K1 FAMILY", C_DIM);
+        clip_text(66, 2, 170, &FONT_XS, family_name ? family_name : "?", C_WHITE);
+        cv_text(4, 14, &FONT_XS, "K2 EVENT", C_DIM);
+        if (d) clip_text(66, 14, 170, &FONT_XS, d->name, C_HI);
+        if (d && d->id >= 48u) {
+            cv_text(4, 26, &FONT_XS, "K3/K4", C_DIM);
+            clip_text(66, 26, 170, &FONT_XS, "Pending structural editor", C_GRAY);
+        } else if (d && info) {
+            cv_text(4, 26, &FONT_XS, "K3", C_DIM);
+            clip_text(28, 26, 132, &FONT_XS, info->a_name, C_WHITE);
+            song_editor_param_value_text(d->id, 0,
+                song_project_work.events[(unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected].param_a,
+                value_text);
+            rtext(234, 26, &FONT_XS, value_text, C_HI);
+            cv_text(4, 38, &FONT_XS, "K4", C_DIM);
+            if (info->b_name) {
+                clip_text(28, 38, 132, &FONT_XS, info->b_name, C_WHITE);
+                song_editor_param_value_text(d->id, 1,
+                    song_project_work.events[(unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE + song_editor_selected].param_b,
+                    value_text);
+                rtext(234, 38, &FONT_XS, value_text, C_HI);
+            } else {
+                cv_text(28, 38, &FONT_XS, "Not used", C_GRAY);
+            }
+        } else {
+            cv_text(4, 26, &FONT_XS, "K3/K4", C_DIM);
+            cv_text(28, 26, &FONT_XS, "Select an event", C_GRAY);
         }
-        cv_text(4, 46, &FONT_XS, "SELECT slot   OCT page   HOME exit", C_DIM);
+        if (d) {
+            text_cpy(line, song_editor_param_model_name(d->parameter_model), sizeof line);
+            text_cat(line, " / ");
+            text_cat(line, song_editor_boundary_name(d->boundary));
+            clip_text(4, 51, 232, &FONT_XS, line, C_GRAY);
+        }
         cv_blit(0, 180);
         return;
     }
@@ -6863,7 +7035,20 @@ static void lights(void)
         b |= 1u << B_REC;
     if (set_dirty)
         b |= 1u << B_SAVE;
-    if (ui.glo_pending) {
+    if (song_editor_active) {
+        /* Ignore physically held-key bits; only enabled events drive editor LEDs. */
+        keys = 0u;
+        for (k = 0u; k < 16u; ++k) {
+            unsigned event_index = (unsigned)song_editor_page *
+                SONG_PROJECT_EVENTS_PER_PAGE + k;
+            if (event_index < SONG_PROJECT_MAX_EVENTS) {
+                const song_project_event_t *event = &song_project_work.events[event_index];
+                if (event->type != 0u &&
+                    !(event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+                    keys |= 1u << WK[k];
+            }
+        }
+    } else if (ui.glo_pending) {
         keys = 0;                         /* do not let currently held non-digit keys override the dim mask */
         for (k = 0; k < 10u; k++)
             keys |= 1u << WK[k];
