@@ -4063,6 +4063,114 @@ static void song_project_u32_text(uint32_t v, char *b)
     *b = 0;
 }
 
+/* Stage 11E-1: persist the Blueprint currently being edited. SAVE + white key
+ * may create in an empty slot or intentionally replace a valid Song Project.
+ * Patches and unrecognised objects remain protected. Once saved, the destination
+ * becomes selected so later saves use song_project_save()'s identity check. */
+static void song_editor_save_to_slot(int slot)
+{
+    int type, status, old_size, got;
+    uint32_t expected_crc;
+    size_t written = 0u;
+    uint8_t *wire = (uint8_t *)&pbuf;
+    char name[8], title[24], detail[48], number[12];
+
+    if (slot < 0 || slot >= (int)N_PATCH) {
+        app_say("Invalid slot", "save refused");
+        return;
+    }
+    if (backup_hold) { app_say("Backup busy", "try again"); return; }
+    if (pbuf_busy) { app_say("Busy", "try again"); return; }
+    if (!song_blueprint_validate(&song_project_work) ||
+        !song_project_validate(&song_project_work)) {
+        app_say("Invalid Blueprint", "save refused");
+        return;
+    }
+
+    /* Saving back to this already-selected project retains its stronger identity
+     * protection; choosing another project is an explicit replacement gesture. */
+    if (selected_project == slot) {
+        song_project_save(slot);
+        return;
+    }
+
+    type = slot_inventory_classify(slot);
+    slot_inventory_set(slot, (uint8_t)type);
+    if (type == SLOT_PATCH) {
+        app_say("Patch occupies slot", "save refused");
+        return;
+    }
+    if (type == SLOT_INVALID) {
+        app_say("Unknown data", "save refused");
+        return;
+    }
+    status = plat_store_status(patch_obj(slot));
+    old_size = plat_store_size(patch_obj(slot));
+    if ((type == SLOT_EMPTY && status != PLAT_STORE_EMPTY) ||
+        (type == SLOT_SONG_PROJECT &&
+         (status != PLAT_STORE_PRESENT || old_size < (int)SONG_PROJECT_HEADER_SIZE ||
+          old_size > (int)SONG_PROJECT_MAX_SIZE || old_size > (int)sizeof pbuf))) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        app_say("Slot changed", "save refused");
+        return;
+    }
+
+    if (!song_project_encode(&song_project_work, wire, sizeof pbuf, &written) ||
+        written == 0u || written > SONG_PROJECT_STORAGE_MAX ||
+        written > (size_t)SONG_PROJECT_MAX_SIZE) {
+        app_say("Project invalid", "encoding failed");
+        return;
+    }
+    expected_crc = song_project_get_u32(wire + 28u);
+
+    /* Recheck the exact destination state immediately before writing. */
+    if (backup_hold ||
+        (type == SLOT_EMPTY && plat_store_status(patch_obj(slot)) != PLAT_STORE_EMPTY) ||
+        (type == SLOT_SONG_PROJECT &&
+         (plat_store_status(patch_obj(slot)) != PLAT_STORE_PRESENT ||
+          plat_store_size(patch_obj(slot)) != old_size))) {
+        app_say(backup_hold ? "Backup busy" : "Slot changed", "save refused");
+        return;
+    }
+    if (plat_store_save(patch_obj(slot), &pbuf, (uint32_t)written) != 0) {
+        app_say("Project save failed", "write was rejected");
+        return;
+    }
+
+    /* Verify the complete stored object before treating the slot as a project. */
+    got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof pbuf);
+    if (got != (int)written ||
+        !song_project_wire_valid(wire, (size_t)(got > 0 ? got : 0)) ||
+        song_project_get_u32(wire + 28u) != expected_crc ||
+        song_project_get_u32(wire + 24u) != song_project_work.revision ||
+        song_project_get_u32(wire + 52u) != song_project_work.blueprint_revision) {
+        slot_inventory_set(slot, SLOT_INVALID);
+        selected_project = -1;
+        app_say("Save verify failed", "check project slot");
+        return;
+    }
+
+    slot_inventory_set(slot, SLOT_SONG_PROJECT);
+    if (!song_runtime_activate(slot)) {
+        selected_project = -1;
+        app_say("Project saved", "runtime activation failed");
+        ui.redraw = 1u;
+        return;
+    }
+    selected_project = (int8_t)slot;
+    slot_name(slot, name);
+    title[0] = 0;
+    text_cat(title, "Project ");
+    text_cat(title, name);
+    text_cat(title, type == SLOT_EMPTY ? " created" : " replaced");
+    detail[0] = 0;
+    text_cat(detail, "Blueprint R");
+    song_project_u32_text(song_project_work.blueprint_revision, number);
+    text_cat(detail, number);
+    ui.redraw = 1u;
+    app_say(title, detail);
+}
+
 static void song_project_select(int slot)
 {
     int n, got;
@@ -4492,7 +4600,17 @@ static void keys_in(uint32_t keys)
         if ((keys & bit) && !(ui.keys & bit)) {
             /* The editor owns key-downs: white keys toggle slots; all other keys are ignored. */
             if (song_editor_active) {
-                song_editor_toggle_key(k);
+                if (mod_save) {
+                    unsigned slot;
+                    for (slot = 0u; slot < 16u; ++slot)
+                        if (WK[slot] == k)
+                            break;
+                    ui.save_used = 1;
+                    if (slot < 16u)
+                        song_editor_save_to_slot(bank * 16 + (int)slot);
+                } else {
+                    song_editor_toggle_key(k);
+                }
                 continue;
             }
             if (ui.glo_pending && (btn >> B_GLO & 1u)) {
@@ -4965,7 +5083,8 @@ static void buttons_in(uint32_t btn)
     }
     if (up >> B_SAVE & 1u) {                         /* a SAVE tap: the Patches page, and back */
         if (song_editor_active) {
-            app_say("Save", "available in next stage");
+            if (!ui.save_used)
+                app_say("Save", "hold + white key");
         } else if (!ui.save_used) {
             if (ui.page == PG_PATCH)
                 go_page(ui.prev_page);
