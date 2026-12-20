@@ -38,6 +38,8 @@
 #include "song_blueprint.h"
 /* SONG_PROJECT_SAVE_8D2: unity-build Blueprint editor support. */
 #include "song_blueprint.c"
+#include "song_event_catalog.h"
+#include "song_event_catalog.c"
 /* Stage 10C: runtime-only grid, scheduler and Director implementation. */
 #include "song_grid.c"
 #include "song_scheduler.c"
@@ -261,6 +263,10 @@ static uint8_t backup_hold;              /* fm1-base backup: freeze persistent w
 static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE + key and HOME + key use its 16 slots */
 static int8_t selected_project = -1;     /* selected Song Project; independent of last_patch */
 static song_project_t song_project_work __attribute__((section(".pool")));
+static uint8_t song_editor_active, song_editor_page, song_editor_selected, song_editor_source_slot;
+/* Stage 11B: transient Event Dictionary browsing selection; never persisted. */
+static uint8_t song_editor_family = SONG_EVENT_FAMILY_A;
+static uint8_t song_editor_event_id = SONG_EVENT_ID_01;
 /* Stage 10C runtime ownership. These are transient; project data remains in song_project_work. */
 static song_grid_t song_runtime_grid;
 static song_scheduler_t song_runtime_scheduler;
@@ -3713,6 +3719,85 @@ static uint8_t song_project_style_profile(uint8_t style)
     return SONG_PLANNER_PROFILE_GROOVE;
 }
 
+/* Stage 11A: generate an unsaved Blueprint from the exact stored source patch. */
+static void song_editor_enter(void)
+{
+    song_planner_brief_t brief;
+    uint32_t stored_fingerprint = 0u, live_fingerprint;
+    unsigned i, scenes = 0u;
+    int source = (int)set.last_patch;
+
+    if (backup_hold || pbuf_busy) {
+        app_say("Busy", "try again");
+        return;
+    }
+    if (source < 0 || source >= (int)N_PATCH ||
+        slot_inventory_classify(source) != SLOT_PATCH ||
+        !patch_read(source, &pbuf, &stored_fingerprint)) {
+        app_say("Save patch first.", "");
+        return;
+    }
+
+    /* The current live patch must match the canonical packed storage image. */
+    fill_patch(&pbuf);
+    patch_pack(&pbuf);
+    live_fingerprint = song_project_source_fingerprint(
+        (const uint8_t *)&pbuf, sizeof(patch_disk_t));
+    if (live_fingerprint != stored_fingerprint) {
+        app_say("Save patch first.", "");
+        return;
+    }
+
+    /* Reload stored data so generation consumes stored scene snapshots only. */
+    if (!patch_read(source, &pbuf, &stored_fingerprint)) {
+        app_say("Save patch first.", "");
+        return;
+    }
+    for (i = 0; i < 4u; ++i)
+        if (pbuf.scene_set & (1u << i))
+            ++scenes;
+    if (scenes < 2u) {
+        app_say("Store 2–4 scenes first.", "");
+        return;
+    }
+
+    memset(&brief, 0, sizeof brief);
+    brief.source_slot = (uint8_t)source;
+    brief.source_fingerprint = stored_fingerprint;
+    brief.seed = pbuf.seed;
+    brief.length_bars = SONG_PROJECT_MAX_BARS;
+    brief.scene_mask = (uint8_t)(pbuf.scene_set & 0x0Fu);
+    brief.archetype = SONG_PLANNER_ARCHETYPE_AUTO;
+    brief.strategy_profile = song_project_style_profile(pbuf.style);
+    brief.objectives = 0x55u;
+    brief.parameter_count = NUM_PARAMS;
+    brief.macro_count = NUM_MACRO;
+    for (i = 0; i < 4u; ++i) {
+        brief.scene_params[i] = pbuf.scene[i];
+        brief.scene_macros[i] = pbuf.scene_macro[i];
+    }
+
+    /* Planner failure leaves song_project_work byte-for-byte unchanged. */
+    if (!song_runtime_disarm()) {
+        app_say("Project busy", "generation refused");
+        return;
+    }
+    if (!song_planner_generate(&brief, &song_project_work)) {
+        app_say("Blueprint failed", "project unchanged");
+        return;
+    }
+
+    selected_project = -1;
+    song_editor_source_slot = (uint8_t)source;
+    song_editor_page = 0u;
+    song_editor_selected = 0u;
+    song_editor_active = 1u;
+    ui.map_view = 0u;
+    ui.perf_mode = 0u;
+    ui.redraw = 1u;
+    app_say("Song Blueprint", "Page 1 / 24");
+}
+
 /* SAVE+HOME+key on Patches: create a 96-bar project in an empty slot.
  * The source is the currently loaded patch's saved slot (set.last_patch). */
 static void song_project_create(int destination)
@@ -4615,9 +4700,20 @@ static void buttons_in(uint32_t btn)
     uint32_t down = btn & ~ui.btn, up = ui.btn & ~btn;
     uint32_t oct_mask = (1u << B_OCTDN) | (1u << B_OCTUP);
 
+    /* The editor owns REC: suppress tap, double-tap, hold, and REC combos. */
+    if (song_editor_active) {
+        uint32_t rec_mask = 1u << B_REC;
+        btn &= ~rec_mask;
+        down &= ~rec_mask;
+        up &= ~rec_mask;
+        ui.rec_t = 0;
+        ui.rec_used = 0;
+        ui.rec_tap = 0;
+    }
+
     /* SEL + one OCT: scale navigation. The two-OCT Vocabulary gesture
        keeps priority when both OCT buttons are pressed together. */
-    if (!ui.sel_oct_combo && !ui.oct_combo &&
+    if (!song_editor_active && !ui.sel_oct_combo && !ui.oct_combo &&
         !ui.rec_t && !ui.save_t && !(btn & (1u << B_SAVE)) &&
         (btn & (1u << B_SEL)) &&
         ((btn & oct_mask) == (1u << B_OCTDN) ||
@@ -4630,7 +4726,7 @@ static void buttons_in(uint32_t btn)
     }
 
     /* Recognise the pair before processing either individual button. */
-    if (!ui.sel_oct_combo && !ui.oct_combo && !(btn & (1u << B_SAVE)) &&
+    if (!song_editor_active && !ui.sel_oct_combo && !ui.oct_combo && !(btn & (1u << B_SAVE)) &&
         (btn & oct_mask) == oct_mask) {
         ui.oct_combo = 1;
         ui.oct_pending = 0;
@@ -4670,6 +4766,8 @@ static void buttons_in(uint32_t btn)
             ui.oct_pending = b == B_OCTUP ? 2 : 1;
             break;
         default:
+            if (song_editor_active)
+                break;
             if (b == B_GLO && ui.home_t) {
                 ui.home_used = 1;
                 ui.glo_pending = 0;
@@ -4683,6 +4781,11 @@ static void buttons_in(uint32_t btn)
                 ui.seed_count = 0;
                 ui.seed_value = 0;
                 ui.redraw = 1;
+                break;
+            }
+            if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
+                !(btn & (1u << B_SAVE)) && b == B_FX) {
+                song_editor_enter();
                 break;
             }
             if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
@@ -4761,7 +4864,14 @@ static void buttons_in(uint32_t btn)
         ui.rec_t = 0;
     }
     if (up >> B_HOME & 1u) {                         /* HOME: Map -> Perform -> Setup -> Map */
-        if (!ui.home_used) {
+        if (song_editor_active) {
+            song_editor_active = 0u;
+            ui.page = PG_HOME;
+            ui.map_view = 0u;
+            ui.perf_mode = 0u;
+            ui.redraw = 1u;
+            app_say("Perform", "");
+        } else if (!ui.home_used) {
             if (ui.page == PG_HOME) {
                 if (ui.map_view) {
                     ui.map_view = 0;
@@ -4814,7 +4924,9 @@ static void buttons_in(uint32_t btn)
         ui.redraw = 1;
     }
     if (up >> B_SAVE & 1u) {                         /* a SAVE tap: the Patches page, and back */
-        if (!ui.save_used) {
+        if (song_editor_active) {
+            app_say("Save", "available in next stage");
+        } else if (!ui.save_used) {
             if (ui.page == PG_PATCH)
                 go_page(ui.prev_page);
             else {
@@ -4825,14 +4937,19 @@ static void buttons_in(uint32_t btn)
         ui.save_t = 0;
     }
     if (up >> B_SEL & 1u) {
-        if (ui.sel_pending && !ui.sel_used)
+        if (song_editor_active) {
+            song_editor_selected = (uint8_t)((song_editor_selected + 1u) & 15u);
+            ui.redraw = 1u;
+        } else if (ui.sel_pending && !ui.sel_used)
             go_page(PG_SCALE);
         ui.sel_pending = 0;
         ui.sel_used = 0;
     }
     if (up >> B_PLAY & 1u) {                         /* PLAY tap: transport; long PLAY: performance keys */
         ui.scene_down_mask = 0;
-        if (!ui.play_used && now - ui.play_t < 400u) {
+        if (song_editor_active) {
+            app_say("Audition", "available in next stage");
+        } else if (!ui.play_used && now - ui.play_t < 400u) {
             cmd(C_TRANSPORT, !S.transport, 0, 0.0f, 0);
             app_say("Sequencer", S.transport ? "Stopped" : "Running");
         }
@@ -4856,6 +4973,13 @@ static void buttons_in(uint32_t btn)
         if (ui.save_t || (btn & (1u << B_SAVE))) {
             ui.save_used = 1;
             if (pending == 2) keep_settings();
+        } else if (song_editor_active) {
+            if (pending == 2) {
+                if (song_editor_page < 23u) ++song_editor_page;
+            } else if (song_editor_page > 0u) {
+                --song_editor_page;
+            }
+            ui.redraw = 1u;
         } else oct_step(pending == 2 ? B_OCTUP : B_OCTDN);
     }
 }
@@ -4878,12 +5002,115 @@ static void macro_targets(int m, char *b, int max)
 
 static int perf_map_shown(void);
 
+/* Select the first catalogue entry belonging to a family. */
+static uint8_t song_editor_first_event(uint8_t family)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_EVENT_CATALOGUE_COUNT; ++i)
+        if (SONG_EVENT_CATALOGUE[i].family == family)
+            return SONG_EVENT_CATALOGUE[i].id;
+    return 0u;
+}
+
+static void song_editor_step_family(int delta)
+{
+    int family = song_editor_family;
+    int steps = delta;
+    while (steps > 0) {
+        family = (family + 1) % 7;
+        --steps;
+    }
+    while (steps < 0) {
+        family = (family + 6) % 7;
+        ++steps;
+    }
+    song_editor_family = (uint8_t)family;
+    song_editor_event_id = song_editor_first_event(song_editor_family);
+    app_say("Family", song_event_family_name(song_editor_family));
+    ui.redraw = 1u;
+}
+
+static void song_editor_step_event(int delta)
+{
+    int id = (int)song_editor_event_id;
+    int steps = delta;
+    if (song_editor_first_event(song_editor_family) == 0u) return;
+    while (steps > 0) {
+        int found = 0;
+        int candidate;
+        for (candidate = id + 1; candidate <= SONG_EVENT_CATALOGUE_COUNT; ++candidate) {
+            const song_event_definition_t *d = song_event_definition((uint8_t)candidate);
+            if (d && d->family == song_editor_family) {
+                id = candidate;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) id = song_editor_first_event(song_editor_family);
+        --steps;
+    }
+    while (steps < 0) {
+        int found = 0;
+        int candidate;
+        for (candidate = id - 1; candidate >= 1; --candidate) {
+            const song_event_definition_t *d = song_event_definition((uint8_t)candidate);
+            if (d && d->family == song_editor_family) {
+                id = candidate;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            int candidate2;
+            id = song_editor_first_event(song_editor_family);
+            for (candidate2 = SONG_EVENT_CATALOGUE_COUNT; candidate2 >= 1; --candidate2) {
+                const song_event_definition_t *d = song_event_definition((uint8_t)candidate2);
+                if (d && d->family == song_editor_family) {
+                    id = candidate2;
+                    break;
+                }
+            }
+        }
+        ++steps;
+    }
+    song_editor_event_id = (uint8_t)id;
+    {
+        const song_event_definition_t *d = song_event_definition(song_editor_event_id);
+        if (d) app_say("Event", d->name);
+    }
+    ui.redraw = 1u;
+}
+
+static const char *song_editor_param_model_name(uint8_t model)
+{
+    static const char *const names[] = {
+        "None", "Scalar", "Pair", "Grouped", "Latch", "Structural"
+    };
+    return model < (sizeof(names) / sizeof(names[0])) ? names[model] : "Unknown";
+}
+
+static const char *song_editor_boundary_name(uint8_t boundary)
+{
+    static const char *const names[] = {
+        "Free", "Section", "Phrase", "Explicit release",
+        "Live", "Blueprint", "Pattern cycle"
+    };
+    return boundary < (sizeof(names) / sizeof(names[0])) ? names[boundary] : "Unknown";
+}
+
 static void encoders_in(void)
 {
     int32_t e[NE];
     uint32_t k;
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
+    if (song_editor_active) {
+        /* Stage 11B: K1 browses families; K2 browses events within that family.
+           K3/K4 remain reserved until event-specific parameter schemas exist. */
+        if (e[EN_K1]) song_editor_step_family(e[EN_K1]);
+        if (e[EN_K2]) song_editor_step_event(e[EN_K2]);
+        return;
+    }
     /* Home Perform: the three navigation encoders directly control performance routing.
        Leave SEL combinations to the existing Map/Home modifier handlers below. */
     if (ui.page == PG_HOME && !ui.map_view && !perf_map_shown() &&
@@ -5220,7 +5447,28 @@ static void draw_header(void)
     char t[24];
     int32_t x;
     cv_begin(240, 36, C_BLACK);
-    if (ui.seed_entry) {
+    if (song_editor_active) {
+        char source_name[8], page_text[16];
+        int_text((int32_t)song_editor_page + 1, page_text);
+        slot_name(song_editor_source_slot, source_name);
+        x = cv_text(6, 7, &FONT_B, source_name, C_WHITE);
+        x = cv_text(x + 7, 7, &FONT_B, "SONG", C_HI);
+        clip_text(x + 8, 7, 78, &FONT_T, STYLE_N[S.style % NUM_STYLES], C_GRAY);
+        rtext(234, 7, &FONT_B, page_text, C_WHITE);
+        rtext(212, 22, &FONT_T, "/ 24", C_GRAY);
+        value_text(P_TEMPO, norm_of(P_TEMPO), t, sizeof t);
+        t[3] = 0;
+        if (t[2] == ' ') t[2] = 0;
+        rtext(180, 7, &FONT_B, t, C_WHITE);
+        draw_battery(145, plat_battery());
+        if (S.transport) {
+            int32_t i;
+            for (i = 0; i < 5; ++i)
+                cv_rect(197 - 9 + i, 11 + i, 1, 11 - 2 * i, C_HI);
+        } else {
+            cv_rect(188, 11, 9, 9, C_DIM);
+        }
+    } else if (ui.seed_entry) {
         int32_t x;
         int_text((int32_t)ui.seed_value, t);
         x = cv_text(8, 7, &FONT_B, "Enter Seed:", C_WHITE);
@@ -6223,6 +6471,25 @@ static void draw_load(void)              /* the profiler: where each block's tim
 static void draw_footer(void)
 {
     cv_begin(240, 60, C_BLACK);
+    if (song_editor_active) {
+        const song_event_definition_t *d = song_event_definition(song_editor_event_id);
+        char line[64];
+        const char *family_name = song_event_family_name(song_editor_family);
+        cv_text(4, 3, &FONT_XS, "K1 FAMILY", C_DIM);
+        clip_text(66, 3, 170, &FONT_T, family_name ? family_name : "?", C_WHITE);
+        cv_text(4, 19, &FONT_XS, "K2 EVENT", C_DIM);
+        if (d) clip_text(66, 18, 170, &FONT_T, d->name, C_HI);
+        if (d) {
+            text_cpy(line, "Model: ", sizeof line);
+            text_cat(line, song_editor_param_model_name(d->parameter_model));
+            text_cat(line, "   At: ");
+            text_cat(line, song_editor_boundary_name(d->boundary));
+            clip_text(4, 32, 232, &FONT_XS, line, C_GRAY);
+        }
+        cv_text(4, 46, &FONT_XS, "SELECT slot   OCT page   HOME exit", C_DIM);
+        cv_blit(0, 180);
+        return;
+    }
     if (ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_LOAD) {
         /* the cuts, compact: each on its knob */
         const sub_t *sb = &SUB_SETUP[ui.sub[PG_SETUP]];
@@ -6383,9 +6650,32 @@ static int perf_map_shown(void)
     return ui.page == PG_HOME && (ui.btn >> B_PLAY & 1u) && ui.play_t && plat_ms() - ui.play_t > 150u;
 }
 
+static void draw_song_editor_main(void)
+{
+    int col, row;
+    cv_begin(240, 144, C_BLACK);
+    for (col = 0; col < 4; ++col) {
+        for (row = 0; row < 4; ++row) {
+            int index = col * 4 + row;
+            int x = col * 60, y = row * 36;
+            if (index == song_editor_selected) {
+                cv_rect(x + 2, y + 2, 56, 32, C_WHITE);
+                cv_rect(x + 4, y + 4, 52, 28, C_BLACK);
+            }
+        }
+    }
+    for (col = 1; col < 4; ++col)
+        cv_rect(col * 60 - 1, 0, 2, 144, C_BLACK);
+    for (row = 1; row < 4; ++row)
+        cv_rect(0, row * 36 - 1, 240, 2, C_BLACK);
+    cv_blit(0, 36);
+}
+
 static void draw_main(void)
 {
-    if (lfo_overlay_shown() && !ui.map_view)
+    if (song_editor_active)
+        draw_song_editor_main();
+    else if (lfo_overlay_shown() && !ui.map_view)
         draw_lfo_routes();
     else if (perf_map_shown())
         draw_perf_map();
