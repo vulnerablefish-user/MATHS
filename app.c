@@ -6657,10 +6657,39 @@ static void draw_song_editor_main(void)
     for (col = 0; col < 4; ++col) {
         for (row = 0; row < 4; ++row) {
             int index = col * 4 + row;
+            int event_index = (int)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE + index;
             int x = col * 60, y = row * 36;
-            if (index == song_editor_selected) {
+            const song_project_event_t *event = &song_project_work.events[event_index];
+            int selected = index == song_editor_selected;
+
+            /* type == 0 is genuinely empty: no timing text and a black cell. */
+            if (event->type != 0u) {
+                uint16_t bg = selected ? C_WHITE :
+                    ((event->flags & 0x01u) ? C_GRAY : C_AMB);
+                uint16_t fg = C_BLACK;
+                char position[8], duration[12];
+                int bars, sixteenths;
+
+                cv_rect(x + 2, y + 2, 56, 32, bg);
+                int_text((int32_t)event->position, position);
+                if (event->duration < 16u) {
+                    int_text((int32_t)event->duration, duration);
+                } else {
+                    bars = (int)(event->duration / 16u);
+                    sixteenths = (int)(event->duration % 16u);
+                    int_text(bars, duration);
+                    text_cat(duration, "|");
+                    {
+                        char remainder[8];
+                        int_text(sixteenths, remainder);
+                        text_cat(duration, remainder);
+                    }
+                }
+                cv_text(x + 5, y + 9, &FONT_B, position, fg);
+                rtext(x + 55, y + 9, &FONT_B, duration, fg);
+            } else if (selected) {
+                /* Selection remains visible on an empty slot, without inventing an event. */
                 cv_rect(x + 2, y + 2, 56, 32, C_WHITE);
-                cv_rect(x + 4, y + 4, 52, 28, C_BLACK);
             }
         }
     }
