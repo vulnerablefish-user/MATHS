@@ -6001,22 +6001,64 @@ static uint16_t song_editor_role_colour(uint8_t role)
     }
 }
 
+/* Return the Blueprint section containing an absolute zero-based bar. */
+static int song_editor_section_for_bar(unsigned bar)
+{
+    unsigned i;
+    for (i = 0u; i < song_project_work.section_count; ++i) {
+        const song_project_section_t *section = &song_project_work.sections[i];
+        unsigned end = (unsigned)section->start_bar + section->length_bars;
+        if (bar >= section->start_bar && bar < end)
+            return (int)i;
+    }
+    return -1;
+}
+
+static const char *song_editor_role_name(uint8_t role)
+{
+    static const char *const names[] = {
+        "Intro", "Establish", "Develop", "Build",
+        "Peak", "Breakdown", "Resolve", "Outro"
+    };
+    return role < (uint8_t)(sizeof names / sizeof names[0]) ? names[role] : "?";
+}
+
+static unsigned song_editor_selected_bar(void)
+{
+    return (unsigned)song_editor_page * SONG_PROJECT_BARS_PER_PAGE +
+           (unsigned)song_editor_selected / 4u;
+}
+
 static void draw_song_editor_timeline(void)
 {
     unsigned page;
+    int selected_section = song_editor_section_for_bar(song_editor_selected_bar());
 
-    /* 24 simple role blocks: 8 px each, with 2 px between blocks
-     * (240 px total). The black 2x2 marker denotes bar 1 while stopped. */
+    /* 24 simple role blocks: 8 px each, with 2 px between blocks. */
     for (page = 0u; page < SONG_PROJECT_MAX_PAGES; ++page) {
+        unsigned first_bar = page * SONG_PROJECT_BARS_PER_PAGE;
+        unsigned last_bar = first_bar + SONG_PROJECT_BARS_PER_PAGE;
         int x = 1 + (int)page * 10;
         uint16_t colour = song_editor_role_colour(
             song_project_work.pages[page].role);
 
         cv_rect(x, 28, 8, 6, colour);
+        if (selected_section >= 0) {
+            const song_project_section_t *section =
+                &song_project_work.sections[selected_section];
+            unsigned section_end = (unsigned)section->start_bar + section->length_bars;
+            if (first_bar < section_end && last_bar > section->start_bar) {
+                uint16_t edge = colour == C_WHITE ? C_BLACK : C_WHITE;
+                cv_rect(x - 1, 27, 10, 1, edge);
+                cv_rect(x - 1, 34, 10, 1, edge);
+                cv_rect(x - 1, 27, 1, 8, edge);
+                cv_rect(x + 8, 27, 1, 8, edge);
+            }
+        }
     }
 
-    /* Playback tracking is Stage 12. Until then, stopped editor position
-     * is the first bar of the currently displayed four-bar page. */
+    /* Playback tracking is Stage 12. The black marker is the current page's
+     * first bar while stopped; the outline identifies the selected section. */
     cv_rect(1 + (int)song_editor_page * 10, 30, 2, 2, C_BLACK);
 }
 
@@ -7282,10 +7324,88 @@ static int perf_map_shown(void)
     return !song_editor_active && ui.page == PG_HOME && (ui.btn >> B_PLAY & 1u) && ui.play_t && plat_ms() - ui.play_t > 150u;
 }
 
+static void draw_song_editor_structure_main(void)
+{
+    int32_t band_;
+    unsigned local_bar;
+    unsigned page_first = (unsigned)song_editor_page * SONG_PROJECT_BARS_PER_PAGE;
+    unsigned selected_bar = song_editor_selected_bar();
+    int selected_section = song_editor_section_for_bar(selected_bar);
+
+    for (band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+        cv_text(6, 4 + (int)band_, &FONT_B, "FOUR-BAR SECTION VIEW", C_WHITE);
+        for (local_bar = 0u; local_bar < SONG_PROJECT_BARS_PER_PAGE; ++local_bar) {
+            unsigned absolute_bar = page_first + local_bar;
+            int section_index = song_editor_section_for_bar(absolute_bar);
+            int x = 5 + (int)local_bar * 58;
+            int selected = section_index >= 0 && section_index == selected_section;
+            char number[8];
+
+            int_text((int32_t)absolute_bar + 1, number);
+            cv_text(x + 2, 25 + (int)band_, &FONT_XS, "BAR", C_GRAY);
+            cv_text(x + 24, 25 + (int)band_, &FONT_XS, number, C_WHITE);
+
+            if (section_index >= 0) {
+                const song_project_section_t *section =
+                    &song_project_work.sections[section_index];
+                uint16_t colour = song_editor_role_colour(section->role);
+                cv_rect(x, 42 + (int)band_, 54, 18, colour);
+                cv_text(x + 3, 47 + (int)band_, &FONT_XS, "SC", C_BLACK);
+                {
+                    char scene_text[8];
+                    int_text((int32_t)section->scene + 1, scene_text);
+                    cv_text(x + 20, 47 + (int)band_, &FONT_XS, scene_text, C_BLACK);
+                }
+                clip_text(x + 1, 68 + (int)band_, 52, &FONT_XS,
+                          song_editor_role_name(section->role), C_WHITE);
+                if (selected) {
+                    uint16_t edge = colour == C_WHITE ? C_HI : C_WHITE;
+                    cv_rect(x - 1, 40 + (int)band_, 56, 1, edge);
+                    cv_rect(x - 1, 60 + (int)band_, 56, 1, edge);
+                    cv_rect(x - 1, 40 + (int)band_, 1, 21, edge);
+                    cv_rect(x + 54, 40 + (int)band_, 1, 21, edge);
+                }
+            } else {
+                cv_rect(x, 42 + (int)band_, 54, 18, C_DIM);
+                cv_text(x + 5, 47 + (int)band_, &FONT_XS, "EMPTY", C_GRAY);
+            }
+
+            /* A section boundary is the start of a new section, not merely
+             * a four-bar page edge. Draw it at the corresponding bar line. */
+            if (local_bar > 0u && section_index >= 0 &&
+                section_index != song_editor_section_for_bar(absolute_bar - 1u)) {
+                int boundary_x = x - 3;
+                cv_rect(boundary_x, 37 + (int)band_, 2, 40, C_WHITE);
+            }
+
+            /* The selected bar's start is the prospective split point used
+             * by G4. It is only a visual marker here; G1 mutates no data. */
+            if (absolute_bar == selected_bar) {
+                int marker_x = x;
+                cv_line(marker_x, 88 + (int)band_, marker_x - 4, 95 + (int)band_, C_HI);
+                cv_line(marker_x, 88 + (int)band_, marker_x + 4, 95 + (int)band_, C_HI);
+                cv_line(marker_x - 4, 95 + (int)band_, marker_x + 4, 95 + (int)band_, C_HI);
+                cv_text(x + 5, 88 + (int)band_, &FONT_XS, "SPLIT POINT", C_HI);
+            }
+        }
+        cv_text(6, 116 + (int)band_, &FONT_XS,
+                selected_section >= 0 ? "Selected section highlighted" : "No section at selected bar",
+                selected_section >= 0 ? C_GRAY : C_AMB);
+        cv_text(6, 132 + (int)band_, &FONT_XS, "SELECT slot/bar  OCT- / OCT+ page", C_GRAY);
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
+    }
+}
+
 static void draw_song_editor_main(void)
 {
     int col, row;
     int32_t band_;
+
+    if (song_editor_structural_mode) {
+        draw_song_editor_structure_main();
+        return;
+    }
 
     for (band_ = 0; band_ < 144; band_ += SMALL_BAND) {
         cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
