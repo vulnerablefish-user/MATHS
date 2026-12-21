@@ -4334,7 +4334,6 @@ static void song_project_select(int slot)
     int n, got;
     uint8_t type, source_slot, page_count;
     uint32_t source_fp, seed, revision, current_fp = 0u;
-    int attached = 0;
     uint8_t *wire = (uint8_t *)&pbuf;
     char title[24], detail[64], name[8], number[12];
 
@@ -4363,27 +4362,43 @@ static void song_project_select(int slot)
         app_say("Invalid project", "selection refused");
         return;
     }
-    if (!song_runtime_disarm()) {
-        app_say("Project busy", "selection refused");
-        return;
-    }
-    selected_project = -1;
     if (!song_project_decode(wire, (size_t)got, &song_project_work)) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Invalid project", "selection refused");
         return;
     }
 
-    /* Copy the small header fields before pbuf is reused to inspect the source. */
+    /* Preserve the project header before pbuf is reused for its source patch. */
     source_slot = wire[8];
-    selected_project_source_slot = source_slot;
     source_fp = song_project_get_u32(wire + 10u);
     seed = song_project_get_u32(wire + 14u);
     page_count = wire[18];
     revision = song_project_get_u32(wire + 24u);
 
-    if (source_slot < N_PATCH && patch_read((int)source_slot, &pbuf, &current_fp))
-        attached = (current_fp == source_fp);
+    /* A project is loadable only with the exact source patch it was generated from. */
+    if (source_slot >= N_PATCH ||
+        !patch_read((int)source_slot, &pbuf, &current_fp) ||
+        current_fp != source_fp) {
+        app_say("Source unavailable", "project load refused");
+        return;
+    }
+
+    /* Cancel/restore the previous project before changing the live patch identity. */
+    if (!song_runtime_disarm()) {
+        app_say("Project busy", "selection refused");
+        return;
+    }
+    selected_project = -1;
+    selected_project_source_slot = source_slot;
+
+    /* Load the verified source patch using the ordinary whole-patch path. */
+    if (!load_from(&pbuf, 1)) {
+        app_say("Patch load failed", "project not selected");
+        return;
+    }
+    scenes_from(&pbuf);
+    set.last_patch = (int8_t)source_slot;
+    set_dirty = 1;
 
     if (!song_runtime_activate(slot)) {
         app_say("Project busy", "selection refused");
@@ -4397,10 +4412,10 @@ static void song_project_select(int slot)
     text_cat(title, " selected");
 
     detail[0] = 0;
-    text_cat(detail, "Src ");
+    text_cat(detail, "Patch ");
     slot_name((int)source_slot, name);
     text_cat(detail, name);
-    text_cat(detail, attached ? " linked " : " detached ");
+    text_cat(detail, " loaded ");
     song_project_u32_text((uint32_t)page_count, number);
     text_cat(detail, number);
     text_cat(detail, "p S");
