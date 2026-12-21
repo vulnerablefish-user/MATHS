@@ -266,6 +266,9 @@ static uint8_t selected_project_source_slot;
 static song_project_t song_project_work __attribute__((section(".pool")));
 static uint8_t song_editor_active, song_editor_page, song_editor_selected, song_editor_source_slot;
 static uint8_t song_editor_home_chord_latched;
+/* Stage 11 G0: structural mode is transient editor state, never project data. */
+static uint8_t song_editor_structural_mode;
+static uint8_t song_editor_blueprint_dirty;
 /* Stage 11E: page-scoped recovery state; one 16-event snapshot, not a second project. */
 static song_project_event_t song_editor_page_snapshot[SONG_PROJECT_EVENTS_PER_PAGE];
 static uint8_t song_editor_prompt; /* 0 none, 1 page navigation, 2 editor exit */
@@ -273,6 +276,7 @@ static uint8_t song_editor_pending_page;
 #define SONG_EDITOR_PROMPT_NONE 0u
 #define SONG_EDITOR_PROMPT_PAGE 1u
 #define SONG_EDITOR_PROMPT_EXIT 2u
+#define SONG_EDITOR_PROMPT_G_EXIT 3u
 /* Stage 11B/11D: transient Event Dictionary cursor; never persisted. */
 #define SONG_EDITOR_FAMILY_OFF 0xFFu
 static uint8_t song_editor_family = SONG_EDITOR_FAMILY_OFF;
@@ -3808,6 +3812,8 @@ static void song_editor_enter(void)
     song_editor_family = SONG_EDITOR_FAMILY_OFF;
     song_editor_event_id = 0u;
     song_editor_active = 1u;
+    song_editor_structural_mode = 0u;
+    song_editor_blueprint_dirty = 0u;
     ui.map_view = 0u;
     ui.perf_mode = 0u;
     ui.redraw = 1u;
@@ -4054,6 +4060,8 @@ static void song_editor_go_page(uint8_t page)
 static void song_editor_exit(void)
 {
     song_editor_active = 0u;
+    song_editor_structural_mode = 0u;
+    song_editor_blueprint_dirty = 0u;
     song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
     ui.page = PG_HOME;
     ui.map_view = 0u;
@@ -4070,6 +4078,22 @@ static void song_editor_prompt_action(unsigned action)
     if (action == 3u) {
         song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
         app_say("Cancelled", "still editing");
+        ui.redraw = 1u;
+        return;
+    }
+    if (prompt == SONG_EDITOR_PROMPT_G_EXIT) {
+        if (action == 1u) {
+            if (!song_editor_save()) return;
+            song_editor_blueprint_dirty = 0u;
+        } else {
+            /* G0 has no Blueprint mutators yet. G2 must add rollback before
+             * enabling mutations that set this dirty flag. */
+            song_editor_blueprint_dirty = 0u;
+        }
+        song_editor_structural_mode = 0u;
+        song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
+        app_say(action == 1u ? "Project saved" : "Blueprint discarded",
+                "event editor");
         ui.redraw = 1u;
         return;
     }
@@ -4247,6 +4271,7 @@ static int song_editor_save(void)
     text_cat(detail, number);
     ui.redraw = 1u;
     app_say(title, detail);
+    song_editor_blueprint_dirty = 0u;
     return 1;
 }
 
@@ -4358,6 +4383,8 @@ static void patch_load(int slot)
             song_editor_snapshot_page();
             song_editor_sync_cursor();
             song_editor_active = 1u;
+    song_editor_structural_mode = 0u;
+    song_editor_blueprint_dirty = 0u;
             song_editor_home_chord_latched = 1u;
             ui.map_view = 0u;
             ui.perf_mode = 0u;
@@ -4699,7 +4726,7 @@ static void keys_in(uint32_t keys)
         if ((keys & bit) && !(ui.keys & bit)) {
             /* The editor owns key-downs: white keys toggle slots; all other keys are ignored. */
             if (song_editor_active) {
-                if (!song_editor_prompt)
+                if (!song_editor_prompt && !song_editor_structural_mode)
                     song_editor_toggle_key(k);
                 continue;
             }
@@ -5014,6 +5041,27 @@ static void buttons_in(uint32_t btn)
             ui.oct_pending = b == B_OCTUP ? 2 : 1;
             break;
         default:
+            /* FX is EDIT inside the Song Editor: toggle the structural mode
+             * without leaving the current page or changing the selection. */
+            if (song_editor_active && b == B_FX) {
+                if (song_editor_prompt)
+                    break;
+                if (song_editor_structural_mode) {
+                    if (song_editor_blueprint_dirty) {
+                        song_editor_prompt = SONG_EDITOR_PROMPT_G_EXIT;
+                        app_say("Save Blueprint changes?",
+                                "SAVE save / HOME discard / SELECT cancel");
+                    } else {
+                        song_editor_structural_mode = 0u;
+                        app_say("Event Editor", "");
+                    }
+                } else {
+                    song_editor_structural_mode = 1u;
+                    app_say("Structural Editor", "EDIT return to events");
+                }
+                ui.redraw = 1u;
+                break;
+            }
             if (song_editor_active)
                 break;
             if (b == B_GLO && ui.home_t) {
@@ -5584,6 +5632,10 @@ static void encoders_in(void)
             song_editor_sync_cursor();
             ui.redraw = 1u;
         }
+        /* G0 structural mode retains SELECT navigation but reserves the other
+         * encoders for the structural controls introduced in later patches. */
+        if (song_editor_structural_mode)
+            return;
         /* PRESET/ALGO edit timing; K1/K2 browse the dictionary; K3/K4 edit parameters. */
         if (e[EN_PRESET] || e[EN_ALGO])
             song_editor_step_timing(e[EN_PRESET], e[EN_ALGO]);
@@ -7014,11 +7066,22 @@ static void draw_footer(void)
         if (song_editor_prompt == SONG_EDITOR_PROMPT_PAGE) {
             cv_text(4, 17, &FONT_XS, "SAVE  Save project + move", C_HI);
             cv_text(4, 31, &FONT_XS, "HOME  Discard this page + move", C_WHITE);
+        } else if (song_editor_prompt == SONG_EDITOR_PROMPT_G_EXIT) {
+            cv_text(4, 17, &FONT_XS, "SAVE  Save project + return", C_HI);
+            cv_text(4, 31, &FONT_XS, "HOME  Discard Blueprint + return", C_WHITE);
         } else {
             cv_text(4, 17, &FONT_XS, "SAVE  Save project + exit", C_HI);
             cv_text(4, 31, &FONT_XS, "HOME  Discard all + exit", C_WHITE);
         }
         cv_text(4, 46, &FONT_XS, "SELECT  Cancel", C_GRAY);
+        cv_blit(0, 180);
+        return;
+    }
+    if (song_editor_active && song_editor_structural_mode) {
+        cv_text(4, 3, &FONT_B, "STRUCTURAL EDITOR", C_WHITE);
+        cv_text(4, 19, &FONT_XS, "SELECT  Browse slots / bars", C_GRAY);
+        cv_text(4, 35, &FONT_XS, "OCT- / OCT+  Browse pages", C_GRAY);
+        cv_text(4, 49, &FONT_XS, "EDIT  Return to event editor", C_HI);
         cv_blit(0, 180);
         return;
     }
