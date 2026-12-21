@@ -309,7 +309,7 @@ typedef struct {
     uint16_t event_index;
     uint32_t project_generation;
     uint32_t discontinuity;
-    uint64_t start_index;
+    uint32_t start_index;
     uint16_t duration;
     float start_value;
     float destination;
@@ -1718,7 +1718,7 @@ static void song_runtime_authored_filter_update(
             unsigned index = event_result->started_indices[i];
             const song_project_event_t *event;
             const song_event_definition_t *definition;
-            uint64_t start_index;
+            uint32_t start_index;
             float start, target, range;
             if (index >= SONG_PROJECT_MAX_EVENTS)
                 continue;
@@ -1734,9 +1734,9 @@ static void song_runtime_authored_filter_update(
                 (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
                 (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
                 continue;
-            start_index = ((uint64_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
+            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
                            SONG_PROJECT_BARS_PER_PAGE +
-                           (uint64_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
+                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
                           event->position;
             start = fm_clampf(S.target[P_FLT_CUT], 0.0f, 1.0f);
             target = (float)event->param_a * (1.0f / 127.0f);
@@ -1766,7 +1766,7 @@ static void song_runtime_authored_filter_update(
     if (current_tau >= 1.0f) current_tau = 0.99999994f;
     /* Keep sub-slot progress as a fraction so the sweep is not limited to
      * sixteen audible parameter steps per bar. */
-    progress = ((float)((uint64_t)local_bar * 16u) + current_tau * 16.0f -
+    progress = ((float)(local_bar * 16u) + current_tau * 16.0f -
                 (float)runtime->start_index) / (float)runtime->duration;
     if (progress < 0.0f) progress = 0.0f;
     if (progress > 1.0f) progress = 1.0f;
