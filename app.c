@@ -262,6 +262,8 @@ static uint8_t slot_inventory_bits[(N_PATCH + 3u) / 4u]; /* 16 bytes for 64 slot
 static uint8_t backup_hold;              /* fm1-base backup: freeze persistent writes during the stream */
 static uint8_t bank;                     /* the active bank (0..3: A..D): SAVE + key and HOME + key use its 16 slots */
 static int8_t selected_project = -1;     /* selected Song Project; independent of last_patch */
+enum { PLAY_MODE_PATCH = 0u, PLAY_MODE_SONG = 1u };
+static uint8_t playback_mode = PLAY_MODE_PATCH; /* global mode; independent of the current screen */
 static uint8_t selected_project_source_slot;
 static song_project_t song_project_work __attribute__((section(".pool")));
 static uint8_t song_editor_active, song_editor_page, song_editor_selected, song_editor_source_slot;
@@ -2226,6 +2228,9 @@ void app_init(void)
     set.keys_to = 2;
     split_mode = 1;
     plat_cpu2_set(1);                    /* the second core: only now may it start (power-on, before the audio) */
+    playback_mode = PLAY_MODE_PATCH;
+    selected_project = -1;
+    selected_project_source_slot = 0xFFu;
     song_runtime_generation = 0u;
     song_runtime_slot = -1;
     song_runtime_armed = 0u;
@@ -3943,6 +3948,9 @@ static void song_editor_enter(void)
     song_editor_blueprint_dirty = 0u;
     song_editor_split_pending = 0u;
     song_editor_structural_op = 0u;
+    selected_project_source_slot = (uint8_t)source;
+    song_editor_source_slot = (uint8_t)source;
+    playback_mode = PLAY_MODE_SONG;
     ui.map_view = 0u;
     ui.perf_mode = 0u;
     ui.redraw = 1u;
@@ -4025,6 +4033,8 @@ static void song_project_create(int destination)
             return;
         }
         selected_project = (int8_t)destination;
+        selected_project_source_slot = brief.source_slot;
+        playback_mode = PLAY_MODE_SONG;
         slot_name(destination, name);
         title[0] = 0; text_cat(title, "Project "); text_cat(title, name); text_cat(title, " created");
         detail[0] = 0; text_cat(detail, "96 bars / seed ");
@@ -4524,6 +4534,8 @@ static void song_project_select(int slot)
         return;
     }
     selected_project = (int8_t)slot;
+    selected_project_source_slot = source_slot;
+    playback_mode = PLAY_MODE_SONG;
     slot_name(slot, name);
     title[0] = 0;
     text_cat(title, "Project ");
@@ -4605,6 +4617,9 @@ static void patch_load(int slot)
     scenes_from(&pbuf);
     if (!load_from(&pbuf, 1))
         return;
+    playback_mode = PLAY_MODE_PATCH;
+    selected_project = -1;
+    selected_project_source_slot = 0xFFu;
     set.last_patch = (int8_t)slot;
     set_dirty = 1;
     app_say("Patch loaded", t);
@@ -6588,7 +6603,28 @@ static void draw_header(void)
         clip_text(x + 8, 7, 232 - x - 8, &FONT_S, ui.msg[1], C_HI);
     } else {
         const page_t *pg = &PAGES[ui.page];
-        if (ui.page == PG_HOME) {
+        if (ui.page == PG_HOME && playback_mode == PLAY_MODE_SONG) {
+            char source_name[8], project_name[8];
+            uint8_t source_slot = selected_project >= 0 ?
+                selected_project_source_slot : song_editor_source_slot;
+            if (source_slot < N_PATCH)
+                slot_name((int)source_slot, source_name);
+            else {
+                source_name[0] = '?';
+                source_name[1] = 0;
+            }
+            if (selected_project >= 0 &&
+                slot_inventory_get((int)selected_project) == SLOT_SONG_PROJECT)
+                slot_name((int)selected_project, project_name);
+            else {
+                project_name[0] = 'N';
+                project_name[1] = 'E';
+                project_name[2] = 'W';
+                project_name[3] = 0;
+            }
+            x = cv_text(8, 7, &FONT_B, source_name, C_WHITE);
+            cv_text(x + 8, 7, &FONT_B, project_name, C_HI);
+        } else if (ui.page == PG_HOME) {
             char seed[12], surface[24];
             int_text((int32_t)S.seed, seed);
             x = cv_text(8, 7, &FONT_B, "#", C_WHITE);
@@ -8319,6 +8355,8 @@ void app_backup_restored(void)
     /* A restore may replace the selected project in-place; discard runtime identity. */
     (void)song_runtime_disarm();
     selected_project = -1; /* no project remains selected after a restore */
+    selected_project_source_slot = 0xFFu;
+    playback_mode = PLAY_MODE_PATCH;
     slot_inventory_rebuild();
     scene_cur = 0xFF;
     ui.redraw = 1;
