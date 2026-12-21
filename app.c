@@ -303,6 +303,19 @@ static uint8_t song_editor_event_id = 0u;
 /* Stage 10C runtime ownership. These are transient; project data remains in song_project_work. */
 static song_grid_t song_runtime_grid;
 static song_event_player_t song_runtime_event_player;
+/* Stage 12D-3: one independent authored Filter-sweep executor. */
+typedef struct {
+    uint8_t active;
+    uint16_t event_index;
+    uint32_t project_generation;
+    uint32_t discontinuity;
+    uint64_t start_index;
+    uint16_t duration;
+    float start_value;
+    float destination;
+    float last_sent;
+} song_authored_filter_runtime_t;
+static song_authored_filter_runtime_t song_runtime_authored_filter;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
 
@@ -1490,6 +1503,10 @@ static inline int song_runtime_ownership_has(const uint32_t *bits, unsigned coun
 static inline void song_runtime_claim_param(unsigned id)
 {
     song_runtime_ownership_claim(song_runtime_ownership.param, NUM_PARAMS, id);
+    /* A successful manual edit takes over from an authored automation too.
+     * The queued manual C_PARAM follows any earlier event command in FIFO order. */
+    if (id == (unsigned)P_FLT_CUT)
+        song_runtime_authored_filter.active = 0u;
     /* A successful player edit is authoritative immediately, including while a
      * temporary Song Mode gesture is waiting for its restoration path. */
     if (id == song_runtime_gesture.target_param_id &&
@@ -1635,12 +1652,135 @@ static void song_runtime_reset_components(void)
 {
     song_grid_init(&song_runtime_grid);
     song_event_player_init(&song_runtime_event_player);
+    memset(&song_runtime_authored_filter, 0, sizeof song_runtime_authored_filter);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
     memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
     song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
     memset(&song_runtime_ownership, 0, sizeof song_runtime_ownership);
 }
+
+/* Stage 12D-3: Event 42 is the first authored event with a live executor.
+ * param_a is the normalized cutoff target; param_b scales the excursion from
+ * the captured starting cutoff (0 = no movement, 127 = full target).
+ * Interpolation is linear in normalized parameter space; P_FLT_CUT's CURVE_LOG
+ * metadata makes that interpolation logarithmic in actual frequency. */
+static void song_runtime_authored_filter_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint32_t local_bar,
+    uint8_t event_position, uint8_t allow_start)
+{
+    unsigned i, count;
+    float current_tau, current_value, progress;
+    song_authored_filter_runtime_t *runtime = &song_runtime_authored_filter;
+
+    (void)event_position;
+    if (!allow_start || !clock || !clock->transport ||
+        !song_runtime_playback ||
+        runtime->project_generation != song_runtime_generation ||
+        runtime->discontinuity != clock->discontinuity) {
+        if (runtime->active)
+            runtime->active = 0u;
+        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+            return;
+    }
+
+    /* The player is the lifecycle authority. A terminal/cancelled record can
+     * never continue writing the parameter after a transport or clock change. */
+    if (runtime->active) {
+        uint8_t state = song_event_player_state(&song_runtime_event_player,
+                                                runtime->event_index);
+        if (state != SONG_EVENT_PLAYER_ACTIVE) {
+            if (state == SONG_EVENT_PLAYER_COMPLETE &&
+                runtime->project_generation == song_runtime_generation &&
+                runtime->discontinuity == clock->discontinuity) {
+                if ((runtime->destination - S.target[P_FLT_CUT] > 0.0015f) ||
+                    (S.target[P_FLT_CUT] - runtime->destination > 0.0015f)) {
+                    if (cmd(C_PARAM, 0u, P_FLT_CUT, runtime->destination, 0u))
+                        S.target[P_FLT_CUT] = runtime->destination;
+                }
+            }
+            runtime->active = 0u;
+        }
+    }
+
+    /* Start at most one Filter sweep. Other simultaneous authored records are
+     * still tracked by the player but remain inert until their executor exists. */
+    if (!runtime->active && event_result && event_result->started &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        !song_runtime_scheduler.pending && !song_runtime_has_param(P_FLT_CUT) &&
+        !g_param_meta[P_FLT_CUT].structural &&
+        g_param_meta[P_FLT_CUT].curve != CURVE_DISC) {
+        count = event_result->started;
+        if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+            count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+        for (i = 0u; i < count; ++i) {
+            unsigned index = event_result->started_indices[i];
+            const song_project_event_t *event;
+            const song_event_definition_t *definition;
+            uint64_t start_index;
+            float start, target, range;
+            if (index >= SONG_PROJECT_MAX_EVENTS)
+                continue;
+            event = &song_project_work.events[index];
+            if (event->type != SONG_EVENT_ID_42 ||
+                song_event_player_state(&song_runtime_event_player, index) !=
+                    SONG_EVENT_PLAYER_ACTIVE)
+                continue;
+            definition = song_event_definition(event->type);
+            if (!definition || definition->parameter_model != SONG_EVENT_PARAM_SCALAR ||
+                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
+                event->position >= 16u ||
+                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+                continue;
+            start_index = ((uint64_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
+                           SONG_PROJECT_BARS_PER_PAGE +
+                           (uint64_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
+                          event->position;
+            start = fm_clampf(S.target[P_FLT_CUT], 0.0f, 1.0f);
+            target = (float)event->param_a * (1.0f / 127.0f);
+            range = (float)event->param_b * (1.0f / 127.0f);
+            memset(runtime, 0, sizeof *runtime);
+            runtime->active = 1u;
+            runtime->event_index = (uint16_t)index;
+            runtime->project_generation = song_runtime_generation;
+            runtime->discontinuity = clock->discontinuity;
+            runtime->start_index = start_index;
+            runtime->duration = event->duration ? event->duration : 1u;
+            runtime->start_value = start;
+            runtime->destination = start + (target - start) * range;
+            runtime->last_sent = start;
+            break;
+        }
+    }
+
+    if (!runtime->active || runtime->project_generation != song_runtime_generation ||
+        runtime->discontinuity != clock->discontinuity ||
+        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
+            SONG_EVENT_PLAYER_ACTIVE)
+        return;
+
+    current_tau = clock->tau;
+    if (!(current_tau >= 0.0f)) current_tau = 0.0f;
+    if (current_tau >= 1.0f) current_tau = 0.99999994f;
+    /* Keep sub-slot progress as a fraction so the sweep is not limited to
+     * sixteen audible parameter steps per bar. */
+    progress = ((float)((uint64_t)local_bar * 16u) + current_tau * 16.0f -
+                (float)runtime->start_index) / (float)runtime->duration;
+    if (progress < 0.0f) progress = 0.0f;
+    if (progress > 1.0f) progress = 1.0f;
+    current_value = runtime->start_value +
+                    (runtime->destination - runtime->start_value) * progress;
+    if ((current_value - runtime->last_sent > 0.0015f) ||
+        (runtime->last_sent - current_value > 0.0015f)) {
+        if (cmd(C_PARAM, 0u, P_FLT_CUT, current_value, 0u)) {
+            S.target[P_FLT_CUT] = current_value;
+            runtime->last_sent = current_value;
+        }
+    }
+}
+
 
 /* Saved projects identify runtime by project slot; an unsaved Blueprint uses its source patch slot. */
 static int song_runtime_identity_slot(void)
@@ -1997,6 +2137,7 @@ static void song_runtime_director_tick(void)
             &song_project_work, 0u,
             song_project_total_bars(&song_project_work), 0u, 0u,
             clock.discontinuity, 0u, &event_result);
+        song_runtime_authored_filter_update(&event_result, &clock, 0u, 0u, 0u);
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
         return;
@@ -2009,6 +2150,7 @@ static void song_runtime_director_tick(void)
             (void)song_event_player_update(&song_runtime_event_player,
                 &song_project_work, 0u, total_bars, local_bar, 0u,
                 clock.discontinuity, 0u, &event_result);
+            song_runtime_authored_filter_update(&event_result, &clock, local_bar, 0u, 0u);
             song_runtime_playback = 0u;
             if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
                 song_runtime_cancel_active_gesture();
@@ -2042,6 +2184,8 @@ static void song_runtime_director_tick(void)
             song_project_total_bars(&song_project_work), local_bar,
             (uint8_t)event_position, clock.discontinuity,
             grid.opportunity, &event_result);
+        song_runtime_authored_filter_update(&event_result, &clock, local_bar,
+                                             (uint8_t)event_position, 1u);
     }
 
     input.project = &song_project_work;
@@ -2072,7 +2216,7 @@ static void song_runtime_director_tick(void)
     if (candidate.target_value < 0.05f) candidate.target_value = 0.05f;
     if (candidate.target_value > 0.95f) candidate.target_value = 0.95f;
     input.candidates = &candidate;
-    input.candidate_count = 1u;
+    input.candidate_count = song_runtime_authored_filter.active ? 0u : 1u;
     input.minimum_score = 0u;
     input.player_owned_targets = &song_runtime_ownership;
 
