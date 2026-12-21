@@ -278,7 +278,12 @@ static struct {
     song_project_section_t sections[SONG_PROJECT_MAX_SECTIONS];
     song_project_page_t pages[SONG_PROJECT_MAX_PAGES];
 } song_editor_blueprint_snapshot;
-static uint8_t song_editor_structural_op; /* 0 scene, 1 repeat, 2 extend, 3 shorten */
+static uint8_t song_editor_structural_op; /* 0 scene, 1 repeat, 2 extend, 3 shorten, 4 split */
+static uint8_t song_editor_split_pending;
+static uint8_t song_editor_split_section;
+static uint8_t song_editor_split_left_length;
+static uint8_t song_editor_split_scene;
+static uint8_t song_editor_split_role;
 /* Stage 11E: page-scoped recovery state; one 16-event snapshot, not a second project. */
 static song_project_event_t song_editor_page_snapshot[SONG_PROJECT_EVENTS_PER_PAGE];
 static uint8_t song_editor_prompt; /* 0 none, 1 page navigation, 2 editor exit */
@@ -3824,6 +3829,7 @@ static void song_editor_enter(void)
     song_editor_active = 1u;
     song_editor_structural_mode = 0u;
     song_editor_blueprint_dirty = 0u;
+    song_editor_split_pending = 0u;
     song_editor_structural_op = 0u;
     ui.map_view = 0u;
     ui.perf_mode = 0u;
@@ -4039,6 +4045,7 @@ static int song_project_save(int slot)
 }
 
 static int song_editor_save(void);
+static int song_editor_apply_pending_split(void);
 
 static void song_editor_sync_cursor(void);
 
@@ -4098,6 +4105,7 @@ static void song_editor_exit(void)
     song_editor_active = 0u;
     song_editor_structural_mode = 0u;
     song_editor_blueprint_dirty = 0u;
+    song_editor_split_pending = 0u;
     song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
     ui.page = PG_HOME;
     ui.map_view = 0u;
@@ -4122,6 +4130,7 @@ static void song_editor_prompt_action(unsigned action)
             if (!song_editor_save()) return;
             song_editor_blueprint_dirty = 0u;
         } else {
+            song_editor_split_pending = 0u;
             song_editor_restore_blueprint();
         }
         song_editor_structural_mode = 0u;
@@ -4232,6 +4241,8 @@ static int song_editor_save(void)
 
     if (backup_hold) { app_say("Backup busy", "try again"); return 0; }
     if (pbuf_busy) { app_say("Busy", "try again"); return 0; }
+    /* SAVE is also the explicit confirmation for a staged G4 split. */
+    if (!song_editor_apply_pending_split()) return 0;
     if (!song_blueprint_validate(&song_project_work) ||
         !song_project_validate(&song_project_work)) {
         app_say("Invalid Blueprint", "save refused"); return 0;
@@ -5089,7 +5100,7 @@ static void buttons_in(uint32_t btn)
                 if (song_editor_prompt)
                     break;
                 if (song_editor_structural_mode) {
-                    if (song_editor_blueprint_dirty) {
+                    if (song_editor_blueprint_dirty || song_editor_split_pending) {
                         song_editor_prompt = SONG_EDITOR_PROMPT_G_EXIT;
                         app_say("Save Blueprint changes?",
                                 "SAVE save / HOME discard / SELECT cancel");
@@ -5100,6 +5111,7 @@ static void buttons_in(uint32_t btn)
                 } else {
                     song_editor_snapshot_blueprint();
                     song_editor_structural_op = 0u;
+                    song_editor_split_pending = 0u;
                     song_editor_structural_mode = 1u;
                     app_say("Structural Editor", "K1 operation / K2 value");
                 }
@@ -5209,7 +5221,8 @@ static void buttons_in(uint32_t btn)
         } else if (song_editor_active) {
             if (song_editor_prompt) {
                 song_editor_prompt_action(2u);
-            } else if (song_editor_page_dirty()) {
+            } else if (song_editor_page_dirty() || song_editor_blueprint_dirty ||
+                       song_editor_split_pending) {
                 song_editor_prompt = SONG_EDITOR_PROMPT_EXIT;
                 app_say("Save project changes?", "SAVE save / HOME discard all / SELECT cancel");
             } else {
@@ -5660,6 +5673,10 @@ static void song_editor_step_timing(int position_delta, int duration_delta)
 }
 
 static void song_editor_structural_step(int delta);
+static void song_editor_begin_split_preview(void);
+static void song_editor_split_step(int delta);
+static void song_editor_split_scene_step(int delta);
+static void song_editor_split_role_step(int delta);
 
 static void encoders_in(void)
 {
@@ -5681,12 +5698,21 @@ static void encoders_in(void)
         /* G3: K1 selects a Blueprint operation; K2 edits its value. */
         if (song_editor_structural_mode) {
             if (e[EN_K1]) {
-                int op = ((int)song_editor_structural_op + e[EN_K1]) % 4;
-                if (op < 0) op += 4;
+                int op = ((int)song_editor_structural_op + e[EN_K1]) % 5;
+                if (op < 0) op += 5;
+                if (song_editor_structural_op == 4u)
+                    song_editor_split_pending = 0u;
                 song_editor_structural_op = (uint8_t)op;
+                if (op == 4) song_editor_begin_split_preview();
                 ui.redraw = 1u;
             }
-            if (e[EN_K2]) song_editor_structural_step(e[EN_K2]);
+            if (song_editor_structural_op == 4u) {
+                if (e[EN_K2]) song_editor_split_step(e[EN_K2]);
+                if (e[EN_K3]) song_editor_split_scene_step(e[EN_K3]);
+                if (e[EN_K4]) song_editor_split_role_step(e[EN_K4]);
+            } else if (e[EN_K2]) {
+                song_editor_structural_step(e[EN_K2]);
+            }
             return;
         }
         /* PRESET/ALGO edit timing; K1/K2 browse the dictionary; K3/K4 edit parameters. */
@@ -6096,6 +6122,110 @@ static uint8_t song_editor_repeat_option(uint8_t section, unsigned option)
         if (seen++ == option) return (uint8_t)i;
     }
     return SONG_PROJECT_NO_REPEAT;
+}
+
+static void song_editor_begin_split_preview(void)
+{
+    int section_index = song_editor_selected_section();
+    const song_project_section_t *section;
+    unsigned selected_bar, left;
+
+    song_editor_split_pending = 0u;
+    if (section_index < 0 ||
+        song_project_work.section_count >= SONG_PROJECT_MAX_SECTIONS) {
+        app_say("Split unavailable", section_index < 0 ? "No selected section" : "Section limit reached");
+        return;
+    }
+    section = &song_project_work.sections[section_index];
+    if (section->length_bars < 2u) {
+        app_say("Split unavailable", "Section needs 2+ bars");
+        return;
+    }
+    selected_bar = song_editor_selected_bar();
+    left = selected_bar > section->start_bar ? selected_bar - section->start_bar : 1u;
+    if (left >= section->length_bars) left = section->length_bars - 1u;
+
+    song_editor_split_section = (uint8_t)section_index;
+    song_editor_split_left_length = (uint8_t)left;
+    song_editor_split_scene = section->scene;
+    song_editor_split_role = section->role;
+    song_editor_split_pending = 1u;
+    app_say("Split preview", "SAVE confirms / K2-K4 adjust");
+}
+
+static void song_editor_split_step(int delta)
+{
+    const song_project_section_t *section;
+    int value;
+    if (!song_editor_split_pending || !delta) return;
+    if (song_editor_split_section >= song_project_work.section_count) {
+        song_editor_split_pending = 0u;
+        app_say("Split unavailable", "Section changed");
+        return;
+    }
+    section = &song_project_work.sections[song_editor_split_section];
+    value = (int)song_editor_split_left_length + delta;
+    if (value < 1) value = 1;
+    if (value >= (int)section->length_bars) value = (int)section->length_bars - 1;
+    if (value != (int)song_editor_split_left_length) {
+        song_editor_split_left_length = (uint8_t)value;
+        ui.redraw = 1u;
+    }
+}
+
+static void song_editor_split_scene_step(int delta)
+{
+    int value;
+    if (!song_editor_split_pending || !delta) return;
+    value = ((int)song_editor_split_scene + delta) % 4;
+    if (value < 0) value += 4;
+    song_editor_split_scene = (uint8_t)value;
+    ui.redraw = 1u;
+}
+
+static void song_editor_split_role_step(int delta)
+{
+    int value;
+    if (!song_editor_split_pending || !delta) return;
+    value = ((int)song_editor_split_role + delta) % 8;
+    if (value < 0) value += 8;
+    song_editor_split_role = (uint8_t)value;
+    ui.redraw = 1u;
+}
+
+/* Called only by SAVE. On success the staged split becomes part of the
+ * in-memory Blueprint; if storage then fails, it remains dirty and retryable. */
+static int song_editor_apply_pending_split(void)
+{
+    const song_project_section_t *section;
+    uint8_t objectives, target, left_length, scene, role;
+    unsigned split_bar, slot_in_bar;
+    if (!song_editor_split_pending) return 1;
+    if (song_editor_split_section >= song_project_work.section_count) {
+        app_say("Split refused", "Section no longer exists");
+        return 0;
+    }
+    section = &song_project_work.sections[song_editor_split_section];
+    objectives = section->objectives;
+    target = song_editor_split_section;
+    left_length = song_editor_split_left_length;
+    scene = song_editor_split_scene;
+    role = song_editor_split_role;
+    if (!song_blueprint_split_section(&song_project_work, target, left_length,
+                                      scene, role, objectives)) {
+        app_say("Split refused", "Blueprint validation failed");
+        return 0;
+    }
+    split_bar = (unsigned)section->start_bar + left_length;
+    slot_in_bar = (unsigned)song_editor_selected % 4u;
+    song_editor_split_pending = 0u;
+    song_editor_blueprint_dirty = 1u;
+    song_editor_page = (uint8_t)(split_bar / SONG_PROJECT_BARS_PER_PAGE);
+    song_editor_selected = (uint8_t)((split_bar % SONG_PROJECT_BARS_PER_PAGE) * 4u + slot_in_bar);
+    song_editor_sync_cursor();
+    ui.redraw = 1u;
+    app_say("Section split", "Saving complete project...");
+    return 1;
 }
 
 static void song_editor_structural_step(int delta)
@@ -7313,6 +7443,15 @@ static void draw_footer(void)
                     int_text((int32_t)section->repeat_ref + 1, number);
                     text_cat(value, number);
                 }
+            } else if (song_editor_structural_op == 4u) {
+                if (song_editor_split_pending) {
+                    text_cpy(value, "Left: ", sizeof value);
+                    int_text((int32_t)song_editor_split_left_length, number);
+                    text_cat(value, number);
+                    text_cat(value, " bars");
+                } else {
+                    text_cpy(value, "Split unavailable", sizeof value);
+                }
             } else {
                 text_cpy(value, "Length: ", sizeof value);
                 int_text((int32_t)section->length_bars, number);
@@ -7323,15 +7462,29 @@ static void draw_footer(void)
                       song_editor_structural_op == 0u ? "K1 Operation: Scene" :
                       song_editor_structural_op == 1u ? "K1 Operation: Repeat" :
                       song_editor_structural_op == 2u ? "K1 Operation: Extend" :
-                      "K1 Operation: Shorten", C_WHITE);
+                      song_editor_structural_op == 3u ? "K1 Operation: Shorten" :
+                      "K1 Operation: Split", C_WHITE);
             clip_text(4, 28, 232, &FONT_XS, value, C_HI);
+            if (song_editor_structural_op == 4u && song_editor_split_pending) {
+                char scene_text[8], role_text[20];
+                int_text((int32_t)song_editor_split_scene + 1, scene_text);
+                text_cpy(role_text, song_editor_role_name(song_editor_split_role), sizeof role_text);
+                cv_text(4, 39, &FONT_XS, "K3 Scene", C_GRAY);
+                cv_text(62, 39, &FONT_XS, scene_text, C_HI);
+                cv_text(92, 39, &FONT_XS, "K4 Role", C_GRAY);
+                clip_text(145, 39, 90, &FONT_XS, role_text, C_HI);
+            }
         } else {
             cv_text(4, 15, &FONT_XS, "No section at selected bar", C_AMB);
         }
-        cv_text(4, 40, &FONT_XS,
-                song_editor_structural_op >= 2u ? "K2 Adjust 1 bar / detent   SELECT Browse" :
-                "K2 Change value   SELECT Browse", C_GRAY);
-        cv_text(4, 52, &FONT_XS, "OCT+/- Pages   EDIT Return", C_GRAY);
+        if (song_editor_structural_op == 4u) {
+            cv_text(4, 52, &FONT_XS, "K2 Split pos  K3 Scene  K4 Role  SAVE Apply+Save", C_GRAY);
+        } else {
+            cv_text(4, 40, &FONT_XS,
+                    song_editor_structural_op >= 2u ? "K2 Adjust 1 bar / detent   SELECT Browse" :
+                    "K2 Change value   SELECT Browse", C_GRAY);
+            cv_text(4, 52, &FONT_XS, "OCT+/- Pages   EDIT Return", C_GRAY);
+        }
         cv_blit(0, 180);
         return;
     }
@@ -7587,14 +7740,23 @@ static void draw_song_editor_structure_main(void)
                 cv_rect(boundary_x, 37 + (int)band_, 2, 40, C_WHITE);
             }
 
-            /* The selected bar's start is the prospective split point used
-             * by G4. It is only a visual marker here; G1 mutates no data. */
-            if (absolute_bar == selected_bar) {
+            /* G4 previews the boundary after the chosen number of left bars. */
+            if (song_editor_structural_mode && song_editor_structural_op == 4u &&
+                song_editor_split_pending &&
+                absolute_bar == (unsigned)song_project_work.sections[song_editor_split_section].start_bar +
+                                song_editor_split_left_length) {
                 int marker_x = x;
                 cv_line(marker_x, 88 + (int)band_, marker_x - 4, 95 + (int)band_, C_HI);
                 cv_line(marker_x, 88 + (int)band_, marker_x + 4, 95 + (int)band_, C_HI);
                 cv_line(marker_x - 4, 95 + (int)band_, marker_x + 4, 95 + (int)band_, C_HI);
-                cv_text(x + 5, 88 + (int)band_, &FONT_XS, "SPLIT POINT", C_HI);
+                cv_text(x + 5, 88 + (int)band_, &FONT_XS, "SPLIT PREVIEW", C_HI);
+            } else if (absolute_bar == selected_bar &&
+                       !(song_editor_structural_mode && song_editor_structural_op == 4u)) {
+                int marker_x = x;
+                cv_line(marker_x, 88 + (int)band_, marker_x - 4, 95 + (int)band_, C_HI);
+                cv_line(marker_x, 88 + (int)band_, marker_x + 4, 95 + (int)band_, C_HI);
+                cv_line(marker_x - 4, 95 + (int)band_, marker_x + 4, 95 + (int)band_, C_HI);
+                cv_text(x + 5, 88 + (int)band_, &FONT_XS, "SELECTED BAR", C_HI);
             }
         }
         cv_text(6, 116 + (int)band_, &FONT_XS,
