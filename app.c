@@ -344,6 +344,12 @@ static uint8_t song_runtime_armed;
 /* Stage 12B-2: project playback uses a local bar origin; the synth clock stays global. */
 static uint8_t song_runtime_playback;
 static uint32_t song_runtime_origin_bar;
+/* Stage 12C: defer scene actions across gesture restoration / scene morphs. */
+static uint8_t song_runtime_scene_pending;
+static uint8_t song_runtime_pending_scene;
+static uint8_t song_runtime_manual_scene_pending;
+static uint8_t song_runtime_manual_scene;
+static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t announce);
 typedef char song_project_wire_fits_pbuf[(sizeof(pbuf) >= SONG_PROJECT_MAX_SIZE) ? 1 : -1];
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
 {
@@ -1641,6 +1647,8 @@ static int song_runtime_activate(int slot)
     song_runtime_reset_components();
     song_runtime_slot = (int8_t)slot;
     song_runtime_armed = 1u;
+    song_runtime_scene_pending = 0u;
+    song_runtime_manual_scene_pending = 0u;
     return 1;
 }
 
@@ -1650,6 +1658,8 @@ static int song_runtime_disarm(void)
         return 0;
     song_runtime_armed = 0u;
     song_runtime_playback = 0u;
+    song_runtime_scene_pending = 0u;
+    song_runtime_manual_scene_pending = 0u;
     song_runtime_clear_midi_macro_claims();
     song_runtime_reset_components();
     song_runtime_slot = -1;
@@ -1983,8 +1993,8 @@ static void song_runtime_director_tick(void)
     input.blueprint_bar = (uint8_t)(clock.bar - song_runtime_origin_bar);
     input.absolute_bar = input.blueprint_bar;
     input.phrase_index = pint(&S, P_RH_PHRASE);
-    input.manual_scene_valid = 0u;
-    input.manual_scene = 0u;
+    input.manual_scene_valid = song_runtime_manual_scene_pending;
+    input.manual_scene = song_runtime_manual_scene;
     song_runtime_section_budget_for_bar(&song_project_work,
                                         input.blueprint_bar, section_budget);
     input.section_budget_limits = section_budget;
@@ -2014,6 +2024,17 @@ static void song_runtime_director_tick(void)
             song_runtime_cancel_active_gesture();
         return;
     }
+    /* The Section Director consumes the manual-scene pulse only after a
+       successful prepare. Retain it across any earlier failed update. */
+    if (song_runtime_manual_scene_pending && prepared.section_valid)
+        song_runtime_manual_scene_pending = 0u;
+    /* A manual recall on the boundary already performed the scene change;
+       otherwise queue the Blueprint scene for execution below. */
+    if (prepared.section_valid && prepared.section.entered &&
+        !input.manual_scene_valid) {
+        song_runtime_pending_scene = prepared.section.scene;
+        song_runtime_scene_pending = 1u;
+    }
     /* A section exit or change ends the active gesture even if the global
      * transport clock itself remains continuous. */
     if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE &&
@@ -2021,6 +2042,17 @@ static void song_runtime_director_tick(void)
          prepared.section.section_index != song_runtime_gesture.section_index)) {
         song_runtime_cancel_active_gesture();
         return;
+    }
+    /* Apply the latest pending Blueprint scene only after gesture restoration
+       is clear. A busy morph or full command queue leaves it pending for retry. */
+    if (song_runtime_scene_pending && !scene_busy &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE) {
+        int scene_result = song_runtime_scene_recall_apply(
+            (int)song_runtime_pending_scene, 0u, 0u);
+        if (scene_result != 0)
+            song_runtime_scene_pending = 0u; /* success, or an empty source scene */
+        if (scene_result > 0)
+            return; /* let the morph complete before evaluating gestures */
     }
     memcpy(candidate.objective_level, prepared.section.objectives,
            sizeof candidate.objective_level);
@@ -4618,32 +4650,46 @@ static void scene_store(int k)
     app_say("Scene stored", t);
 }
 
-static void scene_recall(int k)
+static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t announce)
 {
     int i;
     char t[8];
-    int_text(k + 1, t);
-    if (!(scene_set >> k & 1u)) {
-        app_say("Scene empty", "hold its key to store");
-        return;
-    }
+    if (scene_id < 0 || scene_id >= NSCENE)
+        return -1;
+    int_text(scene_id + 1, t);
+    if (!(scene_set >> scene_id & 1u))
+        return -1;
     if (scene_busy)
-        return;
+        return 0;
     for (i = 0; i < NUM_PARAMS; i++)
         scene_buf[i] = song_runtime_has_param((unsigned)i) ? S.target[i] :
-                        (float)scene[k][i] * (1.0f / 65535.0f);
+                        (float)scene[scene_id][i] * (1.0f / 65535.0f);
     for (i = 0; i < NUM_MACRO; i++)
         scene_mbuf[i] = song_runtime_has_macro((unsigned)i) ? S.macro[i] :
-                        (float)scene_macro[k][i] * (1.0f / 127.0f);
+                        (float)scene_macro[scene_id][i] * (1.0f / 127.0f);
     scene_busy = 1;
     BARRIER();
     if (!cmd(C_SCENE, 0, 0, 1.2f, 0)) {
         scene_busy = 0;
-        return;
+        return 0;
     }
     scene_redraw_pending = 1; /* wait for C_SCENE to apply the macros before refreshing either view */
-    scene_cur = (uint8_t)k;
-    app_say("Scene", t);
+    scene_cur = (uint8_t)scene_id;
+    if (manual && song_runtime_playback && selected_project >= 0) {
+        song_runtime_manual_scene = (uint8_t)scene_id;
+        song_runtime_manual_scene_pending = 1u;
+        /* A direct player choice supersedes an unstarted automatic recall. */
+        song_runtime_scene_pending = 0u;
+    }
+    if (announce)
+        app_say("Scene", t);
+    return 1;
+}
+
+static void scene_recall(int k)
+{
+    if (song_runtime_scene_recall_apply(k, 1u, 1u) < 0)
+        app_say("Scene empty", "hold its key to store");
 }
 
 static void roll(uint32_t mask, const char *what)
