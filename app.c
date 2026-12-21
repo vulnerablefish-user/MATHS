@@ -40,6 +40,8 @@
 #include "song_blueprint.c"
 #include "song_event_catalog.h"
 #include "song_event_catalog.c"
+#include "song_event_player.h"
+#include "song_event_player.c"
 /* Stage 10C: runtime-only grid, scheduler and Director implementation. */
 #include "song_grid.c"
 #include "song_scheduler.c"
@@ -300,6 +302,7 @@ static uint8_t song_editor_family = SONG_EDITOR_FAMILY_OFF;
 static uint8_t song_editor_event_id = 0u;
 /* Stage 10C runtime ownership. These are transient; project data remains in song_project_work. */
 static song_grid_t song_runtime_grid;
+static song_event_player_t song_runtime_event_player;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
 
@@ -1631,6 +1634,7 @@ static void song_runtime_clear_midi_macro_claims(void)
 static void song_runtime_reset_components(void)
 {
     song_grid_init(&song_runtime_grid);
+    song_event_player_init(&song_runtime_event_player);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
     memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
@@ -1988,6 +1992,11 @@ static void song_runtime_director_tick(void)
             song_runtime_manual_scene_request_pending = 0u;
     }
     if (!clock.transport) {
+        song_event_player_result_t event_result;
+        (void)song_event_player_update(&song_runtime_event_player,
+            &song_project_work, 0u,
+            song_project_total_bars(&song_project_work), 0u, 0u,
+            clock.discontinuity, 0u, &event_result);
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
         return;
@@ -1996,6 +2005,10 @@ static void song_runtime_director_tick(void)
         uint32_t local_bar = clock.bar - song_runtime_origin_bar;
         uint8_t total_bars = song_project_total_bars(&song_project_work);
         if (!total_bars || local_bar >= total_bars) {
+            song_event_player_result_t event_result;
+            (void)song_event_player_update(&song_runtime_event_player,
+                &song_project_work, 0u, total_bars, local_bar, 0u,
+                clock.discontinuity, 0u, &event_result);
             song_runtime_playback = 0u;
             if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
                 song_runtime_cancel_active_gesture();
@@ -2015,6 +2028,21 @@ static void song_runtime_director_tick(void)
     }
     (void)song_grid_update(&song_runtime_grid, clock.transport,
                            clock.bar, clock.tau, clock.discontinuity, &grid);
+    {
+        song_event_player_result_t event_result;
+        uint32_t local_bar = clock.bar - song_runtime_origin_bar;
+        unsigned event_position;
+        float tau = clock.tau;
+        if (!(tau >= 0.0f)) tau = 0.0f;
+        if (tau >= 1.0f) tau = 0.99999994f;
+        event_position = (unsigned)(tau * 16.0f);
+        if (event_position > 15u) event_position = 15u;
+        (void)song_event_player_update(&song_runtime_event_player,
+            &song_project_work, clock.transport,
+            song_project_total_bars(&song_project_work), local_bar,
+            (uint8_t)event_position, clock.discontinuity,
+            grid.opportunity, &event_result);
+    }
 
     input.project = &song_project_work;
     input.new_project = (uint8_t)!song_runtime_director.initialized;
