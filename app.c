@@ -351,6 +351,9 @@ static uint8_t song_runtime_scene_pending;
 static uint8_t song_runtime_pending_scene;
 static uint8_t song_runtime_manual_scene_pending;
 static uint8_t song_runtime_manual_scene;
+/* A player scene request waits here if another scene morph or the command queue is busy. */
+static uint8_t song_runtime_manual_scene_request_pending;
+static uint8_t song_runtime_manual_scene_request;
 static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t announce);
 typedef char song_project_wire_fits_pbuf[(sizeof(pbuf) >= SONG_PROJECT_MAX_SIZE) ? 1 : -1];
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
@@ -1661,6 +1664,7 @@ static int song_runtime_activate(int slot)
     song_runtime_armed = 1u;
     song_runtime_scene_pending = 0u;
     song_runtime_manual_scene_pending = 0u;
+    song_runtime_manual_scene_request_pending = 0u;
     return 1;
 }
 
@@ -1672,6 +1676,7 @@ static int song_runtime_disarm(void)
     song_runtime_playback = 0u;
     song_runtime_scene_pending = 0u;
     song_runtime_manual_scene_pending = 0u;
+    song_runtime_manual_scene_request_pending = 0u;
     song_runtime_clear_midi_macro_claims();
     song_runtime_reset_components();
     song_runtime_slot = -1;
@@ -1974,6 +1979,14 @@ static void song_runtime_director_tick(void)
     song_clock_read(&clock);
     if (!song_runtime_playback)
         return;
+    /* Retry a player scene choice once the previous morph/queue has cleared.
+       The request remains the latest performer choice until it is accepted. */
+    if (song_runtime_manual_scene_request_pending && !scene_busy) {
+        int scene_result = song_runtime_scene_recall_apply(
+            (int)song_runtime_manual_scene_request, 1u, 1u);
+        if (scene_result != 0)
+            song_runtime_manual_scene_request_pending = 0u;
+    }
     if (!clock.transport) {
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
@@ -4716,8 +4729,16 @@ static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t
 
 static void scene_recall(int k)
 {
-    if (song_runtime_scene_recall_apply(k, 1u, 1u) < 0)
+    int result = song_runtime_scene_recall_apply(k, 1u, 1u);
+    if (result < 0) {
         app_say("Scene empty", "hold its key to store");
+    } else if (result == 0 && song_runtime_playback &&
+               playback_mode == PLAY_MODE_SONG) {
+        /* Do not lose a manual override just because an automatic morph is busy. */
+        song_runtime_manual_scene_request = (uint8_t)k;
+        song_runtime_manual_scene_request_pending = 1u;
+        song_runtime_scene_pending = 0u;
+    }
 }
 
 static void roll(uint32_t mask, const char *what)
