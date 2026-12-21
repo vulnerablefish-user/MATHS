@@ -5659,6 +5659,8 @@ static void song_editor_step_timing(int position_delta, int duration_delta)
     ui.redraw = 1u;
 }
 
+static void song_editor_structural_step(int delta);
+
 static void encoders_in(void)
 {
     int32_t e[NE];
