@@ -22,11 +22,16 @@ typedef struct {
     uint16_t last_cancelled;
 } song_event_player_t;
 
+/* Four records map to each bar, so no grid point can start more than four. */
+#define SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY 4u
+
 typedef struct {
     uint8_t opportunity;
     uint8_t anchor;
     uint8_t discontinuity;
     uint16_t started;
+    /* Flat project event-array indices, in ascending deterministic order. */
+    uint16_t started_indices[SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY];
     uint16_t completed;
     uint16_t skipped;
     uint16_t cancelled;

@@ -87,6 +87,9 @@ static void song_event_player_scan(song_event_player_t *player,
             ++result->skipped;
         } else if (start_index == current_index) {
             player->state[i] = SONG_EVENT_PLAYER_ACTIVE;
+            /* The project layout guarantees at most four records per bar. */
+            if (result->started < SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+                result->started_indices[result->started] = (uint16_t)i;
             ++result->started;
             /* Zero duration is treated as one grid unit, never as an instant. */
             if (current_index >= start_index + (event->duration ? event->duration : 1u)) {
