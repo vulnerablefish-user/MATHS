@@ -4253,6 +4253,7 @@ static int song_editor_save(void)
         if (saved) {
             song_editor_blueprint_dirty = 0u;
             song_editor_snapshot_blueprint();
+            song_editor_snapshot_page();
         }
         return saved;
     }
@@ -4324,6 +4325,7 @@ static int song_editor_save(void)
     app_say(title, detail);
     song_editor_blueprint_dirty = 0u;
     song_editor_snapshot_blueprint();
+    song_editor_snapshot_page();
     return 1;
 }
 
