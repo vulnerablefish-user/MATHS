@@ -341,6 +341,9 @@ static song_gesture_target_set_t song_runtime_ownership;
 static uint32_t song_runtime_generation;
 static int8_t song_runtime_slot = -1;
 static uint8_t song_runtime_armed;
+/* Stage 12B-2: project playback uses a local bar origin; the synth clock stays global. */
+static uint8_t song_runtime_playback;
+static uint32_t song_runtime_origin_bar;
 typedef char song_project_wire_fits_pbuf[(sizeof(pbuf) >= SONG_PROJECT_MAX_SIZE) ? 1 : -1];
 static uint32_t patch_obj(int slot)      /* a slot's store object: 1.0's 16 kept their numbers, Bluetooth's after them */
 {
@@ -1633,6 +1636,7 @@ static int song_runtime_activate(int slot)
     if (!song_runtime_generation)
         ++song_runtime_generation;
     song_runtime_armed = 0u;
+    song_runtime_playback = 0u;
     song_runtime_clear_midi_macro_claims();
     song_runtime_reset_components();
     song_runtime_slot = (int8_t)slot;
@@ -1645,6 +1649,7 @@ static int song_runtime_disarm(void)
     if (!song_runtime_cancel_pending())
         return 0;
     song_runtime_armed = 0u;
+    song_runtime_playback = 0u;
     song_runtime_clear_midi_macro_claims();
     song_runtime_reset_components();
     song_runtime_slot = -1;
@@ -1847,6 +1852,63 @@ static int song_runtime_restore_active_gesture(void)
     return 0;
 }
 
+/* Return the Blueprint's defined extent in bars (not the 96-bar storage capacity). */
+static uint8_t song_project_total_bars(const song_project_t *project)
+{
+    unsigned i;
+    unsigned end = 0u;
+    if (!project)
+        return 0u;
+    for (i = 0u; i < project->section_count; ++i) {
+        unsigned section_end = (unsigned)project->sections[i].start_bar +
+                               (unsigned)project->sections[i].length_bars;
+        if (section_end > end)
+            end = section_end;
+    }
+    if (end > SONG_PROJECT_MAX_BARS)
+        end = SONG_PROJECT_MAX_BARS;
+    return (uint8_t)end;
+}
+
+/* Start the selected project at its first bar, or preview the current editor page.
+ * The global synth clock is deliberately not reset; origin subtraction makes the
+ * project timeline local and prevents modulo wrap at the end of the arrangement. */
+static int song_runtime_play_start(uint8_t preview)
+{
+    /* Do not reset runtime ownership while a gesture is queued, active,
+       or awaiting restoration. Retry PLAY after cancellation is acknowledged. */
+    if (!song_runtime_cancel_pending())
+        return 0;
+
+    song_clock_snapshot_t clock;
+    uint8_t total_bars;
+    unsigned start_bar = 0u;
+
+    if (selected_project < 0 ||
+        slot_inventory_get((int)selected_project) != SLOT_SONG_PROJECT)
+        return 0;
+    total_bars = song_project_total_bars(&song_project_work);
+    if (!total_bars)
+        return 0;
+    if (preview) {
+        start_bar = (unsigned)song_editor_page * SONG_PROJECT_BARS_PER_PAGE;
+        if (start_bar >= total_bars)
+            return 0;
+    }
+    /* Each PLAY is a fresh performance pass: reset Director history and grid
+     * phase rather than carrying a previous run's local bar numbering forward. */
+    if (!song_runtime_activate((int)selected_project))
+        return 0;
+    song_clock_read(&clock);
+    song_runtime_origin_bar = clock.bar - (uint32_t)start_bar;
+    song_runtime_playback = 1u;
+    if (!cmd(C_TRANSPORT, 1u, 0u, 0.0f, 0)) {
+        song_runtime_playback = 0u;
+        return 0;
+    }
+    return 1;
+}
+
 /* Main-loop Stage 10E integration: one bounded candidate exercises the reusable
  * decision payload and execution boundary. Further gesture types are not yet enabled. */
 static void song_runtime_director_tick(void)
@@ -1883,6 +1945,24 @@ static void song_runtime_director_tick(void)
     memset(&candidate, 0, sizeof candidate);
 
     song_clock_read(&clock);
+    if (!song_runtime_playback)
+        return;
+    if (!clock.transport) {
+        if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+            song_runtime_cancel_active_gesture();
+        return;
+    }
+    {
+        uint32_t local_bar = clock.bar - song_runtime_origin_bar;
+        uint8_t total_bars = song_project_total_bars(&song_project_work);
+        if (!total_bars || local_bar >= total_bars) {
+            song_runtime_playback = 0u;
+            if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+                song_runtime_cancel_active_gesture();
+            (void)cmd(C_TRANSPORT, 0u, 0u, 0.0f, 0);
+            return;
+        }
+    }
     if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE &&
         (!clock.transport ||
          clock.discontinuity != song_runtime_gesture.discontinuity)) {
@@ -1900,8 +1980,8 @@ static void song_runtime_director_tick(void)
     input.new_project = (uint8_t)!song_runtime_director.initialized;
     input.transport_running = clock.transport;
     input.scene_busy = (uint8_t)(scene_busy != 0);
-    input.blueprint_bar = (uint8_t)(clock.bar % SONG_PROJECT_MAX_BARS);
-    input.absolute_bar = clock.bar;
+    input.blueprint_bar = (uint8_t)(clock.bar - song_runtime_origin_bar);
+    input.absolute_bar = input.blueprint_bar;
     input.phrase_index = pint(&S, P_RH_PHRASE);
     input.manual_scene_valid = 0u;
     input.manual_scene = 0u;
@@ -4102,6 +4182,13 @@ static void song_editor_go_page(uint8_t page)
 
 static void song_editor_exit(void)
 {
+    /* A running page preview already owns the runtime; otherwise re-arm the
+     * selected project so the next PLAY starts from the complete Blueprint. */
+    if (selected_project >= 0 &&
+        (!song_runtime_armed || song_runtime_slot != selected_project) &&
+        !song_runtime_activate((int)selected_project)) {
+        app_say("Project busy", "runtime not armed");
+    }
     song_editor_active = 0u;
     song_editor_structural_mode = 0u;
     song_editor_blueprint_dirty = 0u;
@@ -4472,6 +4559,16 @@ static void patch_load(int slot)
     if (type == SLOT_EMPTY || !patch_read(slot, &pbuf, 0)) {
         app_say("Empty", t);
         return;
+    }
+    /* A normal Patch load leaves Song Mode. Do not retain a stale project
+     * identity or let its Director act on the newly loaded patch. */
+    if (selected_project >= 0) {
+        if (!song_runtime_disarm()) {
+            app_say("Project busy", "patch load refused");
+            return;
+        }
+        selected_project = -1;
+        selected_project_source_slot = 0xFFu;
     }
     scenes_from(&pbuf);
     if (!load_from(&pbuf, 1))
@@ -5325,13 +5422,29 @@ static void buttons_in(uint32_t btn)
         ui.sel_pending = 0;
         ui.sel_used = 0;
     }
-    if (up >> B_PLAY & 1u) {                         /* PLAY tap: transport; long PLAY: performance keys */
+    if (up >> B_PLAY & 1u) {                         /* PLAY tap: Patch transport or Song Project playback */
         ui.scene_down_mask = 0;
-        if (song_editor_active) {
-            app_say("Audition", "available in next stage");
-        } else if (!ui.play_used && now - ui.play_t < 400u) {
-            cmd(C_TRANSPORT, !S.transport, 0, 0.0f, 0);
-            app_say("Sequencer", S.transport ? "Stopped" : "Running");
+        if (!ui.play_used && now - ui.play_t < 400u) {
+            song_clock_snapshot_t play_clock;
+            song_clock_read(&play_clock);
+            if (play_clock.transport) {
+                song_runtime_playback = 0u;
+                if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+                    song_runtime_cancel_active_gesture();
+                (void)song_runtime_cancel_pending();
+                (void)cmd(C_TRANSPORT, 0u, 0u, 0.0f, 0);
+                app_say("Sequencer", "Stopped");
+            } else if (selected_project >= 0) {
+                if (song_runtime_play_start(song_editor_active)) {
+                    app_say(song_editor_active ? "Project preview" : "Song Project",
+                            song_editor_active ? "Page start" : "From bar 1");
+                } else {
+                    app_say("Project", "cannot start here");
+                }
+            } else {
+                (void)cmd(C_TRANSPORT, 1u, 0u, 0.0f, 0);
+                app_say("Sequencer", "Running");
+            }
         }
         ui.play_t = 0;
         ui.redraw = 1;
