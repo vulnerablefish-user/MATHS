@@ -1635,6 +1635,16 @@ static void song_runtime_reset_components(void)
     memset(&song_runtime_ownership, 0, sizeof song_runtime_ownership);
 }
 
+/* Saved projects identify runtime by project slot; an unsaved Blueprint uses its source patch slot. */
+static int song_runtime_identity_slot(void)
+{
+    if (selected_project >= 0)
+        return (int)selected_project;
+    if (playback_mode == PLAY_MODE_SONG && selected_project_source_slot < N_PATCH)
+        return (int)selected_project_source_slot;
+    return -1;
+}
+
 /* Explicit selection/creation is the only project-identity activation signal. */
 static int song_runtime_activate(int slot)
 {
@@ -1836,8 +1846,8 @@ static int song_runtime_restore_active_gesture(void)
         (void)song_runtime_process_audio_ack();
         return song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING;
     }
-    if (!song_runtime_armed || selected_project < 0 ||
-        selected_project != song_runtime_slot ||
+    if (!song_runtime_armed || song_runtime_identity_slot() < 0 ||
+        song_runtime_identity_slot() != song_runtime_slot ||
         song_runtime_gesture.project_generation != song_runtime_generation ||
         !song_runtime_gesture.owns_target ||
         song_runtime_gesture.target_param_id != P_FLT_CUT) {
@@ -1896,9 +1906,14 @@ static int song_runtime_play_start(uint8_t preview)
     uint8_t total_bars;
     unsigned start_bar = 0u;
 
-    if (selected_project < 0 ||
-        slot_inventory_get((int)selected_project) != SLOT_SONG_PROJECT)
+    if (playback_mode != PLAY_MODE_SONG)
         return 0;
+    if (selected_project >= 0) {
+        if (slot_inventory_get((int)selected_project) != SLOT_SONG_PROJECT)
+            return 0;
+    } else if (selected_project_source_slot >= N_PATCH) {
+        return 0;
+    }
     total_bars = song_project_total_bars(&song_project_work);
     if (!total_bars)
         return 0;
@@ -1909,7 +1924,7 @@ static int song_runtime_play_start(uint8_t preview)
     }
     /* Each PLAY is a fresh performance pass: reset Director history and grid
      * phase rather than carrying a previous run's local bar numbering forward. */
-    if (!song_runtime_activate((int)selected_project))
+    if (!song_runtime_activate(song_runtime_identity_slot()))
         return 0;
     song_clock_read(&clock);
     song_runtime_origin_bar = clock.bar - (uint32_t)start_bar;
@@ -1942,8 +1957,8 @@ static void song_runtime_director_tick(void)
         (void)song_runtime_restore_active_gesture();
         return;
     }
-    if (!song_runtime_armed || selected_project < 0 ||
-        selected_project != song_runtime_slot)
+    if (!song_runtime_armed || song_runtime_identity_slot() < 0 ||
+        song_runtime_identity_slot() != song_runtime_slot)
         return;
 
     (void)song_runtime_process_audio_ack();
@@ -4606,17 +4621,15 @@ static void patch_load(int slot)
     }
     /* A normal Patch load leaves Song Mode. Do not retain a stale project
      * identity or let its Director act on the newly loaded patch. */
-    if (selected_project >= 0) {
+    if (playback_mode == PLAY_MODE_SONG || selected_project >= 0 || song_runtime_armed) {
         if (!song_runtime_disarm()) {
             app_say("Project busy", "patch load refused");
             return;
         }
-        selected_project = -1;
-        selected_project_source_slot = 0xFFu;
     }
-    scenes_from(&pbuf);
     if (!load_from(&pbuf, 1))
         return;
+    scenes_from(&pbuf);
     playback_mode = PLAY_MODE_PATCH;
     selected_project = -1;
     selected_project_source_slot = 0xFFu;
@@ -4690,7 +4703,7 @@ static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t
     }
     scene_redraw_pending = 1; /* wait for C_SCENE to apply the macros before refreshing either view */
     scene_cur = (uint8_t)scene_id;
-    if (manual && song_runtime_playback && selected_project >= 0) {
+    if (manual && song_runtime_playback && playback_mode == PLAY_MODE_SONG) {
         song_runtime_manual_scene = (uint8_t)scene_id;
         song_runtime_manual_scene_pending = 1u;
         /* A direct player choice supersedes an unstarted automatic recall. */
@@ -4952,7 +4965,15 @@ static void keys_in(uint32_t keys)
     for (k = 0; k < NKEYS; k++) {
         uint32_t bit = 1u << k;
         if ((keys & bit) && !(ui.keys & bit)) {
-            /* The editor owns key-downs: white keys toggle slots; all other keys are ignored. */
+            if (mod_play) {                         /* PLAY held: performance keys on every page */
+                int pk = perf_key_of(k);
+                ui.play_used = 1;
+                if (pk < PK_NONE)
+                    ui.play_perf_keys |= (uint16_t)(1u << pk);
+                perf_key(pk, 1);
+                continue;
+            }
+            /* The editor owns ordinary key-downs: white keys toggle slots; all other keys are ignored. */
             if (song_editor_active) {
                 if (!song_editor_prompt && !song_editor_structural_mode)
                     song_editor_toggle_key(k);
@@ -4993,14 +5014,6 @@ static void keys_in(uint32_t keys)
                     ui.redraw = 1;
                 }
                 /* The whole keyboard is reserved while the LFO route page is active. */
-                continue;
-            }
-            if (mod_play) {                         /* PLAY held: the performance keys */
-                int pk = perf_key_of(k);
-                ui.play_used = 1;
-                if (pk < PK_NONE)
-                    ui.play_perf_keys |= (uint16_t)(1u << pk);
-                perf_key(pk, 1);
                 continue;
             }
             if (mod_save && mod_home && ui.page == PG_PATCH && k < 16u) {
@@ -5495,7 +5508,7 @@ static void buttons_in(uint32_t btn)
                 (void)song_runtime_cancel_pending();
                 (void)cmd(C_TRANSPORT, 0u, 0u, 0.0f, 0);
                 app_say("Sequencer", "Stopped");
-            } else if (selected_project >= 0) {
+            } else if (playback_mode == PLAY_MODE_SONG) {
                 if (song_runtime_play_start(song_editor_active)) {
                     app_say(song_editor_active ? "Project preview" : "Song Project",
                             song_editor_active ? "Page start" : "From bar 1");
@@ -7883,7 +7896,7 @@ static void draw_lfo_routes_map(void)  /* same list over the full-height map are
 
 static int perf_map_shown(void)
 {
-    return !song_editor_active && ui.page == PG_HOME && (ui.btn >> B_PLAY & 1u) && ui.play_t && plat_ms() - ui.play_t > 150u;
+    return (ui.btn >> B_PLAY & 1u) && ui.play_t && plat_ms() - ui.play_t > 150u;
 }
 
 static void draw_song_editor_structure_main(void)
@@ -8025,12 +8038,12 @@ static void draw_song_editor_main(void)
 
 static void draw_main(void)
 {
-    if (song_editor_active)
+    if (perf_map_shown())
+        draw_perf_map();
+    else if (song_editor_active)
         draw_song_editor_main();
     else if (lfo_overlay_shown() && !ui.map_view)
         draw_lfo_routes();
-    else if (perf_map_shown())
-        draw_perf_map();
     else if (ui.page == PG_HOME)
         draw_home();
     else if (ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_LOAD)
