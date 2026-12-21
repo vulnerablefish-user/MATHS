@@ -269,6 +269,16 @@ static uint8_t song_editor_home_chord_latched;
 /* Stage 11 G0: structural mode is transient editor state, never project data. */
 static uint8_t song_editor_structural_mode;
 static uint8_t song_editor_blueprint_dirty;
+/* G2 rollback is Blueprint-only; event edits are intentionally excluded. */
+static struct {
+    uint32_t revision;
+    uint32_t blueprint_revision;
+    uint8_t page_count;
+    uint8_t section_count;
+    song_project_section_t sections[SONG_PROJECT_MAX_SECTIONS];
+    song_project_page_t pages[SONG_PROJECT_MAX_PAGES];
+} song_editor_blueprint_snapshot;
+static uint8_t song_editor_structural_op; /* 0 scene, 1 repeat */
 /* Stage 11E: page-scoped recovery state; one 16-event snapshot, not a second project. */
 static song_project_event_t song_editor_page_snapshot[SONG_PROJECT_EVENTS_PER_PAGE];
 static uint8_t song_editor_prompt; /* 0 none, 1 page navigation, 2 editor exit */
@@ -3814,6 +3824,7 @@ static void song_editor_enter(void)
     song_editor_active = 1u;
     song_editor_structural_mode = 0u;
     song_editor_blueprint_dirty = 0u;
+    song_editor_structural_op = 0u;
     ui.map_view = 0u;
     ui.perf_mode = 0u;
     ui.redraw = 1u;
@@ -4033,6 +4044,31 @@ static void song_editor_sync_cursor(void);
 
 /* Snapshot only the visible page. The prompt prevents leaving a dirty page
  * without either saving the project or restoring exactly these 16 records. */
+static void song_editor_snapshot_blueprint(void)
+{
+    song_editor_blueprint_snapshot.revision = song_project_work.revision;
+    song_editor_blueprint_snapshot.blueprint_revision = song_project_work.blueprint_revision;
+    song_editor_blueprint_snapshot.page_count = song_project_work.page_count;
+    song_editor_blueprint_snapshot.section_count = song_project_work.section_count;
+    memcpy(song_editor_blueprint_snapshot.sections, song_project_work.sections,
+           sizeof song_editor_blueprint_snapshot.sections);
+    memcpy(song_editor_blueprint_snapshot.pages, song_project_work.pages,
+           sizeof song_editor_blueprint_snapshot.pages);
+}
+
+static void song_editor_restore_blueprint(void)
+{
+    song_project_work.revision = song_editor_blueprint_snapshot.revision;
+    song_project_work.blueprint_revision = song_editor_blueprint_snapshot.blueprint_revision;
+    song_project_work.page_count = song_editor_blueprint_snapshot.page_count;
+    song_project_work.section_count = song_editor_blueprint_snapshot.section_count;
+    memcpy(song_project_work.sections, song_editor_blueprint_snapshot.sections,
+           sizeof song_editor_blueprint_snapshot.sections);
+    memcpy(song_project_work.pages, song_editor_blueprint_snapshot.pages,
+           sizeof song_editor_blueprint_snapshot.pages);
+    song_editor_blueprint_dirty = 0u;
+}
+
 static void song_editor_snapshot_page(void)
 {
     unsigned first = (unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE;
@@ -4086,9 +4122,7 @@ static void song_editor_prompt_action(unsigned action)
             if (!song_editor_save()) return;
             song_editor_blueprint_dirty = 0u;
         } else {
-            /* G0 has no Blueprint mutators yet. G2 must add rollback before
-             * enabling mutations that set this dirty flag. */
-            song_editor_blueprint_dirty = 0u;
+            song_editor_restore_blueprint();
         }
         song_editor_structural_mode = 0u;
         song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
@@ -4203,8 +4237,14 @@ static int song_editor_save(void)
         app_say("Invalid Blueprint", "save refused"); return 0;
     }
 
-    if (selected_project >= 0)
-        return song_project_save((int)selected_project);
+    if (selected_project >= 0) {
+        int saved = song_project_save((int)selected_project);
+        if (saved) {
+            song_editor_blueprint_dirty = 0u;
+            song_editor_snapshot_blueprint();
+        }
+        return saved;
+    }
 
     /* Inventory classification is authoritative only when it says EMPTY;
        independently require the platform status to agree. UNKNOWN fails closed. */
@@ -4272,6 +4312,7 @@ static int song_editor_save(void)
     ui.redraw = 1u;
     app_say(title, detail);
     song_editor_blueprint_dirty = 0u;
+    song_editor_snapshot_blueprint();
     return 1;
 }
 
@@ -4383,8 +4424,9 @@ static void patch_load(int slot)
             song_editor_snapshot_page();
             song_editor_sync_cursor();
             song_editor_active = 1u;
-    song_editor_structural_mode = 0u;
-    song_editor_blueprint_dirty = 0u;
+            song_editor_structural_mode = 0u;
+            song_editor_blueprint_dirty = 0u;
+            song_editor_structural_op = 0u;
             song_editor_home_chord_latched = 1u;
             ui.map_view = 0u;
             ui.perf_mode = 0u;
@@ -5056,8 +5098,10 @@ static void buttons_in(uint32_t btn)
                         app_say("Event Editor", "");
                     }
                 } else {
+                    song_editor_snapshot_blueprint();
+                    song_editor_structural_op = 0u;
                     song_editor_structural_mode = 1u;
-                    app_say("Structural Editor", "EDIT return to events");
+                    app_say("Structural Editor", "K1 operation / K2 value");
                 }
                 ui.redraw = 1u;
                 break;
@@ -5632,10 +5676,17 @@ static void encoders_in(void)
             song_editor_sync_cursor();
             ui.redraw = 1u;
         }
-        /* G0 structural mode retains SELECT navigation but reserves the other
-         * encoders for the structural controls introduced in later patches. */
-        if (song_editor_structural_mode)
+        /* G2: K1 selects Scene/Repeat; K2 edits the selected section value. */
+        if (song_editor_structural_mode) {
+            if (e[EN_K1]) {
+                int op = ((int)song_editor_structural_op + e[EN_K1]) % 2;
+                if (op < 0) op += 2;
+                song_editor_structural_op = (uint8_t)op;
+                ui.redraw = 1u;
+            }
+            if (e[EN_K2]) song_editor_structural_step(e[EN_K2]);
             return;
+        }
         /* PRESET/ALGO edit timing; K1/K2 browse the dictionary; K3/K4 edit parameters. */
         if (e[EN_PRESET] || e[EN_ALGO])
             song_editor_step_timing(e[EN_PRESET], e[EN_ALGO]);
@@ -6027,6 +6078,79 @@ static unsigned song_editor_selected_bar(void)
 {
     return (unsigned)song_editor_page * SONG_PROJECT_BARS_PER_PAGE +
            (unsigned)song_editor_selected / 4u;
+}
+
+static int song_editor_selected_section(void)
+{
+    return song_editor_section_for_bar(song_editor_selected_bar());
+}
+
+/* Other section indices in ascending order, followed by No Repeat. */
+static uint8_t song_editor_repeat_option(uint8_t section, unsigned option)
+{
+    unsigned i, seen = 0u;
+    for (i = 0u; i < song_project_work.section_count; ++i) {
+        if (i == section) continue;
+        if (seen++ == option) return (uint8_t)i;
+    }
+    return SONG_PROJECT_NO_REPEAT;
+}
+
+static void song_editor_structural_step(int delta)
+{
+    int section_index = song_editor_selected_section();
+    song_project_section_t *section;
+    uint8_t scene, repeat_ref;
+    unsigned option, count, next;
+    int i;
+    if (section_index < 0 || !delta) return;
+    section = &song_project_work.sections[section_index];
+    scene = section->scene;
+    repeat_ref = section->repeat_ref;
+
+    if (song_editor_structural_op == 0u) {
+        int value = ((int)scene + delta) % 4;
+        if (value < 0) value += 4;
+        scene = (uint8_t)value;
+    } else {
+        count = song_project_work.section_count;
+        if (count < 2u) return;
+        option = count - 1u; /* No Repeat */
+        for (i = 0; i < (int)count - 1; ++i) {
+            if (song_editor_repeat_option((uint8_t)section_index, (unsigned)i) == repeat_ref) {
+                option = (unsigned)i;
+                break;
+            }
+        }
+        {
+            int wrapped = ((int)option + delta) % (int)count;
+            if (wrapped < 0) wrapped += (int)count;
+            next = (unsigned)wrapped;
+        }
+        repeat_ref = song_editor_repeat_option((uint8_t)section_index, next);
+    }
+
+    if (scene == section->scene && repeat_ref == section->repeat_ref) return;
+    if (!song_blueprint_set_section(&song_project_work, (uint8_t)section_index,
+                                    scene, section->role, section->objectives,
+                                    section->flags, repeat_ref)) {
+        app_say("Blueprint edit refused", "validation failed");
+        return;
+    }
+    song_editor_blueprint_dirty = 1u;
+    ui.redraw = 1u;
+    if (song_editor_structural_op == 0u) {
+        app_say("Section scene", scene == 0u ? "Scene 1" :
+                scene == 1u ? "Scene 2" : scene == 2u ? "Scene 3" : "Scene 4");
+    } else if (repeat_ref == SONG_PROJECT_NO_REPEAT) {
+        app_say("Section repeat", "No Repeat");
+    } else {
+        char detail[24], number[8];
+        int_text((int32_t)repeat_ref + 1, number);
+        text_cpy(detail, "Section ", sizeof detail);
+        text_cat(detail, number);
+        app_say("Section repeat", detail);
+    }
 }
 
 static void draw_song_editor_timeline(void)
@@ -7120,10 +7244,32 @@ static void draw_footer(void)
         return;
     }
     if (song_editor_active && song_editor_structural_mode) {
-        cv_text(4, 3, &FONT_B, "STRUCTURAL EDITOR", C_WHITE);
-        cv_text(4, 19, &FONT_XS, "SELECT  Browse slots / bars", C_GRAY);
-        cv_text(4, 35, &FONT_XS, "OCT- / OCT+  Browse pages", C_GRAY);
-        cv_text(4, 49, &FONT_XS, "EDIT  Return to event editor", C_HI);
+        int section_index = song_editor_selected_section();
+        char value[40], number[8];
+        cv_text(4, 2, &FONT_B, "STRUCTURAL EDITOR", C_WHITE);
+        if (section_index >= 0) {
+            const song_project_section_t *section =
+                &song_project_work.sections[section_index];
+            if (song_editor_structural_op == 0u) {
+                text_cpy(value, "Scene ", sizeof value);
+                int_text((int32_t)section->scene + 1, number);
+                text_cat(value, number);
+            } else if (section->repeat_ref == SONG_PROJECT_NO_REPEAT) {
+                text_cpy(value, "No Repeat", sizeof value);
+            } else {
+                text_cpy(value, "Repeat: Section ", sizeof value);
+                int_text((int32_t)section->repeat_ref + 1, number);
+                text_cat(value, number);
+            }
+            clip_text(4, 15, 232, &FONT_XS,
+                      song_editor_structural_op == 0u ? "K1 Operation: Scene" :
+                      "K1 Operation: Repeat", C_WHITE);
+            clip_text(4, 28, 232, &FONT_XS, value, C_HI);
+        } else {
+            cv_text(4, 15, &FONT_XS, "No section at selected bar", C_AMB);
+        }
+        cv_text(4, 40, &FONT_XS, "K2 Change value   SELECT Browse", C_GRAY);
+        cv_text(4, 52, &FONT_XS, "OCT+/- Pages   EDIT Return", C_GRAY);
         cv_blit(0, 180);
         return;
     }
