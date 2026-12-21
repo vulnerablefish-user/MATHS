@@ -316,6 +316,26 @@ typedef struct {
     float last_sent;
 } song_authored_filter_runtime_t;
 static song_authored_filter_runtime_t song_runtime_authored_filter;
+/* Stage 12D-4: Delay throw owns Send and Time independently until a section
+ * handoff or player edit. The ramp ends at duration; the values then hold. */
+typedef struct {
+    uint8_t active;
+    uint8_t ramping;
+    uint8_t owns_send;
+    uint8_t owns_time;
+    uint16_t event_index;
+    uint32_t project_generation;
+    uint32_t discontinuity;
+    uint32_t start_index;
+    uint16_t duration;
+    float start_send;
+    float target_send;
+    float last_send;
+    float start_time;
+    float target_time;
+    float last_time;
+} song_authored_delay_runtime_t;
+static song_authored_delay_runtime_t song_runtime_authored_delay;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
 
@@ -1507,6 +1527,16 @@ static inline void song_runtime_claim_param(unsigned id)
      * The queued manual C_PARAM follows any earlier event command in FIFO order. */
     if (id == (unsigned)P_FLT_CUT)
         song_runtime_authored_filter.active = 0u;
+    if (id == (unsigned)P_DL_SEND) {
+        song_runtime_authored_delay.owns_send = 0u;
+        if (!song_runtime_authored_delay.owns_time)
+            song_runtime_authored_delay.active = 0u;
+    }
+    if (id == (unsigned)P_DL_TIME) {
+        song_runtime_authored_delay.owns_time = 0u;
+        if (!song_runtime_authored_delay.owns_send)
+            song_runtime_authored_delay.active = 0u;
+    }
     /* A successful player edit is authoritative immediately, including while a
      * temporary Song Mode gesture is waiting for its restoration path. */
     if (id == song_runtime_gesture.target_param_id &&
@@ -1653,6 +1683,7 @@ static void song_runtime_reset_components(void)
     song_grid_init(&song_runtime_grid);
     song_event_player_init(&song_runtime_event_player);
     memset(&song_runtime_authored_filter, 0, sizeof song_runtime_authored_filter);
+    memset(&song_runtime_authored_delay, 0, sizeof song_runtime_authored_delay);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
     memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
@@ -1779,6 +1810,163 @@ static void song_runtime_authored_filter_update(
             runtime->last_sent = current_value;
         }
     }
+}
+
+
+/* Stage 12D-4: Event 43 Delay throw. Both parameters are absolute normalized
+ * targets. Each unclaimed parameter ramps from its captured value to its target
+ * over the event duration, then holds until a section handoff or manual edit.
+ * Section scene recall is authoritative: the handoff clears this runtime before
+ * recall, and this executor never queues a return value over the incoming scene. */
+static void song_runtime_authored_delay_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint32_t local_bar,
+    uint8_t allow_start)
+{
+    unsigned i, count;
+    float tau, progress, send_value, time_value;
+    song_authored_delay_runtime_t *runtime = &song_runtime_authored_delay;
+
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
+        runtime->project_generation != song_runtime_generation ||
+        runtime->discontinuity != clock->discontinuity) {
+        if (runtime->active)
+            memset(runtime, 0, sizeof *runtime);
+        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+            return;
+    }
+
+    if (runtime->active) {
+        uint8_t state = song_event_player_state(&song_runtime_event_player,
+                                                runtime->event_index);
+        if (state != SONG_EVENT_PLAYER_ACTIVE) {
+            if (state == SONG_EVENT_PLAYER_COMPLETE && runtime->ramping) {
+                if (runtime->owns_send &&
+                    ((runtime->target_send - S.target[P_DL_SEND] > 0.0015f) ||
+                     (S.target[P_DL_SEND] - runtime->target_send > 0.0015f))) {
+                    if (cmd(C_PARAM, 0u, P_DL_SEND, runtime->target_send, 0u))
+                        S.target[P_DL_SEND] = runtime->target_send;
+                }
+                if (runtime->owns_time &&
+                    ((runtime->target_time - S.target[P_DL_TIME] > 0.0015f) ||
+                     (S.target[P_DL_TIME] - runtime->target_time > 0.0015f))) {
+                    if (cmd(C_PARAM, 0u, P_DL_TIME, runtime->target_time, 0u))
+                        S.target[P_DL_TIME] = runtime->target_time;
+                }
+                runtime->ramping = 0u;
+                /* The completed throw now simply holds its values. Release the
+                 * executor slot so a later Event 43 in this section can capture
+                 * those held values and begin a new throw. */
+                runtime->active = 0u;
+            } else if (state == SONG_EVENT_PLAYER_COMPLETE) {
+                /* A completed, non-ramping throw is already holding its target. */
+                runtime->active = 0u;
+            } else {
+                memset(runtime, 0, sizeof *runtime);
+            }
+        }
+    }
+
+    /* At most one Event 43 starts per opportunity. Other simultaneous records
+     * remain player-tracked but inert until their executor is implemented. */
+    if (!runtime->active && event_result && event_result->started &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        !song_runtime_scheduler.pending) {
+        count = event_result->started;
+        if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+            count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+        for (i = 0u; i < count; ++i) {
+            unsigned index = event_result->started_indices[i];
+            const song_project_event_t *event;
+            const song_event_definition_t *definition;
+            uint32_t start_index;
+            uint8_t own_send, own_time;
+            if (index >= SONG_PROJECT_MAX_EVENTS)
+                continue;
+            event = &song_project_work.events[index];
+            if (event->type != 43u ||
+                song_event_player_state(&song_runtime_event_player, index) !=
+                    SONG_EVENT_PLAYER_ACTIVE)
+                continue;
+            definition = song_event_definition(event->type);
+            if (!definition || definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
+                definition->boundary != SONG_EVENT_BOUNDARY_SECTION ||
+                event->position >= 16u ||
+                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+                continue;
+            own_send = (uint8_t)!song_runtime_has_param(P_DL_SEND);
+            own_time = (uint8_t)!song_runtime_has_param(P_DL_TIME);
+            if (!own_send && !own_time)
+                continue;
+            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
+                           SONG_PROJECT_BARS_PER_PAGE +
+                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
+                          event->position;
+            memset(runtime, 0, sizeof *runtime);
+            runtime->active = 1u;
+            runtime->ramping = 1u;
+            runtime->owns_send = own_send;
+            runtime->owns_time = own_time;
+            runtime->event_index = (uint16_t)index;
+            runtime->project_generation = song_runtime_generation;
+            runtime->discontinuity = clock->discontinuity;
+            runtime->start_index = start_index;
+            runtime->duration = event->duration ? event->duration : 1u;
+            runtime->start_send = fm_clampf(S.target[P_DL_SEND], 0.0f, 1.0f);
+            runtime->target_send = (float)event->param_a * (1.0f / 127.0f);
+            runtime->last_send = runtime->start_send;
+            runtime->start_time = fm_clampf(S.target[P_DL_TIME], 0.0f, 1.0f);
+            runtime->target_time = (float)event->param_b * (1.0f / 127.0f);
+            runtime->last_time = runtime->start_time;
+            break;
+        }
+    }
+
+    if (!runtime->active || !runtime->ramping ||
+        runtime->project_generation != song_runtime_generation ||
+        runtime->discontinuity != clock->discontinuity ||
+        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
+            SONG_EVENT_PLAYER_ACTIVE)
+        return;
+
+    tau = clock->tau;
+    if (!(tau >= 0.0f)) tau = 0.0f;
+    if (tau >= 1.0f) tau = 0.99999994f;
+    progress = ((float)(local_bar * 16u) + tau * 16.0f -
+                (float)runtime->start_index) / (float)runtime->duration;
+    if (progress < 0.0f) progress = 0.0f;
+    if (progress > 1.0f) progress = 1.0f;
+
+    if (runtime->owns_send) {
+        send_value = runtime->start_send +
+                     (runtime->target_send - runtime->start_send) * progress;
+        if ((send_value - runtime->last_send > 0.0015f) ||
+            (runtime->last_send - send_value > 0.0015f)) {
+            if (cmd(C_PARAM, 0u, P_DL_SEND, send_value, 0u)) {
+                S.target[P_DL_SEND] = send_value;
+                runtime->last_send = send_value;
+            }
+        }
+    }
+    if (runtime->owns_time) {
+        time_value = runtime->start_time +
+                     (runtime->target_time - runtime->start_time) * progress;
+        if ((time_value - runtime->last_time > 0.0015f) ||
+            (runtime->last_time - time_value > 0.0015f)) {
+            if (cmd(C_PARAM, 0u, P_DL_TIME, time_value, 0u)) {
+                S.target[P_DL_TIME] = time_value;
+                runtime->last_time = time_value;
+            }
+        }
+    }
+}
+
+/* The incoming section owns its scene values. Relinquish both event-owned
+ * parameters before scene_recall_apply() builds the incoming morph buffers. */
+static void song_runtime_authored_delay_section_handoff(void)
+{
+    memset(&song_runtime_authored_delay, 0, sizeof song_runtime_authored_delay);
 }
 
 
@@ -2138,6 +2326,7 @@ static void song_runtime_director_tick(void)
             song_project_total_bars(&song_project_work), 0u, 0u,
             clock.discontinuity, 0u, &event_result);
         song_runtime_authored_filter_update(&event_result, &clock, 0u, 0u, 0u);
+        song_runtime_authored_delay_update(&event_result, &clock, 0u, 0u);
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
         return;
@@ -2151,6 +2340,7 @@ static void song_runtime_director_tick(void)
                 &song_project_work, 0u, total_bars, local_bar, 0u,
                 clock.discontinuity, 0u, &event_result);
             song_runtime_authored_filter_update(&event_result, &clock, local_bar, 0u, 0u);
+            song_runtime_authored_delay_update(&event_result, &clock, local_bar, 0u);
             song_runtime_playback = 0u;
             if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
                 song_runtime_cancel_active_gesture();
@@ -2186,6 +2376,7 @@ static void song_runtime_director_tick(void)
             grid.opportunity, &event_result);
         song_runtime_authored_filter_update(&event_result, &clock, local_bar,
                                              (uint8_t)event_position, 1u);
+        song_runtime_authored_delay_update(&event_result, &clock, local_bar, 1u);
     }
 
     input.project = &song_project_work;
@@ -2232,6 +2423,11 @@ static void song_runtime_director_tick(void)
         song_runtime_manual_scene_pending = 0u;
     /* A manual recall on the boundary already performed the scene change;
        otherwise queue the Blueprint scene for execution below. */
+    if (prepared.section_valid && prepared.section.entered) {
+        /* The incoming section (and its Scene recall, if present) takes priority
+         * over any held Delay throw. Never restore the previous section's values. */
+        song_runtime_authored_delay_section_handoff();
+    }
     if (prepared.section_valid && prepared.section.entered &&
         !input.manual_scene_valid) {
         song_runtime_pending_scene = prepared.section.scene;
