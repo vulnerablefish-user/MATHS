@@ -5923,6 +5923,55 @@ static void draw_battery(int32_t xr, int b)
         cv_rect(x0 + 2 + i * 4, y + 2, 3, 5, c);
 }
 
+/* The timeline uses the stored role of the section active at each page's
+ * first bar. Section boundaries may fall inside a four-bar page. */
+static uint16_t song_editor_role_colour(uint8_t role)
+{
+    switch (role) {
+    case SONG_PLANNER_ROLE_INTRO:
+    case SONG_PLANNER_ROLE_OUTRO:
+        return C_GRAY;
+
+    case SONG_PLANNER_ROLE_ESTABLISHMENT:
+    case SONG_PLANNER_ROLE_DEVELOPMENT:
+    case SONG_PLANNER_ROLE_RESOLUTION:
+        return C_AMB;
+
+    case SONG_PLANNER_ROLE_BUILD:
+    case SONG_PLANNER_ROLE_BREAKDOWN:
+        return C_HI;
+
+    case SONG_PLANNER_ROLE_PEAK:
+        return C_WHITE;
+
+    default:
+        return C_GRAY;
+    }
+}
+
+static void draw_song_editor_timeline(void)
+{
+    unsigned page;
+
+    /* 24 blocks: 8 px each, with 2 px between blocks (240 px total).
+     * Each block contains four 2 px bar positions. The black 2x2 marker
+     * denotes bar 1 while stopped in the editor. */
+    for (page = 0u; page < SONG_PROJECT_MAX_PAGES; ++page) {
+        int x = 1 + (int)page * 10;
+        uint16_t colour = song_editor_role_colour(
+            song_project_work.pages[page].role);
+
+        cv_rect(x, 28, 8, 6, colour);
+        cv_rect(x + 2, 28, 1, 6, C_BLACK);
+        cv_rect(x + 4, 28, 1, 6, C_BLACK);
+        cv_rect(x + 6, 28, 1, 6, C_BLACK);
+    }
+
+    /* Playback tracking is Stage 12. Until then, stopped editor position
+     * is the first bar of the currently displayed four-bar page. */
+    cv_rect(1 + (int)song_editor_page * 10, 30, 2, 2, C_BLACK);
+}
+
 static void draw_header(void)
 {
     uint32_t now = plat_ms();
@@ -5930,14 +5979,24 @@ static void draw_header(void)
     int32_t x;
     cv_begin(240, 36, C_BLACK);
     if (song_editor_active) {
-        char source_name[8], page_text[16];
+        char source_name[8], project_name[8], page_text[16];
         int_text((int32_t)song_editor_page + 1, page_text);
         slot_name(song_editor_source_slot, source_name);
+        if (selected_project >= 0 &&
+            slot_inventory_get((int)selected_project) == SLOT_SONG_PROJECT)
+            slot_name((int)selected_project, project_name);
+        else {
+            project_name[0] = 'N';
+            project_name[1] = 'E';
+            project_name[2] = 'W';
+            project_name[3] = 0;
+        }
         x = cv_text(6, 7, &FONT_B, source_name, C_WHITE);
-        x = cv_text(x + 7, 7, &FONT_B, "SONG", C_HI);
+        x = cv_text(x + 7, 7, &FONT_B, project_name, C_HI);
         clip_text(x + 8, 7, 78, &FONT_T, STYLE_N[S.style % NUM_STYLES], C_GRAY);
         rtext(234, 7, &FONT_B, page_text, C_WHITE);
         rtext(212, 22, &FONT_T, "/ 24", C_GRAY);
+        draw_song_editor_timeline();
         value_text(P_TEMPO, norm_of(P_TEMPO), t, sizeof t);
         t[3] = 0;
         if (t[2] == ' ') t[2] = 0;
@@ -6215,24 +6274,25 @@ static void draw_macro_knob(int32_t cx, float value, float mod,
         }
     }
 
-    /* Thin circular outline around the black centre. */
-    for (j = 0; j < 16; j++) {
-        int32_t x0 = (rx[j] * 10) / 16;
-        int32_t y0 = (ry[j] * 10) / 16;
-        int32_t x1 = (rx[j + 1] * 10) / 16;
-        int32_t y1 = (ry[j + 1] * 10) / 16;
-
-        cv_line(cx + x0, cy + y0, cx + x1, cy + y1, C_HI);
-        cv_line(cx - x0, cy + y0, cx - x1, cy + y1, C_HI);
-    }
-
-    /* Bright pointer follows the actual macro value. */
+    /* Tall, narrow triangular pointer follows the actual macro value. */
     dx = (value < 0.0f ? -rx[steps] : rx[steps]);
     dy = ry[steps];
-    px = cx + (dx * 9) / 16;
-    py = cy + (dy * 9) / 16;
-    cv_line(cx, cy, px, py, active);
-    cv_rect(px - 1, py - 1, 3, 3, active);
+    px = cx + (dx * 11) / 16;
+    py = cy + (dy * 11) / 16;
+    {
+        int32_t bx = cx + (dx * 5) / 16;
+        int32_t by = cy + (dy * 5) / 16;
+        int32_t ox = (-dy * 2) / 16;
+        int32_t oy = ( dx * 2) / 16;
+        int32_t lx = bx + ox;
+        int32_t ly = by + oy;
+        int32_t rxp = bx - ox;
+        int32_t ryp = by - oy;
+
+        cv_line(px, py, lx, ly, active);
+        cv_line(px, py, rxp, ryp, active);
+        cv_line(lx, ly, rxp, ryp, active);
+    }
 
     /* Independent white modulation marker on the outer ring. */
     if (mod - value > 0.01f || value - mod > 0.01f) {
