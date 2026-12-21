@@ -5953,18 +5953,14 @@ static void draw_song_editor_timeline(void)
 {
     unsigned page;
 
-    /* 24 blocks: 8 px each, with 2 px between blocks (240 px total).
-     * Each block contains four 2 px bar positions. The black 2x2 marker
-     * denotes bar 1 while stopped in the editor. */
+    /* 24 simple role blocks: 8 px each, with 2 px between blocks
+     * (240 px total). The black 2x2 marker denotes bar 1 while stopped. */
     for (page = 0u; page < SONG_PROJECT_MAX_PAGES; ++page) {
         int x = 1 + (int)page * 10;
         uint16_t colour = song_editor_role_colour(
             song_project_work.pages[page].role);
 
         cv_rect(x, 28, 8, 6, colour);
-        cv_rect(x + 2, 28, 1, 6, C_BLACK);
-        cv_rect(x + 4, 28, 1, 6, C_BLACK);
-        cv_rect(x + 6, 28, 1, 6, C_BLACK);
     }
 
     /* Playback tracking is Stage 12. Until then, stopped editor position
