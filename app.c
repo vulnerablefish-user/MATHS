@@ -7990,6 +7990,12 @@ static void draw_song_editor_main(void)
     for (band_ = 0; band_ < 144; band_ += SMALL_BAND) {
         cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
         for (col = 0; col < 4; ++col) {
+            /* Each column is one bar; all four slots inherit that bar's Blueprint scene. */
+            int section_index = song_editor_section_for_bar(
+                (unsigned)song_editor_page * SONG_PROJECT_BARS_PER_PAGE + (unsigned)col);
+            int scene_id = section_index >= 0 ?
+                (int)song_project_work.sections[section_index].scene : -1;
+
             for (row = 0; row < 4; ++row) {
                 int index = col * 4 + row;
                 int event_index = (int)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE + index;
@@ -8021,6 +8027,14 @@ static void draw_song_editor_main(void)
                     rtext(x + 55, y + 9, &FONT_B, duration, C_BLACK);
                 } else if (selected) {
                     cv_rect(x + 2, y + 2, 56, 32, C_WHITE);
+                }
+
+                /* Scene labels are derived from the Blueprint, never stored in event records.
+                 * Draw them for populated and empty slots alike. */
+                if (scene_id >= 0 && scene_id < NSCENE) {
+                    char scene_text[3] = { 'S', (char)('1' + scene_id), 0 };
+                    uint16_t scene_colour = (event->type != 0u || selected) ? C_BLACK : C_GRAY;
+                    cv_text(x + 5, y + 23, &FONT_XS, scene_text, scene_colour);
                 }
             }
         }
