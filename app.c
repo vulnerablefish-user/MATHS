@@ -5098,7 +5098,7 @@ static void buttons_in(uint32_t btn)
         default:
             /* FX is EDIT inside the Song Editor: toggle the structural mode
              * without leaving the current page or changing the selection. */
-            if (song_editor_active && b == B_FX) {
+            if (song_editor_active && b == B_EDIT) {
                 if (song_editor_prompt)
                     break;
                 if (song_editor_structural_mode) {
@@ -6392,7 +6392,6 @@ static void draw_header(void)
         x = cv_text(x + 7, 7, &FONT_B, project_name, C_HI);
         clip_text(x + 8, 7, 78, &FONT_T, STYLE_N[S.style % NUM_STYLES], C_GRAY);
         rtext(234, 7, &FONT_B, page_text, C_WHITE);
-        rtext(212, 22, &FONT_T, "/ 24", C_GRAY);
         draw_song_editor_timeline();
         value_text(P_TEMPO, norm_of(P_TEMPO), t, sizeof t);
         t[3] = 0;
