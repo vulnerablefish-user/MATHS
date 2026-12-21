@@ -278,7 +278,7 @@ static struct {
     song_project_section_t sections[SONG_PROJECT_MAX_SECTIONS];
     song_project_page_t pages[SONG_PROJECT_MAX_PAGES];
 } song_editor_blueprint_snapshot;
-static uint8_t song_editor_structural_op; /* 0 scene, 1 repeat */
+static uint8_t song_editor_structural_op; /* 0 scene, 1 repeat, 2 extend, 3 shorten */
 /* Stage 11E: page-scoped recovery state; one 16-event snapshot, not a second project. */
 static song_project_event_t song_editor_page_snapshot[SONG_PROJECT_EVENTS_PER_PAGE];
 static uint8_t song_editor_prompt; /* 0 none, 1 page navigation, 2 editor exit */
@@ -5676,11 +5676,11 @@ static void encoders_in(void)
             song_editor_sync_cursor();
             ui.redraw = 1u;
         }
-        /* G2: K1 selects Scene/Repeat; K2 edits the selected section value. */
+        /* G3: K1 selects a Blueprint operation; K2 edits its value. */
         if (song_editor_structural_mode) {
             if (e[EN_K1]) {
-                int op = ((int)song_editor_structural_op + e[EN_K1]) % 2;
-                if (op < 0) op += 2;
+                int op = ((int)song_editor_structural_op + e[EN_K1]) % 4;
+                if (op < 0) op += 4;
                 song_editor_structural_op = (uint8_t)op;
                 ui.redraw = 1u;
             }
@@ -6105,9 +6105,58 @@ static void song_editor_structural_step(int delta)
     int i;
     if (section_index < 0 || !delta) return;
     section = &song_project_work.sections[section_index];
+
+    if (song_editor_structural_op >= 2u) {
+        int steps = delta > 0 ? delta : -delta;
+        int direction = song_editor_structural_op == 2u ? 1 : -1;
+        int changed = 0;
+        while (steps-- > 0) {
+            int new_length = (int)song_project_work.sections[section_index].length_bars +
+                             direction;
+            if (new_length < 1 || new_length > (int)SONG_PROJECT_MAX_BARS) {
+                app_say("Section length", direction > 0 ? "96-bar limit" : "Minimum 1 bar");
+                break;
+            }
+            if (!song_blueprint_resize_section(&song_project_work,
+                                               (uint8_t)section_index,
+                                               (uint8_t)new_length)) {
+                app_say("Section length", direction > 0 ? "96-bar limit" : "Cannot shorten");
+                break;
+            }
+            changed = 1;
+        }
+        if (changed) {
+            song_editor_blueprint_dirty = 1u;
+            /* Keep the edited section selected if shortening moved its end
+             * before the cursor's current absolute bar. */
+            if (direction < 0) {
+                unsigned selected_bar = song_editor_selected_bar();
+                unsigned section_end =
+                    (unsigned)song_project_work.sections[section_index].start_bar +
+                    song_project_work.sections[section_index].length_bars;
+                if (selected_bar >= section_end) {
+                    unsigned last_bar = section_end - 1u;
+                    unsigned slot_in_bar = (unsigned)song_editor_selected % 4u;
+                    song_editor_page = (uint8_t)(last_bar / SONG_PROJECT_BARS_PER_PAGE);
+                    song_editor_selected = (uint8_t)((last_bar % SONG_PROJECT_BARS_PER_PAGE) *
+                                                      4u + slot_in_bar);
+                    song_editor_sync_cursor();
+                }
+            }
+            ui.redraw = 1u;
+            {
+                char detail[24], number[8];
+                int_text((int32_t)song_project_work.sections[section_index].length_bars, number);
+                text_cpy(detail, number, sizeof detail);
+                text_cat(detail, " bars");
+                app_say(direction > 0 ? "Section extended" : "Section shortened", detail);
+            }
+        }
+        return;
+    }
+
     scene = section->scene;
     repeat_ref = section->repeat_ref;
-
     if (song_editor_structural_op == 0u) {
         int value = ((int)scene + delta) % 4;
         if (value < 0) value += 4;
@@ -7254,21 +7303,32 @@ static void draw_footer(void)
                 text_cpy(value, "Scene ", sizeof value);
                 int_text((int32_t)section->scene + 1, number);
                 text_cat(value, number);
-            } else if (section->repeat_ref == SONG_PROJECT_NO_REPEAT) {
-                text_cpy(value, "No Repeat", sizeof value);
+            } else if (song_editor_structural_op == 1u) {
+                if (section->repeat_ref == SONG_PROJECT_NO_REPEAT) {
+                    text_cpy(value, "No Repeat", sizeof value);
+                } else {
+                    text_cpy(value, "Repeat: Section ", sizeof value);
+                    int_text((int32_t)section->repeat_ref + 1, number);
+                    text_cat(value, number);
+                }
             } else {
-                text_cpy(value, "Repeat: Section ", sizeof value);
-                int_text((int32_t)section->repeat_ref + 1, number);
+                text_cpy(value, "Length: ", sizeof value);
+                int_text((int32_t)section->length_bars, number);
                 text_cat(value, number);
+                text_cat(value, " bars");
             }
             clip_text(4, 15, 232, &FONT_XS,
                       song_editor_structural_op == 0u ? "K1 Operation: Scene" :
-                      "K1 Operation: Repeat", C_WHITE);
+                      song_editor_structural_op == 1u ? "K1 Operation: Repeat" :
+                      song_editor_structural_op == 2u ? "K1 Operation: Extend" :
+                      "K1 Operation: Shorten", C_WHITE);
             clip_text(4, 28, 232, &FONT_XS, value, C_HI);
         } else {
             cv_text(4, 15, &FONT_XS, "No section at selected bar", C_AMB);
         }
-        cv_text(4, 40, &FONT_XS, "K2 Change value   SELECT Browse", C_GRAY);
+        cv_text(4, 40, &FONT_XS,
+                song_editor_structural_op >= 2u ? "K2 Adjust 1 bar / detent   SELECT Browse" :
+                "K2 Change value   SELECT Browse", C_GRAY);
         cv_text(4, 52, &FONT_XS, "OCT+/- Pages   EDIT Return", C_GRAY);
         cv_blit(0, 180);
         return;
