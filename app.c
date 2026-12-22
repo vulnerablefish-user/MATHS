@@ -2757,136 +2757,10 @@ static int song_runtime_authored_pair_event_valid(
     return 1;
 }
 
-/* Stage 12D: Event 27 — independent Layer 1 / Layer 2 presence.
- * Stored values are binary: 0 = On, 1 = Muted. C_LAYER uses the inverse
- * convention (1.0 = On, 0.0 = Muted). Each layer is independently owned;
- * a manual mute/unmute releases only that layer. The global Generators mute
- * (C_MUTESEQ) is deliberately unrelated. The selected state persists after
- * normal event completion; cancellation/discontinuity simply releases slots.
- */
+/* Event 27 runtime handler is defined after the UI state object below. */
 static void song_runtime_authored_presence_update(
     const song_event_player_result_t *event_result,
-    const song_clock_snapshot_t *clock, uint8_t allow_start)
-{
-    unsigned i, count;
-    if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
-        for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
-            song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
-            if (slot->active && slot->event_id == SONG_EVENT_ID_27)
-                song_runtime_authored_executor_release(slot);
-        }
-        return;
-    }
-
-    /* Retire stale slots first. A completed event still retries any target
-       whose C_LAYER command could not enter the command queue. */
-    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
-        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
-        unsigned target;
-        uint8_t state;
-        if (!slot->active || slot->event_id != SONG_EVENT_ID_27)
-            continue;
-        if (slot->project_generation != song_runtime_generation ||
-            slot->discontinuity != clock->discontinuity) {
-            song_runtime_authored_executor_release(slot);
-            continue;
-        }
-        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
-            song_runtime_authored_executor_release(slot);
-            continue;
-        }
-        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
-            unsigned layer = slot->target_param[target];
-            float value = slot->value[target * 3u + 1u];
-            if (!(slot->owns_mask & (uint8_t)(1u << target)))
-                continue;
-            if (layer >= NUM_LAYERS)
-                continue;
-            if (slot->value[target * 3u + 2u] != value &&
-                cmd(C_LAYER, layer, 0u, value, 0u)) {
-                ui.mute[layer] = (uint8_t)(value < 0.5f);
-                slot->value[target * 3u + 2u] = value;
-                ui.redraw = 1u;
-            }
-        }
-        if (state == SONG_EVENT_PLAYER_COMPLETE) {
-            uint8_t pending = 0u;
-            for (target = 0u; target < slot->target_count && target < 2u; ++target)
-                if ((slot->owns_mask & (uint8_t)(1u << target)) &&
-                    slot->value[target * 3u + 2u] != slot->value[target * 3u + 1u])
-                    pending = 1u;
-            if (!pending)
-                song_runtime_authored_executor_release(slot);
-        }
-    }
-
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
-        song_runtime_scheduler.pending || !event_result || !event_result->started)
-        return;
-    count = event_result->started;
-    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
-        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
-    for (i = 0u; i < count; ++i) {
-        unsigned index = event_result->started_indices[i];
-        const song_project_event_t *event;
-        song_authored_executor_slot_t *slot;
-        uint8_t own_l1, own_l2;
-        if (index >= SONG_PROJECT_MAX_EVENTS)
-            continue;
-        event = &song_project_work.events[index];
-        if (!song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_27, &event) ||
-            event->param_a > 1u || event->param_b > 1u ||
-            song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
-                index, SONG_EVENT_ID_27))
-            continue;
-        own_l1 = (uint8_t)(!song_runtime_has_layer(0u) &&
-            !song_runtime_authored_executor_has_layer(0u));
-        own_l2 = (uint8_t)(!song_runtime_has_layer(1u) &&
-            !song_runtime_authored_executor_has_layer(1u));
-        if (!own_l1 && !own_l2)
-            continue;
-        slot = song_runtime_authored_executor_alloc(
-            song_runtime_authored_executor_pool, index, SONG_EVENT_ID_27);
-        if (!slot)
-            continue;
-        slot->target_count = 2u;
-        slot->target_param[0] = 0u;
-        slot->target_param[1] = 1u;
-        slot->owns_mask = (uint8_t)((own_l1 ? 1u : 0u) | (own_l2 ? 2u : 0u));
-        slot->project_generation = song_runtime_generation;
-        slot->discontinuity = clock->discontinuity;
-        slot->value[1] = event->param_a ? 0.0f : 1.0f;
-        slot->value[2] = -1.0f; /* command not yet accepted */
-        slot->value[4] = event->param_b ? 0.0f : 1.0f;
-        slot->value[5] = -1.0f; /* command not yet accepted */
-    }
-
-    /* Apply newly allocated targets in this same update; failed commands remain
-       pending in their slots and are retried on subsequent runtime ticks. */
-    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
-        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
-        unsigned target;
-        if (!slot->active || slot->event_id != SONG_EVENT_ID_27 ||
-            slot->project_generation != song_runtime_generation ||
-            slot->discontinuity != clock->discontinuity ||
-            song_event_player_state(&song_runtime_event_player, slot->event_index) !=
-                SONG_EVENT_PLAYER_ACTIVE)
-            continue;
-        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
-            unsigned layer = slot->target_param[target];
-            float value = slot->value[target * 3u + 1u];
-            if (!(slot->owns_mask & (uint8_t)(1u << target)) || layer >= NUM_LAYERS)
-                continue;
-            if (slot->value[target * 3u + 2u] != value &&
-                cmd(C_LAYER, layer, 0u, value, 0u)) {
-                ui.mute[layer] = (uint8_t)(value < 0.5f);
-                slot->value[target * 3u + 2u] = value;
-                ui.redraw = 1u;
-            }
-        }
-    }
-}
+    const song_clock_snapshot_t *clock, uint8_t allow_start);
 
 /* Stage 12D-12: Event 28 — Layer 1 Level and Drum Level.
  * These are independent output-level controls. Layer 2 Level and generator
@@ -5169,6 +5043,138 @@ static struct {
     uint32_t pf_last[PROF_N], pf_blocks_last, pf_t;
     uint32_t pf_us[PROF_N], pf_peak_us, pf_peak_hold, pf_cpu;
 } ui;
+
+/* Stage 12D: Event 27 — independent Layer 1 / Layer 2 presence.
+ * Stored values are binary: 0 = On, 1 = Muted. C_LAYER uses the inverse
+ * convention (1.0 = On, 0.0 = Muted). Each layer is independently owned;
+ * a manual mute/unmute releases only that layer. The global Generators mute
+ * (C_MUTESEQ) is deliberately unrelated. The selected state persists after
+ * normal event completion; cancellation/discontinuity simply releases slots.
+ */
+static void song_runtime_authored_presence_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint8_t allow_start)
+{
+    unsigned i, count;
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
+        for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+            song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+            if (slot->active && slot->event_id == SONG_EVENT_ID_27)
+                song_runtime_authored_executor_release(slot);
+        }
+        return;
+    }
+
+    /* Retire stale slots first. A completed event still retries any target
+       whose C_LAYER command could not enter the command queue. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        unsigned target;
+        uint8_t state;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_27)
+            continue;
+        if (slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
+        if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned layer = slot->target_param[target];
+            float value = slot->value[target * 3u + 1u];
+            if (!(slot->owns_mask & (uint8_t)(1u << target)))
+                continue;
+            if (layer >= NUM_LAYERS)
+                continue;
+            if (slot->value[target * 3u + 2u] != value &&
+                cmd(C_LAYER, layer, 0u, value, 0u)) {
+                ui.mute[layer] = (uint8_t)(value < 0.5f);
+                slot->value[target * 3u + 2u] = value;
+                ui.redraw = 1u;
+            }
+        }
+        if (state == SONG_EVENT_PLAYER_COMPLETE) {
+            uint8_t pending = 0u;
+            for (target = 0u; target < slot->target_count && target < 2u; ++target)
+                if ((slot->owns_mask & (uint8_t)(1u << target)) &&
+                    slot->value[target * 3u + 2u] != slot->value[target * 3u + 1u])
+                    pending = 1u;
+            if (!pending)
+                song_runtime_authored_executor_release(slot);
+        }
+    }
+
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+        song_runtime_scheduler.pending || !event_result || !event_result->started)
+        return;
+    count = event_result->started;
+    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+    for (i = 0u; i < count; ++i) {
+        unsigned index = event_result->started_indices[i];
+        const song_project_event_t *event;
+        song_authored_executor_slot_t *slot;
+        uint8_t own_l1, own_l2;
+        if (index >= SONG_PROJECT_MAX_EVENTS)
+            continue;
+        event = &song_project_work.events[index];
+        if (!song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_27, &event) ||
+            event->param_a > 1u || event->param_b > 1u ||
+            song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                index, SONG_EVENT_ID_27))
+            continue;
+        own_l1 = (uint8_t)(!song_runtime_has_layer(0u) &&
+            !song_runtime_authored_executor_has_layer(0u));
+        own_l2 = (uint8_t)(!song_runtime_has_layer(1u) &&
+            !song_runtime_authored_executor_has_layer(1u));
+        if (!own_l1 && !own_l2)
+            continue;
+        slot = song_runtime_authored_executor_alloc(
+            song_runtime_authored_executor_pool, index, SONG_EVENT_ID_27);
+        if (!slot)
+            continue;
+        slot->target_count = 2u;
+        slot->target_param[0] = 0u;
+        slot->target_param[1] = 1u;
+        slot->owns_mask = (uint8_t)((own_l1 ? 1u : 0u) | (own_l2 ? 2u : 0u));
+        slot->project_generation = song_runtime_generation;
+        slot->discontinuity = clock->discontinuity;
+        slot->value[1] = event->param_a ? 0.0f : 1.0f;
+        slot->value[2] = -1.0f; /* command not yet accepted */
+        slot->value[4] = event->param_b ? 0.0f : 1.0f;
+        slot->value[5] = -1.0f; /* command not yet accepted */
+    }
+
+    /* Apply newly allocated targets in this same update; failed commands remain
+       pending in their slots and are retried on subsequent runtime ticks. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        unsigned target;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_27 ||
+            slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity ||
+            song_event_player_state(&song_runtime_event_player, slot->event_index) !=
+                SONG_EVENT_PLAYER_ACTIVE)
+            continue;
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned layer = slot->target_param[target];
+            float value = slot->value[target * 3u + 1u];
+            if (!(slot->owns_mask & (uint8_t)(1u << target)) || layer >= NUM_LAYERS)
+                continue;
+            if (slot->value[target * 3u + 2u] != value &&
+                cmd(C_LAYER, layer, 0u, value, 0u)) {
+                ui.mute[layer] = (uint8_t)(value < 0.5f);
+                slot->value[target * 3u + 2u] = value;
+                ui.redraw = 1u;
+            }
+        }
+    }
+}
+
 
 /* Home Perform envelope-history graphics are sampled only in ENV mode. */
 static uint8_t home_env_clear = 1;
