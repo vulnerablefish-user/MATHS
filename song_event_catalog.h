@@ -36,7 +36,7 @@ typedef struct {
 enum {
     SONG_EVENT_ID_01 = 1, /* Family A: Add / remove point */
     SONG_EVENT_ID_02 = 2, /* Family A: Set point count */
-    SONG_EVENT_ID_03 = 3, /* Family A: Build / thin points */
+    SONG_EVENT_ID_03 = 3, /* Reserved: retired Build / thin points; never reuse. */
     SONG_EVENT_ID_04 = 4, /* Family A: Change Function */
     SONG_EVENT_ID_05 = 5, /* Family A: Change Motion L1 */
     SONG_EVENT_ID_06 = 6, /* Family A: Change Rate */

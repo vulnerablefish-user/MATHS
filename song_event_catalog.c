@@ -3,15 +3,14 @@
 #include "song_event_catalog.h"
 
 const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] = {
-    {1u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
+    {1u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Add / remove point",
-     "Increase or reduce generator complexity; respect MAX_PTS and special Function rules."},
-    {2u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_SCALAR, SONG_EVENT_BOUNDARY_NONE,
+     "Increase or reduce each layer's point count independently; 64 means no change."},
+    {2u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Set point count",
-     "Set a target count only where ordinary point-count logic is valid."},
-    {3u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
-     "Build / thin points",
-     "High-level gesture for increasing or reducing structural complexity."},
+     "Set Layer 1 and Layer 2 point counts independently; Sequence is not eligible."},
+    {0u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
+     "", ""}, /* ID 3 retired: Build / thin points. */
     {4u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_SCALAR, SONG_EVENT_BOUNDARY_SECTION,
      "Change Function",
      "Structural change; normally at a section boundary; temporary changes return to the section anchor."},
@@ -86,7 +85,7 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
      "Introduce, remove, mute or restore a layer."},
     {28u, SONG_EVENT_FAMILY_D, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Layer prominence",
-     "Shift relative importance through supported Level/Balance controls."},
+     "Ramp Layer 1 Level and Drum Level independently; leave Layer 2 Level and generator Balance untouched."},
     {29u, SONG_EVENT_FAMILY_D, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
      "Layer fade / crossfade",
      "Change layer contribution over time."},
@@ -135,9 +134,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {44u, SONG_EVENT_FAMILY_F, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
      "Reverb expansion",
      "Increase space or decay for a build, breakdown or transition."},
-    {45u, SONG_EVENT_FAMILY_F, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
+    {45u, SONG_EVENT_FAMILY_F, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Harmonic distortion",
-     "Use Fuzz/Drive controls as a coordinated texture gesture."},
+     "Ramp Fuzz Sustain and Tone independently; Fuzz Mix remains under performer control."},
     {46u, SONG_EVENT_FAMILY_F, SONG_EVENT_PARAM_LATCH, SONG_EVENT_BOUNDARY_EXPLICIT_RELEASE,
      "Freeze / release",
      "Latch reverb Freeze and always schedule or explicitly request release."},
@@ -181,8 +180,10 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
 
 const song_event_definition_t *song_event_definition(uint8_t id)
 {
+    const song_event_definition_t *definition;
     if (id == 0u || id > SONG_EVENT_CATALOGUE_COUNT) return 0;
-    return &SONG_EVENT_CATALOGUE[id - 1u];
+    definition = &SONG_EVENT_CATALOGUE[id - 1u];
+    return definition->id == id ? definition : 0;
 }
 
 const char *song_event_family_name(uint8_t family)
