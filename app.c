@@ -2762,6 +2762,155 @@ static void song_runtime_authored_presence_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint8_t allow_start);
 
+/* Stage 12D: Event 14 — Drum Voicing.
+ * K3 selects Threshold/Lock; K4 selects Select/Count. Both are discrete,
+ * independently owned settings. The selected modes persist after completion;
+ * manual takeover releases only its own target. */
+static void song_runtime_authored_drum_voicing_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint8_t allow_start)
+{
+    unsigned i, count;
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
+        for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+            song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+            if (slot->active && slot->event_id == SONG_EVENT_ID_14)
+                song_runtime_authored_executor_release(slot);
+        }
+        return;
+    }
+
+    /* Retire stale work; completed events retain only targets whose command
+       could not yet enter the queue. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        unsigned target;
+        uint8_t state;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_14)
+            continue;
+        if (slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
+        if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned param = slot->target_param[target];
+            float destination = slot->value[target * 3u + 1u];
+            if (!(slot->owns_mask & (uint8_t)(1u << target)))
+                continue;
+            if (param >= NUM_PARAMS)
+                continue;
+            if (slot->value[target * 3u + 2u] == destination)
+                continue;
+            if (S.target[param] - destination < 0.0015f &&
+                destination - S.target[param] < 0.0015f) {
+                slot->value[target * 3u + 2u] = destination;
+            } else if (cmd(C_PARAM, 0u, param, destination, 0u)) {
+                S.target[param] = destination;
+                slot->value[target * 3u + 2u] = destination;
+            }
+        }
+        if (state == SONG_EVENT_PLAYER_COMPLETE) {
+            uint8_t pending = 0u;
+            for (target = 0u; target < slot->target_count && target < 2u; ++target)
+                if ((slot->owns_mask & (uint8_t)(1u << target)) &&
+                    slot->value[target * 3u + 2u] != slot->value[target * 3u + 1u])
+                    pending = 1u;
+            if (!pending)
+                song_runtime_authored_executor_release(slot);
+        }
+    }
+
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+        song_runtime_scheduler.pending || !event_result || !event_result->started)
+        return;
+
+    count = event_result->started;
+    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+    for (i = 0u; i < count; ++i) {
+        unsigned index = event_result->started_indices[i];
+        const song_project_event_t *event;
+        const song_event_definition_t *definition;
+        song_authored_executor_slot_t *slot;
+        uint8_t own_engine, own_assignment;
+        if (index >= SONG_PROJECT_MAX_EVENTS)
+            continue;
+        event = &song_project_work.events[index];
+        if (event->type != SONG_EVENT_ID_14 ||
+            song_event_player_state(&song_runtime_event_player, index) !=
+                SONG_EVENT_PLAYER_ACTIVE ||
+            song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                index, SONG_EVENT_ID_14))
+            continue;
+        definition = song_event_definition(event->type);
+        if (!definition ||
+            definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
+            definition->boundary != SONG_EVENT_BOUNDARY_SECTION ||
+            event->position >= 16u ||
+            event->param_a > 1u || event->param_b > 1u ||
+            (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+            (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+            continue;
+
+        own_engine = (uint8_t)(!song_runtime_has_param(P_RH_ENGINE) &&
+            !song_runtime_authored_executor_has_param(P_RH_ENGINE));
+        own_assignment = (uint8_t)(!song_runtime_has_param(P_RH_ASSIGN) &&
+            !song_runtime_authored_executor_has_param(P_RH_ASSIGN));
+        if (!own_engine && !own_assignment)
+            continue;
+
+        slot = song_runtime_authored_executor_alloc(
+            song_runtime_authored_executor_pool, index, SONG_EVENT_ID_14);
+        if (!slot)
+            continue;
+        slot->target_count = 2u;
+        slot->target_param[0] = (uint8_t)P_RH_ENGINE;
+        slot->target_param[1] = (uint8_t)P_RH_ASSIGN;
+        slot->owns_mask = (uint8_t)((own_engine ? 1u : 0u) |
+                                    (own_assignment ? 2u : 0u));
+        slot->project_generation = song_runtime_generation;
+        slot->discontinuity = clock->discontinuity;
+        /* Both DSP enums use the existing two-position normalized encoding. */
+        slot->value[1] = event->param_a ? 0.75f : 0.25f;
+        slot->value[2] = -1.0f;
+        slot->value[4] = event->param_b ? 0.75f : 0.25f;
+        slot->value[5] = -1.0f;
+    }
+
+    /* Apply immediately; failed queue writes remain pending for the next tick. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        unsigned target;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_14 ||
+            slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity ||
+            song_event_player_state(&song_runtime_event_player, slot->event_index) !=
+                SONG_EVENT_PLAYER_ACTIVE)
+            continue;
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned param = slot->target_param[target];
+            float destination = slot->value[target * 3u + 1u];
+            if (!(slot->owns_mask & (uint8_t)(1u << target)) ||
+                param >= NUM_PARAMS ||
+                slot->value[target * 3u + 2u] == destination)
+                continue;
+            if (S.target[param] - destination < 0.0015f &&
+                destination - S.target[param] < 0.0015f) {
+                slot->value[target * 3u + 2u] = destination;
+            } else if (cmd(C_PARAM, 0u, param, destination, 0u)) {
+                S.target[param] = destination;
+                slot->value[target * 3u + 2u] = destination;
+            }
+        }
+    }
+}
+
 /* Stage 12D-12: Event 28 — Layer 1 Level and Drum Level.
  * These are independent output-level controls. Layer 2 Level and generator
  * Balance are deliberately not targets; Drum Level controls the drum bus. */
@@ -3860,6 +4009,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_motion_l2_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_points_update(&event_result, &clock, 0u);
         song_runtime_authored_presence_update(&event_result, &clock, 0u);
+        song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
         return;
@@ -3890,6 +4040,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_motion_l2_update(&event_result, &clock, local_bar, 0u);
         song_runtime_authored_points_update(&event_result, &clock, 0u);
         song_runtime_authored_presence_update(&event_result, &clock, 0u);
+        song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
             song_runtime_playback = 0u;
             if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
                 song_runtime_cancel_active_gesture();
@@ -3942,6 +4093,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_motion_l2_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_points_update(&event_result, &clock, 1u);
         song_runtime_authored_presence_update(&event_result, &clock, 1u);
+        song_runtime_authored_drum_voicing_update(&event_result, &clock, 1u);
     }
 
     input.project = &song_project_work;
@@ -7858,8 +8010,7 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     {11u, "Evolve intensity", 0, 127u, 0u },
     {12u, "Character", "Intensity", 127u, 127u },
     {13u, "Motion", "Turn", 127u, 127u },
-    {14u, "Engine", 0, 1u, 0u },
-    {15u, "Assignment", 0, 1u, 0u },
+    {14u, "Engine", "Assignment", 1u, 1u },
     {16u, "Arrangement", "Variation", 127u, 127u },
     {17u, "Fill", "Ghost", 127u, 127u },
     {18u, "Kick enabled", "Kick level", 1u, 127u },

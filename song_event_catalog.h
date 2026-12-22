@@ -47,8 +47,8 @@ enum {
     SONG_EVENT_ID_11 = 11, /* Family A: Enable / reduce / intensify Evolve */
     SONG_EVENT_ID_12 = 12, /* Family B: Pulse character */
     SONG_EVENT_ID_13 = 13, /* Family B: Rhythm motion */
-    SONG_EVENT_ID_14 = 14, /* Family B: Engine change */
-    SONG_EVENT_ID_15 = 15, /* Family B: Assignment change */
+    SONG_EVENT_ID_14 = 14, /* Family B: Drum Voicing (Engine + Assignment) */
+    SONG_EVENT_ID_15 = 15, /* Reserved: retired; merged into Event 14. Never reuse. */
     SONG_EVENT_ID_16 = 16, /* Family B: Phrase architecture */
     SONG_EVENT_ID_17 = 17, /* Family B: Pattern fill / ghost */
     SONG_EVENT_ID_18 = 18, /* Family B: Kick foundation */
