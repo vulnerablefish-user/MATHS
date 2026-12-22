@@ -25,8 +25,8 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
      "Change Spread",
      "Change G1 and G2 generator spread independently; distinct from voice Width."},
     {8u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
-     "Change Energy / Reach",
-     "Modify output or modulation depth according to routing."},
+     "Change Energy",
+     "Change G1 and G2 Energy independently; routing determines whether Energy also sets modulation depth."},
     {9u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
      "Change Envelope / Envelope Rate / Contour",
      "Shape generator dynamics using supported values and safe transitions."},
@@ -165,6 +165,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {54u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_LIVE,
      "Manual scene adoption / replan",
      "Treat a manually recalled scene as the new context and replan future sections without overriding the performer."},
+    {55u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
+     "Change Reach",
+     "Change G1 and G2 Reach independently; each controls its layer's spatial influence radius."},
 };
 
 const song_event_definition_t *song_event_definition(uint8_t id)

@@ -41,7 +41,7 @@ enum {
     SONG_EVENT_ID_05 = 5, /* Family A: Change A / B */
     SONG_EVENT_ID_06 = 6, /* Family A: Change Rate */
     SONG_EVENT_ID_07 = 7, /* Family A: Change Spread */
-    SONG_EVENT_ID_08 = 8, /* Family A: Change Energy / Reach */
+    SONG_EVENT_ID_08 = 8, /* Family A: Change Energy */
     SONG_EVENT_ID_09 = 9, /* Family A: Change Envelope / Envelope Rate / Contour */
     SONG_EVENT_ID_10 = 10, /* Family A: Melodic activity up/down */
     SONG_EVENT_ID_11 = 11, /* Family A: Enable / reduce / intensify Evolve */
@@ -88,7 +88,8 @@ enum {
     SONG_EVENT_ID_52 = 52, /* Family G: Build / breakdown / return */
     SONG_EVENT_ID_53 = 53, /* Family G: Reorder / remove section */
     SONG_EVENT_ID_54 = 54, /* Family G: Manual scene adoption / replan */
-    SONG_EVENT_CATALOGUE_COUNT = 54
+    SONG_EVENT_ID_55 = 55, /* Family A: Change Reach */
+    SONG_EVENT_CATALOGUE_COUNT = 55
 };
 
 extern const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT];
