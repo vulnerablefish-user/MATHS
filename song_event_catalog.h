@@ -38,7 +38,7 @@ enum {
     SONG_EVENT_ID_02 = 2, /* Family A: Set point count */
     SONG_EVENT_ID_03 = 3, /* Family A: Build / thin points */
     SONG_EVENT_ID_04 = 4, /* Family A: Change Function */
-    SONG_EVENT_ID_05 = 5, /* Family A: Change A / B */
+    SONG_EVENT_ID_05 = 5, /* Family A: Change Motion L1 */
     SONG_EVENT_ID_06 = 6, /* Family A: Change Rate */
     SONG_EVENT_ID_07 = 7, /* Family A: Change Spread */
     SONG_EVENT_ID_08 = 8, /* Family A: Change Energy */
@@ -91,7 +91,8 @@ enum {
     SONG_EVENT_ID_55 = 55, /* Family A: Change Reach */
     SONG_EVENT_ID_56 = 56, /* Family A: Change Envelope Rate */
     SONG_EVENT_ID_57 = 57, /* Family A: Change Contour */
-    SONG_EVENT_CATALOGUE_COUNT = 57
+    SONG_EVENT_ID_58 = 58, /* Family A: Change Motion L2 */
+    SONG_EVENT_CATALOGUE_COUNT = 58
 };
 
 extern const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT];

@@ -16,8 +16,8 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
      "Change Function",
      "Structural change; normally at a section boundary; temporary changes return to the section anchor."},
     {5u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
-     "Change A / B",
-     "Modify Function-specific character with the correct per-Function meanings and bounds."},
+     "Change Motion L1",
+     "Change Layer 1 generator A/B controls using the active Function's names and meanings."},
     {6u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Change Rate",
      "Ramp G1 and G2 Rate independently; either side may be set to No change."},
@@ -174,6 +174,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {57u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
       "Change Contour",
       "Ramp G1 and G2 envelope Contour independently over the event duration."},
+    {58u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
+     "Change Motion L2",
+     "Change Layer 2 generator A/B controls using the active Function's names and meanings."},
 };
 
 const song_event_definition_t *song_event_definition(uint8_t id)
