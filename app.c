@@ -355,6 +355,19 @@ typedef struct {
     float last_decay;
 } song_authored_reverb_runtime_t;
 static song_authored_reverb_runtime_t song_runtime_authored_reverb;
+/* Stage 12D-6: one bounded scalar Evolve ramp; the target is global P_EVOLVE. */
+typedef struct {
+    uint8_t active;
+    uint16_t event_index;
+    uint32_t project_generation;
+    uint32_t discontinuity;
+    uint32_t start_index;
+    uint16_t duration;
+    float start_value;
+    float target_value;
+    float last_value;
+} song_authored_evolve_runtime_t;
+static song_authored_evolve_runtime_t song_runtime_authored_evolve;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
 
@@ -1566,6 +1579,8 @@ static inline void song_runtime_claim_param(unsigned id)
         if (!song_runtime_authored_reverb.owns_size)
             song_runtime_authored_reverb.active = 0u;
     }
+    if (id == (unsigned)P_EVOLVE)
+        song_runtime_authored_evolve.active = 0u;
     /* A successful player edit is authoritative immediately, including while a
      * temporary Song Mode gesture is waiting for its restoration path. */
     if (id == song_runtime_gesture.target_param_id &&
@@ -1714,6 +1729,7 @@ static void song_runtime_reset_components(void)
     memset(&song_runtime_authored_filter, 0, sizeof song_runtime_authored_filter);
     memset(&song_runtime_authored_delay, 0, sizeof song_runtime_authored_delay);
     memset(&song_runtime_authored_reverb, 0, sizeof song_runtime_authored_reverb);
+    memset(&song_runtime_authored_evolve, 0, sizeof song_runtime_authored_evolve);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
     memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
@@ -2156,6 +2172,129 @@ static void song_runtime_authored_reverb_section_handoff(void)
 }
 
 
+/* Stage 12D-6: Event 11 Evolve intensity.
+ * param_a is an absolute normalized P_EVOLVE target (0..127); param_b is
+ * reserved and must be zero. Evolve is global: the DSP consumes it in both
+ * generator A/B evolution and the rhythm looseness path. It is a non-structural
+ * linear parameter, so this executor ramps through the ordinary C_PARAM path.
+ * The completed value is held until a manual edit, section handoff or cancel. */
+static void song_runtime_authored_evolve_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint32_t local_bar,
+    uint8_t allow_start)
+{
+    unsigned i, count;
+    float tau, progress, value;
+    song_authored_evolve_runtime_t *runtime = &song_runtime_authored_evolve;
+
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
+        runtime->project_generation != song_runtime_generation ||
+        runtime->discontinuity != clock->discontinuity) {
+        if (runtime->active)
+            memset(runtime, 0, sizeof *runtime);
+        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+            return;
+    }
+
+    /* The event player alone owns ACTIVE/COMPLETE/cancelled lifecycle state. */
+    if (runtime->active &&
+        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
+            SONG_EVENT_PLAYER_ACTIVE) {
+        uint8_t state = song_event_player_state(&song_runtime_event_player,
+                                                runtime->event_index);
+        if (state == SONG_EVENT_PLAYER_COMPLETE &&
+            runtime->project_generation == song_runtime_generation &&
+            runtime->discontinuity == clock->discontinuity &&
+            ((runtime->target_value - S.target[P_EVOLVE] > 0.0015f) ||
+             (S.target[P_EVOLVE] - runtime->target_value > 0.0015f))) {
+            /* Queue saturation must not lose the exact final target. Keep the
+             * completed runtime alive and retry on the next application poll. */
+            if (!cmd(C_PARAM, 0u, P_EVOLVE, runtime->target_value, 0u))
+                return;
+            S.target[P_EVOLVE] = runtime->target_value;
+        }
+        memset(runtime, 0, sizeof *runtime);
+    }
+
+    if (!runtime->active && event_result && event_result->started &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        !song_runtime_scheduler.pending && !song_runtime_has_param(P_EVOLVE) &&
+        !g_param_meta[P_EVOLVE].structural &&
+        g_param_meta[P_EVOLVE].curve != CURVE_DISC) {
+        count = event_result->started;
+        if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+            count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+        for (i = 0u; i < count; ++i) {
+            unsigned index = event_result->started_indices[i];
+            const song_project_event_t *event;
+            const song_event_definition_t *definition;
+            uint32_t start_index;
+            if (index >= SONG_PROJECT_MAX_EVENTS)
+                continue;
+            event = &song_project_work.events[index];
+            if (event->type != SONG_EVENT_ID_11 ||
+                song_event_player_state(&song_runtime_event_player, index) !=
+                    SONG_EVENT_PLAYER_ACTIVE)
+                continue;
+            definition = song_event_definition(event->type);
+            if (!definition ||
+                definition->parameter_model != SONG_EVENT_PARAM_SCALAR ||
+                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
+                event->position >= 16u || event->param_a > 127u ||
+                event->param_b != 0u ||
+                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+                continue;
+
+            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
+                           SONG_PROJECT_BARS_PER_PAGE +
+                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
+                          event->position;
+            memset(runtime, 0, sizeof *runtime);
+            runtime->active = 1u;
+            runtime->event_index = (uint16_t)index;
+            runtime->project_generation = song_runtime_generation;
+            runtime->discontinuity = clock->discontinuity;
+            runtime->start_index = start_index;
+            runtime->duration = event->duration ? event->duration : 1u;
+            runtime->start_value = fm_clampf(S.target[P_EVOLVE], 0.0f, 1.0f);
+            runtime->target_value = (float)event->param_a * (1.0f / 127.0f);
+            runtime->last_value = runtime->start_value;
+            break;
+        }
+    }
+
+    if (!runtime->active ||
+        runtime->project_generation != song_runtime_generation ||
+        runtime->discontinuity != clock->discontinuity ||
+        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
+            SONG_EVENT_PLAYER_ACTIVE)
+        return;
+
+    tau = clock->tau;
+    if (!(tau >= 0.0f)) tau = 0.0f;
+    if (tau >= 1.0f) tau = 0.99999994f;
+    progress = ((float)(local_bar * 16u) + tau * 16.0f -
+                (float)runtime->start_index) / (float)runtime->duration;
+    if (progress < 0.0f) progress = 0.0f;
+    if (progress > 1.0f) progress = 1.0f;
+    value = runtime->start_value +
+            (runtime->target_value - runtime->start_value) * progress;
+    if ((value - runtime->last_value > 0.0015f) ||
+        (runtime->last_value - value > 0.0015f)) {
+        if (cmd(C_PARAM, 0u, P_EVOLVE, value, 0u)) {
+            S.target[P_EVOLVE] = value;
+            runtime->last_value = value;
+        }
+    }
+}
+
+/* Incoming section Scene values supersede a held Evolve gesture. */
+static void song_runtime_authored_evolve_section_handoff(void)
+{
+    memset(&song_runtime_authored_evolve, 0, sizeof song_runtime_authored_evolve);
+}
+
 /* Saved projects identify runtime by project slot; an unsaved Blueprint uses its source patch slot. */
 static int song_runtime_identity_slot(void)
 {
@@ -2514,6 +2653,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_filter_update(&event_result, &clock, 0u, 0u, 0u);
         song_runtime_authored_delay_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_reverb_update(&event_result, &clock, 0u, 0u);
+        song_runtime_authored_evolve_update(&event_result, &clock, 0u, 0u);
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
         return;
@@ -2529,6 +2669,7 @@ static void song_runtime_director_tick(void)
             song_runtime_authored_filter_update(&event_result, &clock, local_bar, 0u, 0u);
             song_runtime_authored_delay_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_reverb_update(&event_result, &clock, local_bar, 0u);
+            song_runtime_authored_evolve_update(&event_result, &clock, local_bar, 0u);
             song_runtime_playback = 0u;
             if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
                 song_runtime_cancel_active_gesture();
@@ -2566,6 +2707,7 @@ static void song_runtime_director_tick(void)
                                              (uint8_t)event_position, 1u);
         song_runtime_authored_delay_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_reverb_update(&event_result, &clock, local_bar, 1u);
+        song_runtime_authored_evolve_update(&event_result, &clock, local_bar, 1u);
     }
 
     input.project = &song_project_work;
@@ -2617,6 +2759,7 @@ static void song_runtime_director_tick(void)
          * over any held Delay throw. Never restore the previous section's values. */
         song_runtime_authored_delay_section_handoff();
         song_runtime_authored_reverb_section_handoff();
+        song_runtime_authored_evolve_section_handoff();
     }
     if (prepared.section_valid && prepared.section.entered &&
         !input.manual_scene_valid) {
