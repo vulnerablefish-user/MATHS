@@ -27,9 +27,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {8u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Change Energy",
      "Change G1 and G2 Energy independently; routing determines whether Energy also sets modulation depth."},
-    {9u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
-     "Change Envelope / Envelope Rate / Contour",
-     "Shape generator dynamics using supported values and safe transitions."},
+    {9u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
+      "Change Envelope",
+      "Set G1 and G2 envelope choices independently; each is a discrete generator envelope selection."},
     {10u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_GROUPED, SONG_EVENT_BOUNDARY_NONE,
      "Melodic activity up/down",
      "Realise activity through valid generator controls, not generic density."},
@@ -168,6 +168,12 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {55u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Change Reach",
      "Change G1 and G2 Reach independently; each controls its layer's spatial influence radius."},
+    {56u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
+      "Change Envelope Rate",
+      "Set G1 and G2 envelope rates independently using the supported discrete rate choices."},
+    {57u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
+      "Change Contour",
+      "Ramp G1 and G2 envelope Contour independently over the event duration."},
 };
 
 const song_event_definition_t *song_event_definition(uint8_t id)
