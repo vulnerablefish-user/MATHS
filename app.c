@@ -413,104 +413,6 @@ static inline int song_runtime_authored_executor_has_param(unsigned param_id)
     return 0;
 }
 
-/* Stage 12D-11: Event 13 independently ramps Rhythm Motion and Turn. */
-typedef struct {
-    uint8_t active;
-    uint8_t ramping;
-    uint8_t owns_motion;
-    uint8_t owns_turn;
-    uint16_t event_index;
-    uint32_t project_generation;
-    uint32_t discontinuity;
-    uint32_t start_index;
-    uint16_t duration;
-    float start_motion;
-    float target_motion;
-    float last_motion;
-    float start_turn;
-    float target_turn;
-    float last_turn;
-} song_authored_rhythm_motion_runtime_t;
-static song_authored_rhythm_motion_runtime_t song_runtime_authored_rhythm_motion;
-
-/* Stage 12D: Event 6 independently ramps G1 and G2 Rate.
- * A zero event parameter means No change for that side. */
-typedef struct {
-    uint8_t active;
-    uint8_t ramping;
-    uint8_t owns_g1;
-    uint8_t owns_g2;
-    uint16_t event_index;
-    uint32_t project_generation;
-    uint32_t discontinuity;
-    uint32_t start_index;
-    uint16_t duration;
-    float start_g1;
-    float target_g1;
-    float last_g1;
-    float start_g2;
-    float target_g2;
-    float last_g2;
-} song_authored_rate_runtime_t;
-static song_authored_rate_runtime_t song_runtime_authored_rate;
-/* Stage 12D-8: Event 8 independently ramps the two generator Energy targets. */
-typedef struct {
-    uint8_t active;
-    uint8_t ramping;
-    uint8_t owns_g1;
-    uint8_t owns_g2;
-    uint16_t event_index;
-    uint32_t project_generation;
-    uint32_t discontinuity;
-    uint32_t start_index;
-    uint16_t duration;
-    float start_g1;
-    float target_g1;
-    float last_g1;
-    float start_g2;
-    float target_g2;
-    float last_g2;
-} song_authored_energy_runtime_t;
-static song_authored_energy_runtime_t song_runtime_authored_energy;
-/* Stage 12D-8: Event 55 independently ramps the two generator Reach targets. */
-typedef struct {
-    uint8_t active;
-    uint8_t ramping;
-    uint8_t owns_g1;
-    uint8_t owns_g2;
-    uint16_t event_index;
-    uint32_t project_generation;
-    uint32_t discontinuity;
-    uint32_t start_index;
-    uint16_t duration;
-    float start_g1;
-    float target_g1;
-    float last_g1;
-    float start_g2;
-    float target_g2;
-    float last_g2;
-} song_authored_reach_runtime_t;
-static song_authored_reach_runtime_t song_runtime_authored_reach;
-/* Stage 12D-9: Event 57 independently ramps both generator Contour controls. */
-typedef struct {
-    uint8_t active;
-    uint8_t ramping;
-    uint8_t owns_g1;
-    uint8_t owns_g2;
-    uint16_t event_index;
-    uint32_t project_generation;
-    uint32_t discontinuity;
-    uint32_t start_index;
-    uint16_t duration;
-    float start_g1;
-    float target_g1;
-    float last_g1;
-    float start_g2;
-    float target_g2;
-    float last_g2;
-} song_authored_contour_runtime_t;
-static song_authored_contour_runtime_t song_runtime_authored_contour;
-
 typedef struct {
     uint8_t active;
     uint8_t pending_g1;
@@ -526,28 +428,6 @@ typedef struct {
 static song_authored_discrete_pair_runtime_t song_runtime_authored_envelope;
 static song_authored_discrete_pair_runtime_t song_runtime_authored_erate;
 
-/* Stage 12D-10: Change Motion is layer-specific. Capture the active generator
- * at event start so a Function change cannot reinterpret a running A/B ramp. */
-typedef struct {
-    uint8_t active;
-    uint8_t ramping;
-    uint8_t owns_a;
-    uint8_t owns_b;
-    uint8_t function;
-    uint16_t event_index;
-    uint32_t project_generation;
-    uint32_t discontinuity;
-    uint32_t start_index;
-    uint16_t duration;
-    float start_a;
-    float target_a;
-    float last_a;
-    float start_b;
-    float target_b;
-    float last_b;
-} song_authored_motion_runtime_t;
-static song_authored_motion_runtime_t song_runtime_authored_motion_l1;
-static song_authored_motion_runtime_t song_runtime_authored_motion_l2;
 static song_scheduler_t song_runtime_scheduler;
 static song_gesture_director_t song_runtime_director;
 
@@ -1752,76 +1632,6 @@ static inline void song_runtime_claim_param(unsigned id)
                 song_runtime_authored_executor_release(slot);
         }
     }
-    if (id == (unsigned)P_G1_RATE) {
-        song_runtime_authored_rate.owns_g1 = 0u;
-        if (!song_runtime_authored_rate.owns_g2)
-            song_runtime_authored_rate.active = 0u;
-    }
-    if (id == (unsigned)P_G2_RATE) {
-        song_runtime_authored_rate.owns_g2 = 0u;
-        if (!song_runtime_authored_rate.owns_g1)
-            song_runtime_authored_rate.active = 0u;
-    }
-    if (id == (unsigned)P_G1_A) {
-        song_runtime_authored_motion_l1.owns_a = 0u;
-        if (!song_runtime_authored_motion_l1.owns_b)
-            song_runtime_authored_motion_l1.active = 0u;
-    }
-    if (id == (unsigned)P_G1_B) {
-        song_runtime_authored_motion_l1.owns_b = 0u;
-        if (!song_runtime_authored_motion_l1.owns_a)
-            song_runtime_authored_motion_l1.active = 0u;
-    }
-    if (id == (unsigned)P_G2_A) {
-        song_runtime_authored_motion_l2.owns_a = 0u;
-        if (!song_runtime_authored_motion_l2.owns_b)
-            song_runtime_authored_motion_l2.active = 0u;
-    }
-    if (id == (unsigned)P_G2_B) {
-        song_runtime_authored_motion_l2.owns_b = 0u;
-        if (!song_runtime_authored_motion_l2.owns_a)
-            song_runtime_authored_motion_l2.active = 0u;
-    }
-    if (id == (unsigned)P_RH_MOTION) {
-        song_runtime_authored_rhythm_motion.owns_motion = 0u;
-        if (!song_runtime_authored_rhythm_motion.owns_turn)
-            song_runtime_authored_rhythm_motion.active = 0u;
-    }
-    if (id == (unsigned)P_RH_TURN) {
-        song_runtime_authored_rhythm_motion.owns_turn = 0u;
-        if (!song_runtime_authored_rhythm_motion.owns_motion)
-            song_runtime_authored_rhythm_motion.active = 0u;
-    }
-    if (id == (unsigned)P_G1_ENERGY) {
-        song_runtime_authored_energy.owns_g1 = 0u;
-        if (!song_runtime_authored_energy.owns_g2)
-            song_runtime_authored_energy.active = 0u;
-    }
-    if (id == (unsigned)P_G2_ENERGY) {
-        song_runtime_authored_energy.owns_g2 = 0u;
-        if (!song_runtime_authored_energy.owns_g1)
-            song_runtime_authored_energy.active = 0u;
-    }
-    if (id == (unsigned)P_G1_REACH) {
-        song_runtime_authored_reach.owns_g1 = 0u;
-        if (!song_runtime_authored_reach.owns_g2)
-            song_runtime_authored_reach.active = 0u;
-    }
-    if (id == (unsigned)P_G2_REACH) {
-        song_runtime_authored_reach.owns_g2 = 0u;
-        if (!song_runtime_authored_reach.owns_g1)
-            song_runtime_authored_reach.active = 0u;
-    }
-    if (id == (unsigned)P_G1_CONTOUR) {
-        song_runtime_authored_contour.owns_g1 = 0u;
-        if (!song_runtime_authored_contour.owns_g2)
-            song_runtime_authored_contour.active = 0u;
-    }
-    if (id == (unsigned)P_G2_CONTOUR) {
-        song_runtime_authored_contour.owns_g2 = 0u;
-        if (!song_runtime_authored_contour.owns_g1)
-            song_runtime_authored_contour.active = 0u;
-    }
     if (id == (unsigned)P_G1_ENV) song_runtime_authored_envelope.pending_g1 = 0u;
     if (id == (unsigned)P_G2_ENV) song_runtime_authored_envelope.pending_g2 = 0u;
     if (id == (unsigned)P_G1_ERATE) song_runtime_authored_erate.pending_g1 = 0u;
@@ -1978,13 +1788,8 @@ static void song_runtime_reset_components(void)
     song_grid_init(&song_runtime_grid);
     song_event_player_init(&song_runtime_event_player);
     song_runtime_authored_executor_release_all(song_runtime_authored_executor_pool);
-    memset(&song_runtime_authored_rhythm_motion, 0, sizeof song_runtime_authored_rhythm_motion);
-    memset(&song_runtime_authored_rate, 0, sizeof song_runtime_authored_rate);
-    memset(&song_runtime_authored_contour, 0, sizeof song_runtime_authored_contour);
     memset(&song_runtime_authored_envelope, 0, sizeof song_runtime_authored_envelope);
     memset(&song_runtime_authored_erate, 0, sizeof song_runtime_authored_erate);
-    memset(&song_runtime_authored_motion_l1, 0, sizeof song_runtime_authored_motion_l1);
-    memset(&song_runtime_authored_motion_l2, 0, sizeof song_runtime_authored_motion_l2);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
     memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
@@ -2761,59 +2566,181 @@ static void song_runtime_authored_spread_update(
     }
 }
 
-/* Stage 12D-11: Event 13 changes Rhythm Motion and Turn independently.
- * Each target captures its own starting value, ramps in normalized parameter
- * space, and holds its final value. Manual takeover releases only that control. */
+/* Stage 12D: common storage/lifecycle primitives for paired ramp events.
+ * Each event handler below retains its own validation and parameter mapping. */
+static int song_runtime_authored_pair_retire(
+    uint8_t event_id, const song_clock_snapshot_t *clock,
+    uint8_t allow_start, uint8_t capture_function, unsigned function_id)
+{
+    unsigned i;
+    int function_changed = 0;
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
+        for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+            song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+            if (slot->active && slot->event_id == event_id)
+                song_runtime_authored_executor_release(slot);
+        }
+        return 0;
+    }
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        uint8_t state;
+        unsigned target;
+        if (!slot->active || slot->event_id != event_id)
+            continue;
+        if (slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        if (capture_function && pint(&S, function_id) != (int)slot->function) {
+            song_runtime_authored_executor_release(slot);
+            function_changed = 1;
+            continue;
+        }
+        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
+        if (state == SONG_EVENT_PLAYER_ACTIVE)
+            continue;
+        if (state == SONG_EVENT_PLAYER_COMPLETE) {
+            for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+                unsigned param;
+                float destination;
+                if (!(slot->owns_mask & (uint8_t)(1u << target)))
+                    continue;
+                param = slot->target_param[target];
+                destination = slot->value[target * 3u + 1u];
+                if ((destination - S.target[param] > 0.0015f) ||
+                    (S.target[param] - destination > 0.0015f)) {
+                    if (!cmd(C_PARAM, 0u, param, destination, 0u))
+                        break;
+                    S.target[param] = destination;
+                }
+            }
+            if (target < slot->target_count && target < 2u)
+                continue;
+        }
+        song_runtime_authored_executor_release(slot);
+    }
+    return function_changed;
+}
+
+static song_authored_executor_slot_t *song_runtime_authored_pair_start(
+    unsigned event_index, uint8_t event_id, const song_clock_snapshot_t *clock,
+    unsigned param_a, unsigned param_b, uint8_t own_a, uint8_t own_b,
+    float target_a, float target_b, uint8_t function)
+{
+    song_authored_executor_slot_t *slot;
+    uint32_t start_index;
+    float start_a, start_b;
+    slot = song_runtime_authored_executor_alloc(
+        song_runtime_authored_executor_pool, event_index, event_id);
+    if (!slot)
+        return (song_authored_executor_slot_t *)0;
+    start_index = ((uint32_t)(event_index / SONG_PROJECT_EVENTS_PER_PAGE) *
+                   SONG_PROJECT_BARS_PER_PAGE +
+                   (uint32_t)((event_index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
+                  song_project_work.events[event_index].position;
+    start_a = fm_clampf(S.target[param_a], 0.0f, 1.0f);
+    start_b = fm_clampf(S.target[param_b], 0.0f, 1.0f);
+    slot->target_count = 2u;
+    slot->target_param[0] = (uint8_t)param_a;
+    slot->target_param[1] = (uint8_t)param_b;
+    slot->owns_mask = (uint8_t)((own_a ? 1u : 0u) | (own_b ? 2u : 0u));
+    slot->function = function;
+    slot->project_generation = song_runtime_generation;
+    slot->discontinuity = clock->discontinuity;
+    slot->start_index = start_index;
+    slot->duration = song_project_work.events[event_index].duration
+        ? song_project_work.events[event_index].duration : 1u;
+    slot->value[0] = start_a;
+    slot->value[1] = own_a ? target_a : start_a;
+    slot->value[2] = start_a;
+    slot->value[3] = start_b;
+    slot->value[4] = own_b ? target_b : start_b;
+    slot->value[5] = start_b;
+    return slot;
+}
+
+static void song_runtime_authored_pair_apply(
+    uint8_t event_id, const song_clock_snapshot_t *clock,
+    uint32_t local_bar, uint8_t capture_function, unsigned function_id)
+{
+    unsigned i;
+    float tau = clock->tau;
+    if (!(tau >= 0.0f)) tau = 0.0f;
+    if (tau >= 1.0f) tau = 0.99999994f;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        float progress;
+        unsigned target;
+        if (!slot->active || slot->event_id != event_id ||
+            slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity ||
+            (capture_function && pint(&S, function_id) != (int)slot->function) ||
+            song_event_player_state(&song_runtime_event_player, slot->event_index) !=
+                SONG_EVENT_PLAYER_ACTIVE)
+            continue;
+        progress = ((float)(local_bar * 16u) + tau * 16.0f -
+                    (float)slot->start_index) / (float)slot->duration;
+        if (progress < 0.0f) progress = 0.0f;
+        if (progress > 1.0f) progress = 1.0f;
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned param = slot->target_param[target];
+            float value;
+            if (!(slot->owns_mask & (uint8_t)(1u << target)))
+                continue;
+            value = slot->value[target * 3u] +
+                    (slot->value[target * 3u + 1u] -
+                     slot->value[target * 3u]) * progress;
+            if ((value - slot->value[target * 3u + 2u] > 0.0015f) ||
+                (slot->value[target * 3u + 2u] - value > 0.0015f)) {
+                if (cmd(C_PARAM, 0u, param, value, 0u)) {
+                    S.target[param] = value;
+                    slot->value[target * 3u + 2u] = value;
+                }
+            }
+        }
+    }
+}
+
+static int song_runtime_authored_pair_event_valid(
+    unsigned index, uint8_t event_id, const song_project_event_t **event_out)
+{
+    const song_project_event_t *event;
+    const song_event_definition_t *definition;
+    if (index >= SONG_PROJECT_MAX_EVENTS)
+        return 0;
+    event = &song_project_work.events[index];
+    if (event->type != event_id ||
+        song_event_player_state(&song_runtime_event_player, index) !=
+            SONG_EVENT_PLAYER_ACTIVE)
+        return 0;
+    definition = song_event_definition(event->type);
+    if (!definition ||
+        definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
+        definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
+        event->position >= 16u ||
+        event->param_a > 127u || event->param_b > 127u ||
+        (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+        (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+        return 0;
+    *event_out = event;
+    return 1;
+}
+
+/* Stage 12D-11: Event 13 — Rhythm Motion and Turn. */
 static void song_runtime_authored_rhythm_motion_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar,
     uint8_t allow_start)
 {
     unsigned i, count;
-    float tau, progress, motion_value, turn_value;
-    song_authored_rhythm_motion_runtime_t *runtime = &song_runtime_authored_rhythm_motion;
-
-    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity) {
-        if (runtime->active)
-            memset(runtime, 0, sizeof *runtime);
-        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
-            return;
-    }
-
-    if (runtime->active) {
-        uint8_t state = song_event_player_state(&song_runtime_event_player,
-                                                runtime->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE) {
-            if (state == SONG_EVENT_PLAYER_COMPLETE && runtime->ramping) {
-                if (runtime->owns_motion &&
-                    ((runtime->target_motion - S.target[P_RH_MOTION] > 0.0015f) ||
-                     (S.target[P_RH_MOTION] - runtime->target_motion > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_RH_MOTION, runtime->target_motion, 0u))
-                        S.target[P_RH_MOTION] = runtime->target_motion;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                if (runtime->owns_turn &&
-                    ((runtime->target_turn - S.target[P_RH_TURN] > 0.0015f) ||
-                     (S.target[P_RH_TURN] - runtime->target_turn > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_RH_TURN, runtime->target_turn, 0u))
-                        S.target[P_RH_TURN] = runtime->target_turn;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                runtime->ramping = 0u;
-                runtime->active = 0u;
-            } else if (state == SONG_EVENT_PLAYER_COMPLETE) {
-                runtime->active = 0u;
-            } else {
-                memset(runtime, 0, sizeof *runtime);
-            }
-        }
-    }
-
-    if (!runtime->active && event_result && event_result->started &&
+    if (song_runtime_authored_pair_retire(SONG_EVENT_ID_13, clock,
+            allow_start, 0u, 0u))
+        return;
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+        return;
+    if (event_result && event_result->started &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
@@ -2822,145 +2749,36 @@ static void song_runtime_authored_rhythm_motion_update(
         for (i = 0u; i < count; ++i) {
             unsigned index = event_result->started_indices[i];
             const song_project_event_t *event;
-            const song_event_definition_t *definition;
-            uint32_t start_index;
-            uint8_t own_motion, own_turn;
-
-            if (index >= SONG_PROJECT_MAX_EVENTS)
+            uint8_t own_a, own_b;
+            if (!song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_13, &event) ||
+                song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                    index, SONG_EVENT_ID_13))
                 continue;
-            event = &song_project_work.events[index];
-            if (event->type != SONG_EVENT_ID_13 ||
-                song_event_player_state(&song_runtime_event_player, index) !=
-                    SONG_EVENT_PLAYER_ACTIVE)
-                continue;
-            definition = song_event_definition(event->type);
-            if (!definition ||
-                definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
-                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
-                event->position >= 16u ||
-                event->param_a > 127u || event->param_b > 127u ||
-                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
-                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
-                continue;
-
-            own_motion = (uint8_t)!song_runtime_has_param(P_RH_MOTION);
-            own_turn = (uint8_t)!song_runtime_has_param(P_RH_TURN);
-            if (!own_motion && !own_turn)
-                continue;
-            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
-                           SONG_PROJECT_BARS_PER_PAGE +
-                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
-                          event->position;
-            memset(runtime, 0, sizeof *runtime);
-            runtime->active = 1u;
-            runtime->ramping = 1u;
-            runtime->owns_motion = own_motion;
-            runtime->owns_turn = own_turn;
-            runtime->event_index = (uint16_t)index;
-            runtime->project_generation = song_runtime_generation;
-            runtime->discontinuity = clock->discontinuity;
-            runtime->start_index = start_index;
-            runtime->duration = event->duration ? event->duration : 1u;
-            runtime->start_motion = fm_clampf(S.target[P_RH_MOTION], 0.0f, 1.0f);
-            runtime->target_motion = (float)event->param_a * (1.0f / 127.0f);
-            runtime->last_motion = runtime->start_motion;
-            runtime->start_turn = fm_clampf(S.target[P_RH_TURN], 0.0f, 1.0f);
-            runtime->target_turn = (float)event->param_b * (1.0f / 127.0f);
-            runtime->last_turn = runtime->start_turn;
-            break;
+            own_a = (uint8_t)(!song_runtime_has_param(P_RH_MOTION) &&
+                !song_runtime_authored_executor_has_param(P_RH_MOTION));
+            own_b = (uint8_t)(!song_runtime_has_param(P_RH_TURN) &&
+                !song_runtime_authored_executor_has_param(P_RH_TURN));
+            if (own_a || own_b)
+                (void)song_runtime_authored_pair_start(index, SONG_EVENT_ID_13, clock,
+                    P_RH_MOTION, P_RH_TURN, own_a, own_b,
+                    (float)event->param_a * (1.0f / 127.0f),
+                    (float)event->param_b * (1.0f / 127.0f), 0u);
         }
     }
-
-    if (!runtime->active || !runtime->ramping ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity ||
-        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
-            SONG_EVENT_PLAYER_ACTIVE)
-        return;
-
-    tau = clock->tau;
-    if (!(tau >= 0.0f)) tau = 0.0f;
-    if (tau >= 1.0f) tau = 0.99999994f;
-    progress = ((float)(local_bar * 16u) + tau * 16.0f -
-                (float)runtime->start_index) / (float)runtime->duration;
-    if (progress < 0.0f) progress = 0.0f;
-    if (progress > 1.0f) progress = 1.0f;
-
-    if (runtime->owns_motion) {
-        motion_value = runtime->start_motion +
-                   (runtime->target_motion - runtime->start_motion) * progress;
-        if ((motion_value - runtime->last_motion > 0.0015f) ||
-            (runtime->last_motion - motion_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_RH_MOTION, motion_value, 0u)) {
-                S.target[P_RH_MOTION] = motion_value;
-                runtime->last_motion = motion_value;
-            }
-        }
-    }
-    if (runtime->owns_turn) {
-        turn_value = runtime->start_turn +
-                   (runtime->target_turn - runtime->start_turn) * progress;
-        if ((turn_value - runtime->last_turn > 0.0015f) ||
-            (runtime->last_turn - turn_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_RH_TURN, turn_value, 0u)) {
-                S.target[P_RH_TURN] = turn_value;
-                runtime->last_turn = turn_value;
-            }
-        }
-    }
+    song_runtime_authored_pair_apply(SONG_EVENT_ID_13, clock, local_bar, 0u, 0u);
 }
 
-
+/* Stage 12D: Event 6 — Rate. Zero means No change independently per generator. */
 static void song_runtime_authored_rate_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar,
     uint8_t allow_start)
 {
     unsigned i, count;
-    float tau, progress, g1_value, g2_value;
-    song_authored_rate_runtime_t *runtime = &song_runtime_authored_rate;
-
-    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity) {
-        if (runtime->active)
-            memset(runtime, 0, sizeof *runtime);
-        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
-            return;
-    }
-
-    if (runtime->active) {
-        uint8_t state = song_event_player_state(&song_runtime_event_player,
-                                                runtime->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE) {
-            if (state == SONG_EVENT_PLAYER_COMPLETE && runtime->ramping) {
-                if (runtime->owns_g1 &&
-                    ((runtime->target_g1 - S.target[P_G1_RATE] > 0.0015f) ||
-                     (S.target[P_G1_RATE] - runtime->target_g1 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G1_RATE, runtime->target_g1, 0u))
-                        S.target[P_G1_RATE] = runtime->target_g1;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                if (runtime->owns_g2 &&
-                    ((runtime->target_g2 - S.target[P_G2_RATE] > 0.0015f) ||
-                     (S.target[P_G2_RATE] - runtime->target_g2 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G2_RATE, runtime->target_g2, 0u))
-                        S.target[P_G2_RATE] = runtime->target_g2;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                runtime->ramping = 0u;
-                runtime->active = 0u;
-            } else if (state == SONG_EVENT_PLAYER_COMPLETE) {
-                runtime->active = 0u;
-            } else {
-                memset(runtime, 0, sizeof *runtime);
-            }
-        }
-    }
-
-    if (!runtime->active && event_result && event_result->started &&
+    (void)song_runtime_authored_pair_retire(SONG_EVENT_ID_06, clock, allow_start, 0u, 0u);
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+        return;
+    if (event_result && event_result->started &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
@@ -2969,148 +2787,39 @@ static void song_runtime_authored_rate_update(
         for (i = 0u; i < count; ++i) {
             unsigned index = event_result->started_indices[i];
             const song_project_event_t *event;
-            const song_event_definition_t *definition;
-            uint32_t start_index;
-            uint8_t own_g1, own_g2;
-
-            if (index >= SONG_PROJECT_MAX_EVENTS)
+            uint8_t own_a, own_b;
+            if (!song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_06, &event) ||
+                song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                    index, SONG_EVENT_ID_06))
                 continue;
-            event = &song_project_work.events[index];
-            if (event->type != SONG_EVENT_ID_06 ||
-                song_event_player_state(&song_runtime_event_player, index) !=
-                    SONG_EVENT_PLAYER_ACTIVE)
-                continue;
-            definition = song_event_definition(event->type);
-            if (!definition ||
-                definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
-                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
-                event->position >= 16u ||
-                event->param_a > 127u || event->param_b > 127u ||
-                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
-                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
-                continue;
-
-            own_g1 = (uint8_t)(event->param_a != 0u && !song_runtime_has_param(P_G1_RATE));
-            own_g2 = (uint8_t)(event->param_b != 0u && !song_runtime_has_param(P_G2_RATE));
-            if (!own_g1 && !own_g2)
-                continue;
-            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
-                           SONG_PROJECT_BARS_PER_PAGE +
-                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
-                          event->position;
-            memset(runtime, 0, sizeof *runtime);
-            runtime->active = 1u;
-            runtime->ramping = 1u;
-            runtime->owns_g1 = own_g1;
-            runtime->owns_g2 = own_g2;
-            runtime->event_index = (uint16_t)index;
-            runtime->project_generation = song_runtime_generation;
-            runtime->discontinuity = clock->discontinuity;
-            runtime->start_index = start_index;
-            runtime->duration = event->duration ? event->duration : 1u;
-            runtime->start_g1 = fm_clampf(S.target[P_G1_RATE], 0.0f, 1.0f);
-            runtime->target_g1 = own_g1 ? (float)(event->param_a - 1u) * (1.0f / 126.0f) : runtime->start_g1;
-            runtime->last_g1 = runtime->start_g1;
-            runtime->start_g2 = fm_clampf(S.target[P_G2_RATE], 0.0f, 1.0f);
-            runtime->target_g2 = own_g2 ? (float)(event->param_b - 1u) * (1.0f / 126.0f) : runtime->start_g2;
-            runtime->last_g2 = runtime->start_g2;
-            break;
+            own_a = (uint8_t)(event->param_a != 0u &&
+                !song_runtime_has_param(P_G1_RATE) &&
+                !song_runtime_authored_executor_has_param(P_G1_RATE));
+            own_b = (uint8_t)(event->param_b != 0u &&
+                !song_runtime_has_param(P_G2_RATE) &&
+                !song_runtime_authored_executor_has_param(P_G2_RATE));
+            if (own_a || own_b)
+                (void)song_runtime_authored_pair_start(index, SONG_EVENT_ID_06, clock,
+                    P_G1_RATE, P_G2_RATE, own_a, own_b,
+                    own_a ? (float)(event->param_a - 1u) * (1.0f / 126.0f) : 0.0f,
+                    own_b ? (float)(event->param_b - 1u) * (1.0f / 126.0f) : 0.0f,
+                    0u);
         }
     }
-
-    if (!runtime->active || !runtime->ramping ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity ||
-        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
-            SONG_EVENT_PLAYER_ACTIVE)
-        return;
-
-    tau = clock->tau;
-    if (!(tau >= 0.0f)) tau = 0.0f;
-    if (tau >= 1.0f) tau = 0.99999994f;
-    progress = ((float)(local_bar * 16u) + tau * 16.0f -
-                (float)runtime->start_index) / (float)runtime->duration;
-    if (progress < 0.0f) progress = 0.0f;
-    if (progress > 1.0f) progress = 1.0f;
-
-    if (runtime->owns_g1) {
-        g1_value = runtime->start_g1 +
-                   (runtime->target_g1 - runtime->start_g1) * progress;
-        if ((g1_value - runtime->last_g1 > 0.0015f) ||
-            (runtime->last_g1 - g1_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G1_RATE, g1_value, 0u)) {
-                S.target[P_G1_RATE] = g1_value;
-                runtime->last_g1 = g1_value;
-            }
-        }
-    }
-    if (runtime->owns_g2) {
-        g2_value = runtime->start_g2 +
-                   (runtime->target_g2 - runtime->start_g2) * progress;
-        if ((g2_value - runtime->last_g2 > 0.0015f) ||
-            (runtime->last_g2 - g2_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G2_RATE, g2_value, 0u)) {
-                S.target[P_G2_RATE] = g2_value;
-                runtime->last_g2 = g2_value;
-            }
-        }
-    }
+    song_runtime_authored_pair_apply(SONG_EVENT_ID_06, clock, local_bar, 0u, 0u);
 }
 
-/* Stage 12D-8: Event 8 changes both generator Energy controls. Each target
- * captures its own starting value and ramps independently. A manual edit releases
- * only that target; section handoff and transport/project discontinuities cancel
- * both without restoring old values. */
+/* Stage 12D-8: Event 8 — paired generator Energy. */
 static void song_runtime_authored_energy_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar,
     uint8_t allow_start)
 {
     unsigned i, count;
-    float tau, progress, g1_value, g2_value;
-    song_authored_energy_runtime_t *runtime = &song_runtime_authored_energy;
-
-    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity) {
-        if (runtime->active)
-            memset(runtime, 0, sizeof *runtime);
-        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
-            return;
-    }
-
-    if (runtime->active) {
-        uint8_t state = song_event_player_state(&song_runtime_event_player,
-                                                runtime->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE) {
-            if (state == SONG_EVENT_PLAYER_COMPLETE && runtime->ramping) {
-                if (runtime->owns_g1 &&
-                    ((runtime->target_g1 - S.target[P_G1_ENERGY] > 0.0015f) ||
-                     (S.target[P_G1_ENERGY] - runtime->target_g1 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G1_ENERGY, runtime->target_g1, 0u))
-                        S.target[P_G1_ENERGY] = runtime->target_g1;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                if (runtime->owns_g2 &&
-                    ((runtime->target_g2 - S.target[P_G2_ENERGY] > 0.0015f) ||
-                     (S.target[P_G2_ENERGY] - runtime->target_g2 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G2_ENERGY, runtime->target_g2, 0u))
-                        S.target[P_G2_ENERGY] = runtime->target_g2;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                runtime->ramping = 0u;
-                runtime->active = 0u;
-            } else if (state == SONG_EVENT_PLAYER_COMPLETE) {
-                runtime->active = 0u;
-            } else {
-                memset(runtime, 0, sizeof *runtime);
-            }
-        }
-    }
-
-    if (!runtime->active && event_result && event_result->started &&
+    (void)song_runtime_authored_pair_retire(SONG_EVENT_ID_08, clock, allow_start, 0u, 0u);
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+        return;
+    if (event_result && event_result->started &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
@@ -3119,149 +2828,36 @@ static void song_runtime_authored_energy_update(
         for (i = 0u; i < count; ++i) {
             unsigned index = event_result->started_indices[i];
             const song_project_event_t *event;
-            const song_event_definition_t *definition;
-            uint32_t start_index;
-            uint8_t own_g1, own_g2;
-
-            if (index >= SONG_PROJECT_MAX_EVENTS)
+            uint8_t own_a, own_b;
+            if (!song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_08, &event) ||
+                song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                    index, SONG_EVENT_ID_08))
                 continue;
-            event = &song_project_work.events[index];
-            if (event->type != SONG_EVENT_ID_08 ||
-                song_event_player_state(&song_runtime_event_player, index) !=
-                    SONG_EVENT_PLAYER_ACTIVE)
-                continue;
-            definition = song_event_definition(event->type);
-            if (!definition ||
-                definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
-                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
-                event->position >= 16u ||
-                event->param_a > 127u || event->param_b > 127u ||
-                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
-                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
-                continue;
-
-            own_g1 = (uint8_t)!song_runtime_has_param(P_G1_ENERGY);
-            own_g2 = (uint8_t)!song_runtime_has_param(P_G2_ENERGY);
-            if (!own_g1 && !own_g2)
-                continue;
-            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
-                           SONG_PROJECT_BARS_PER_PAGE +
-                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
-                          event->position;
-            memset(runtime, 0, sizeof *runtime);
-            runtime->active = 1u;
-            runtime->ramping = 1u;
-            runtime->owns_g1 = own_g1;
-            runtime->owns_g2 = own_g2;
-            runtime->event_index = (uint16_t)index;
-            runtime->project_generation = song_runtime_generation;
-            runtime->discontinuity = clock->discontinuity;
-            runtime->start_index = start_index;
-            runtime->duration = event->duration ? event->duration : 1u;
-            runtime->start_g1 = fm_clampf(S.target[P_G1_ENERGY], 0.0f, 1.0f);
-            runtime->target_g1 = (float)event->param_a * (1.0f / 127.0f);
-            runtime->last_g1 = runtime->start_g1;
-            runtime->start_g2 = fm_clampf(S.target[P_G2_ENERGY], 0.0f, 1.0f);
-            runtime->target_g2 = (float)event->param_b * (1.0f / 127.0f);
-            runtime->last_g2 = runtime->start_g2;
-            break;
+            own_a = (uint8_t)(!song_runtime_has_param(P_G1_ENERGY) &&
+                !song_runtime_authored_executor_has_param(P_G1_ENERGY));
+            own_b = (uint8_t)(!song_runtime_has_param(P_G2_ENERGY) &&
+                !song_runtime_authored_executor_has_param(P_G2_ENERGY));
+            if (own_a || own_b)
+                (void)song_runtime_authored_pair_start(index, SONG_EVENT_ID_08, clock,
+                    P_G1_ENERGY, P_G2_ENERGY, own_a, own_b,
+                    (float)event->param_a * (1.0f / 127.0f),
+                    (float)event->param_b * (1.0f / 127.0f), 0u);
         }
     }
-
-    if (!runtime->active || !runtime->ramping ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity ||
-        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
-            SONG_EVENT_PLAYER_ACTIVE)
-        return;
-
-    tau = clock->tau;
-    if (!(tau >= 0.0f)) tau = 0.0f;
-    if (tau >= 1.0f) tau = 0.99999994f;
-    progress = ((float)(local_bar * 16u) + tau * 16.0f -
-                (float)runtime->start_index) / (float)runtime->duration;
-    if (progress < 0.0f) progress = 0.0f;
-    if (progress > 1.0f) progress = 1.0f;
-
-    if (runtime->owns_g1) {
-        g1_value = runtime->start_g1 +
-                   (runtime->target_g1 - runtime->start_g1) * progress;
-        if ((g1_value - runtime->last_g1 > 0.0015f) ||
-            (runtime->last_g1 - g1_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G1_ENERGY, g1_value, 0u)) {
-                S.target[P_G1_ENERGY] = g1_value;
-                runtime->last_g1 = g1_value;
-            }
-        }
-    }
-    if (runtime->owns_g2) {
-        g2_value = runtime->start_g2 +
-                   (runtime->target_g2 - runtime->start_g2) * progress;
-        if ((g2_value - runtime->last_g2 > 0.0015f) ||
-            (runtime->last_g2 - g2_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G2_ENERGY, g2_value, 0u)) {
-                S.target[P_G2_ENERGY] = g2_value;
-                runtime->last_g2 = g2_value;
-            }
-        }
-    }
+    song_runtime_authored_pair_apply(SONG_EVENT_ID_08, clock, local_bar, 0u, 0u);
 }
 
-
-/* Stage 12D-8: Event 55 changes both generator Reach controls. Each target
- * captures its own starting value and ramps independently. A manual edit releases
- * only that target; section handoff and transport/project discontinuities cancel
- * both without restoring old values. */
+/* Stage 12D-8: Event 55 — paired generator Reach. */
 static void song_runtime_authored_reach_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar,
     uint8_t allow_start)
 {
     unsigned i, count;
-    float tau, progress, g1_value, g2_value;
-    song_authored_reach_runtime_t *runtime = &song_runtime_authored_reach;
-
-    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity) {
-        if (runtime->active)
-            memset(runtime, 0, sizeof *runtime);
-        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
-            return;
-    }
-
-    if (runtime->active) {
-        uint8_t state = song_event_player_state(&song_runtime_event_player,
-                                                runtime->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE) {
-            if (state == SONG_EVENT_PLAYER_COMPLETE && runtime->ramping) {
-                if (runtime->owns_g1 &&
-                    ((runtime->target_g1 - S.target[P_G1_REACH] > 0.0015f) ||
-                     (S.target[P_G1_REACH] - runtime->target_g1 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G1_REACH, runtime->target_g1, 0u))
-                        S.target[P_G1_REACH] = runtime->target_g1;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                if (runtime->owns_g2 &&
-                    ((runtime->target_g2 - S.target[P_G2_REACH] > 0.0015f) ||
-                     (S.target[P_G2_REACH] - runtime->target_g2 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G2_REACH, runtime->target_g2, 0u))
-                        S.target[P_G2_REACH] = runtime->target_g2;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                runtime->ramping = 0u;
-                runtime->active = 0u;
-            } else if (state == SONG_EVENT_PLAYER_COMPLETE) {
-                runtime->active = 0u;
-            } else {
-                memset(runtime, 0, sizeof *runtime);
-            }
-        }
-    }
-
-    if (!runtime->active && event_result && event_result->started &&
+    (void)song_runtime_authored_pair_retire(SONG_EVENT_ID_55, clock, allow_start, 0u, 0u);
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+        return;
+    if (event_result && event_result->started &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
@@ -3270,149 +2866,36 @@ static void song_runtime_authored_reach_update(
         for (i = 0u; i < count; ++i) {
             unsigned index = event_result->started_indices[i];
             const song_project_event_t *event;
-            const song_event_definition_t *definition;
-            uint32_t start_index;
-            uint8_t own_g1, own_g2;
-
-            if (index >= SONG_PROJECT_MAX_EVENTS)
+            uint8_t own_a, own_b;
+            if (!song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_55, &event) ||
+                song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                    index, SONG_EVENT_ID_55))
                 continue;
-            event = &song_project_work.events[index];
-            if (event->type != SONG_EVENT_ID_55 ||
-                song_event_player_state(&song_runtime_event_player, index) !=
-                    SONG_EVENT_PLAYER_ACTIVE)
-                continue;
-            definition = song_event_definition(event->type);
-            if (!definition ||
-                definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
-                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
-                event->position >= 16u ||
-                event->param_a > 127u || event->param_b > 127u ||
-                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
-                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
-                continue;
-
-            own_g1 = (uint8_t)!song_runtime_has_param(P_G1_REACH);
-            own_g2 = (uint8_t)!song_runtime_has_param(P_G2_REACH);
-            if (!own_g1 && !own_g2)
-                continue;
-            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
-                           SONG_PROJECT_BARS_PER_PAGE +
-                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
-                          event->position;
-            memset(runtime, 0, sizeof *runtime);
-            runtime->active = 1u;
-            runtime->ramping = 1u;
-            runtime->owns_g1 = own_g1;
-            runtime->owns_g2 = own_g2;
-            runtime->event_index = (uint16_t)index;
-            runtime->project_generation = song_runtime_generation;
-            runtime->discontinuity = clock->discontinuity;
-            runtime->start_index = start_index;
-            runtime->duration = event->duration ? event->duration : 1u;
-            runtime->start_g1 = fm_clampf(S.target[P_G1_REACH], 0.0f, 1.0f);
-            runtime->target_g1 = (float)event->param_a * (1.0f / 127.0f);
-            runtime->last_g1 = runtime->start_g1;
-            runtime->start_g2 = fm_clampf(S.target[P_G2_REACH], 0.0f, 1.0f);
-            runtime->target_g2 = (float)event->param_b * (1.0f / 127.0f);
-            runtime->last_g2 = runtime->start_g2;
-            break;
+            own_a = (uint8_t)(!song_runtime_has_param(P_G1_REACH) &&
+                !song_runtime_authored_executor_has_param(P_G1_REACH));
+            own_b = (uint8_t)(!song_runtime_has_param(P_G2_REACH) &&
+                !song_runtime_authored_executor_has_param(P_G2_REACH));
+            if (own_a || own_b)
+                (void)song_runtime_authored_pair_start(index, SONG_EVENT_ID_55, clock,
+                    P_G1_REACH, P_G2_REACH, own_a, own_b,
+                    (float)event->param_a * (1.0f / 127.0f),
+                    (float)event->param_b * (1.0f / 127.0f), 0u);
         }
     }
-
-    if (!runtime->active || !runtime->ramping ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity ||
-        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
-            SONG_EVENT_PLAYER_ACTIVE)
-        return;
-
-    tau = clock->tau;
-    if (!(tau >= 0.0f)) tau = 0.0f;
-    if (tau >= 1.0f) tau = 0.99999994f;
-    progress = ((float)(local_bar * 16u) + tau * 16.0f -
-                (float)runtime->start_index) / (float)runtime->duration;
-    if (progress < 0.0f) progress = 0.0f;
-    if (progress > 1.0f) progress = 1.0f;
-
-    if (runtime->owns_g1) {
-        g1_value = runtime->start_g1 +
-                   (runtime->target_g1 - runtime->start_g1) * progress;
-        if ((g1_value - runtime->last_g1 > 0.0015f) ||
-            (runtime->last_g1 - g1_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G1_REACH, g1_value, 0u)) {
-                S.target[P_G1_REACH] = g1_value;
-                runtime->last_g1 = g1_value;
-            }
-        }
-    }
-    if (runtime->owns_g2) {
-        g2_value = runtime->start_g2 +
-                   (runtime->target_g2 - runtime->start_g2) * progress;
-        if ((g2_value - runtime->last_g2 > 0.0015f) ||
-            (runtime->last_g2 - g2_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G2_REACH, g2_value, 0u)) {
-                S.target[P_G2_REACH] = g2_value;
-                runtime->last_g2 = g2_value;
-            }
-        }
-    }
+    song_runtime_authored_pair_apply(SONG_EVENT_ID_55, clock, local_bar, 0u, 0u);
 }
 
-
-/* Stage 12D-8: Event 57 changes both generator Contour controls. Each target
- * captures its own starting value and ramps independently. A manual edit releases
- * only that target; section handoff and transport/project discontinuities cancel
- * both without restoring old values. */
+/* Stage 12D-9: Event 57 — paired generator Contour. */
 static void song_runtime_authored_contour_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar,
     uint8_t allow_start)
 {
     unsigned i, count;
-    float tau, progress, g1_value, g2_value;
-    song_authored_contour_runtime_t *runtime = &song_runtime_authored_contour;
-
-    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity) {
-        if (runtime->active)
-            memset(runtime, 0, sizeof *runtime);
-        if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
-            return;
-    }
-
-    if (runtime->active) {
-        uint8_t state = song_event_player_state(&song_runtime_event_player,
-                                                runtime->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE) {
-            if (state == SONG_EVENT_PLAYER_COMPLETE && runtime->ramping) {
-                if (runtime->owns_g1 &&
-                    ((runtime->target_g1 - S.target[P_G1_CONTOUR] > 0.0015f) ||
-                     (S.target[P_G1_CONTOUR] - runtime->target_g1 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G1_CONTOUR, runtime->target_g1, 0u))
-                        S.target[P_G1_CONTOUR] = runtime->target_g1;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                if (runtime->owns_g2 &&
-                    ((runtime->target_g2 - S.target[P_G2_CONTOUR] > 0.0015f) ||
-                     (S.target[P_G2_CONTOUR] - runtime->target_g2 > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, P_G2_CONTOUR, runtime->target_g2, 0u))
-                        S.target[P_G2_CONTOUR] = runtime->target_g2;
-                    else
-                        return; /* Keep the completed event alive for an exact retry. */
-                }
-                runtime->ramping = 0u;
-                runtime->active = 0u;
-            } else if (state == SONG_EVENT_PLAYER_COMPLETE) {
-                runtime->active = 0u;
-            } else {
-                memset(runtime, 0, sizeof *runtime);
-            }
-        }
-    }
-
-    if (!runtime->active && event_result && event_result->started &&
+    (void)song_runtime_authored_pair_retire(SONG_EVENT_ID_57, clock, allow_start, 0u, 0u);
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+        return;
+    if (event_result && event_result->started &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
@@ -3421,92 +2904,23 @@ static void song_runtime_authored_contour_update(
         for (i = 0u; i < count; ++i) {
             unsigned index = event_result->started_indices[i];
             const song_project_event_t *event;
-            const song_event_definition_t *definition;
-            uint32_t start_index;
-            uint8_t own_g1, own_g2;
-
-            if (index >= SONG_PROJECT_MAX_EVENTS)
+            uint8_t own_a, own_b;
+            if (!song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_57, &event) ||
+                song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                    index, SONG_EVENT_ID_57))
                 continue;
-            event = &song_project_work.events[index];
-            if (event->type != SONG_EVENT_ID_57 ||
-                song_event_player_state(&song_runtime_event_player, index) !=
-                    SONG_EVENT_PLAYER_ACTIVE)
-                continue;
-            definition = song_event_definition(event->type);
-            if (!definition ||
-                definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
-                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
-                event->position >= 16u ||
-                event->param_a > 127u || event->param_b > 127u ||
-                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
-                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
-                continue;
-
-            own_g1 = (uint8_t)!song_runtime_has_param(P_G1_CONTOUR);
-            own_g2 = (uint8_t)!song_runtime_has_param(P_G2_CONTOUR);
-            if (!own_g1 && !own_g2)
-                continue;
-            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
-                           SONG_PROJECT_BARS_PER_PAGE +
-                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
-                          event->position;
-            memset(runtime, 0, sizeof *runtime);
-            runtime->active = 1u;
-            runtime->ramping = 1u;
-            runtime->owns_g1 = own_g1;
-            runtime->owns_g2 = own_g2;
-            runtime->event_index = (uint16_t)index;
-            runtime->project_generation = song_runtime_generation;
-            runtime->discontinuity = clock->discontinuity;
-            runtime->start_index = start_index;
-            runtime->duration = event->duration ? event->duration : 1u;
-            runtime->start_g1 = fm_clampf(S.target[P_G1_CONTOUR], 0.0f, 1.0f);
-            runtime->target_g1 = (float)event->param_a * (1.0f / 127.0f);
-            runtime->last_g1 = runtime->start_g1;
-            runtime->start_g2 = fm_clampf(S.target[P_G2_CONTOUR], 0.0f, 1.0f);
-            runtime->target_g2 = (float)event->param_b * (1.0f / 127.0f);
-            runtime->last_g2 = runtime->start_g2;
-            break;
+            own_a = (uint8_t)(!song_runtime_has_param(P_G1_CONTOUR) &&
+                !song_runtime_authored_executor_has_param(P_G1_CONTOUR));
+            own_b = (uint8_t)(!song_runtime_has_param(P_G2_CONTOUR) &&
+                !song_runtime_authored_executor_has_param(P_G2_CONTOUR));
+            if (own_a || own_b)
+                (void)song_runtime_authored_pair_start(index, SONG_EVENT_ID_57, clock,
+                    P_G1_CONTOUR, P_G2_CONTOUR, own_a, own_b,
+                    (float)event->param_a * (1.0f / 127.0f),
+                    (float)event->param_b * (1.0f / 127.0f), 0u);
         }
     }
-
-    if (!runtime->active || !runtime->ramping ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity ||
-        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
-            SONG_EVENT_PLAYER_ACTIVE)
-        return;
-
-    tau = clock->tau;
-    if (!(tau >= 0.0f)) tau = 0.0f;
-    if (tau >= 1.0f) tau = 0.99999994f;
-    progress = ((float)(local_bar * 16u) + tau * 16.0f -
-                (float)runtime->start_index) / (float)runtime->duration;
-    if (progress < 0.0f) progress = 0.0f;
-    if (progress > 1.0f) progress = 1.0f;
-
-    if (runtime->owns_g1) {
-        g1_value = runtime->start_g1 +
-                   (runtime->target_g1 - runtime->start_g1) * progress;
-        if ((g1_value - runtime->last_g1 > 0.0015f) ||
-            (runtime->last_g1 - g1_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G1_CONTOUR, g1_value, 0u)) {
-                S.target[P_G1_CONTOUR] = g1_value;
-                runtime->last_g1 = g1_value;
-            }
-        }
-    }
-    if (runtime->owns_g2) {
-        g2_value = runtime->start_g2 +
-                   (runtime->target_g2 - runtime->start_g2) * progress;
-        if ((g2_value - runtime->last_g2 > 0.0015f) ||
-            (runtime->last_g2 - g2_value > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, P_G2_CONTOUR, g2_value, 0u)) {
-                S.target[P_G2_CONTOUR] = g2_value;
-                runtime->last_g2 = g2_value;
-            }
-        }
-    }
+    song_runtime_authored_pair_apply(SONG_EVENT_ID_57, clock, local_bar, 0u, 0u);
 }
 
 
@@ -3620,8 +3034,9 @@ static void song_runtime_authored_erate_update(
 /* Each Motion event controls only one layer. A/B are normalized continuous
  * controls, but their names and interpretation belong to the captured Function.
  * Sequence has no A/B controls and is deliberately rejected. */
+/* Stage 12D-10: Change Motion L1/L2 use shared slots. Each event handler
+ * validates the active Function and captures it in its own executor slot. */
 static void song_runtime_authored_motion_update(
-    song_authored_motion_runtime_t *runtime,
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar,
     uint8_t allow_start, uint8_t event_id, unsigned layer)
@@ -3630,59 +3045,12 @@ static void song_runtime_authored_motion_update(
     unsigned function_id = LP(layer, P_G1_FUNC);
     unsigned param_a = LP(layer, P_G1_A);
     unsigned param_b = LP(layer, P_G1_B);
-    float tau, progress, value_a, value_b;
-
-    if (!runtime || !clock || !clock->transport || !song_runtime_playback ||
-        !allow_start ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity) {
-        if (runtime && runtime->active)
-            memset(runtime, 0, sizeof *runtime);
-        if (!runtime || !clock || !clock->transport ||
-            !song_runtime_playback || !allow_start)
-            return;
-    }
-
-    if (runtime->active &&
-        pint(&S, function_id) != (int)runtime->function) {
-        /* A Function change changes what A/B mean. Do not send even a final
-         * target into the newly selected generator's controls. */
-        memset(runtime, 0, sizeof *runtime);
+    int function;
+    if (song_runtime_authored_pair_retire(event_id, clock, allow_start, 1u, function_id))
         return;
-    }
-
-    if (runtime->active) {
-        uint8_t state = song_event_player_state(&song_runtime_event_player,
-                                                runtime->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE) {
-            if (state == SONG_EVENT_PLAYER_COMPLETE && runtime->ramping) {
-                if (runtime->owns_a &&
-                    ((runtime->target_a - S.target[param_a] > 0.0015f) ||
-                     (S.target[param_a] - runtime->target_a > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, param_a, runtime->target_a, 0u))
-                        S.target[param_a] = runtime->target_a;
-                    else
-                        return;
-                }
-                if (runtime->owns_b &&
-                    ((runtime->target_b - S.target[param_b] > 0.0015f) ||
-                     (S.target[param_b] - runtime->target_b > 0.0015f))) {
-                    if (cmd(C_PARAM, 0u, param_b, runtime->target_b, 0u))
-                        S.target[param_b] = runtime->target_b;
-                    else
-                        return;
-                }
-                runtime->ramping = 0u;
-                runtime->active = 0u;
-            } else if (state == SONG_EVENT_PLAYER_COMPLETE) {
-                runtime->active = 0u;
-            } else {
-                memset(runtime, 0, sizeof *runtime);
-            }
-        }
-    }
-
-    if (!runtime->active && event_result && event_result->started &&
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
+        return;
+    if (event_result && event_result->started &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
@@ -3691,120 +3059,48 @@ static void song_runtime_authored_motion_update(
         for (i = 0u; i < count; ++i) {
             unsigned index = event_result->started_indices[i];
             const song_project_event_t *event;
-            const song_event_definition_t *definition;
-            int function;
-            uint32_t start_index;
-            uint8_t own_a, own_b;
             const char *name_a, *name_b;
-
-            if (index >= SONG_PROJECT_MAX_EVENTS)
+            uint8_t own_a, own_b;
+            if (!song_runtime_authored_pair_event_valid(index, event_id, &event) ||
+                song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                    index, event_id))
                 continue;
-            event = &song_project_work.events[index];
-            if (event->type != event_id ||
-                song_event_player_state(&song_runtime_event_player, index) !=
-                    SONG_EVENT_PLAYER_ACTIVE)
-                continue;
-            definition = song_event_definition(event->type);
-            if (!definition ||
-                definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
-                definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
-                event->position >= 16u ||
-                event->param_a > 127u || event->param_b > 127u ||
-                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
-                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
-                continue;
-
             function = pint(&S, function_id);
-            if (function < 0 || function >= NUM_GENS ||
-                function == GEN_SEQUENCE)
+            if (function < 0 || function >= NUM_GENS || function == GEN_SEQUENCE)
                 continue;
             name_a = gen_ab_name(function, 0);
             name_b = gen_ab_name(function, 1);
             if (!name_a || !name_a[0] || !name_b || !name_b[0])
                 continue;
-
-            own_a = (uint8_t)!song_runtime_has_param(param_a);
-            own_b = (uint8_t)!song_runtime_has_param(param_b);
-            if (!own_a && !own_b)
-                continue;
-            start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
-                           SONG_PROJECT_BARS_PER_PAGE +
-                           (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
-                          event->position;
-            memset(runtime, 0, sizeof *runtime);
-            runtime->active = 1u;
-            runtime->ramping = 1u;
-            runtime->owns_a = own_a;
-            runtime->owns_b = own_b;
-            runtime->function = (uint8_t)function;
-            runtime->event_index = (uint16_t)index;
-            runtime->project_generation = song_runtime_generation;
-            runtime->discontinuity = clock->discontinuity;
-            runtime->start_index = start_index;
-            runtime->duration = event->duration ? event->duration : 1u;
-            runtime->start_a = fm_clampf(S.target[param_a], 0.0f, 1.0f);
-            runtime->target_a = (float)event->param_a * (1.0f / 127.0f);
-            runtime->last_a = runtime->start_a;
-            runtime->start_b = fm_clampf(S.target[param_b], 0.0f, 1.0f);
-            runtime->target_b = (float)event->param_b * (1.0f / 127.0f);
-            runtime->last_b = runtime->start_b;
-            break;
+            own_a = (uint8_t)(!song_runtime_has_param(param_a) &&
+                !song_runtime_authored_executor_has_param(param_a));
+            own_b = (uint8_t)(!song_runtime_has_param(param_b) &&
+                !song_runtime_authored_executor_has_param(param_b));
+            if (own_a || own_b)
+                (void)song_runtime_authored_pair_start(index, event_id, clock,
+                    param_a, param_b, own_a, own_b,
+                    (float)event->param_a * (1.0f / 127.0f),
+                    (float)event->param_b * (1.0f / 127.0f),
+                    (uint8_t)function);
         }
     }
-
-    if (!runtime->active || !runtime->ramping ||
-        runtime->project_generation != song_runtime_generation ||
-        runtime->discontinuity != clock->discontinuity ||
-        song_event_player_state(&song_runtime_event_player, runtime->event_index) !=
-            SONG_EVENT_PLAYER_ACTIVE)
-        return;
-
-    tau = clock->tau;
-    if (!(tau >= 0.0f)) tau = 0.0f;
-    if (tau >= 1.0f) tau = 0.99999994f;
-    progress = ((float)(local_bar * 16u) + tau * 16.0f -
-                (float)runtime->start_index) / (float)runtime->duration;
-    if (progress < 0.0f) progress = 0.0f;
-    if (progress > 1.0f) progress = 1.0f;
-
-    if (runtime->owns_a) {
-        value_a = runtime->start_a +
-                  (runtime->target_a - runtime->start_a) * progress;
-        if ((value_a - runtime->last_a > 0.0015f) ||
-            (runtime->last_a - value_a > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, param_a, value_a, 0u)) {
-                S.target[param_a] = value_a;
-                runtime->last_a = value_a;
-            }
-        }
-    }
-    if (runtime->owns_b) {
-        value_b = runtime->start_b +
-                  (runtime->target_b - runtime->start_b) * progress;
-        if ((value_b - runtime->last_b > 0.0015f) ||
-            (runtime->last_b - value_b > 0.0015f)) {
-            if (cmd(C_PARAM, 0u, param_b, value_b, 0u)) {
-                S.target[param_b] = value_b;
-                runtime->last_b = value_b;
-            }
-        }
-    }
+    song_runtime_authored_pair_apply(event_id, clock, local_bar, 1u, function_id);
 }
 
 static void song_runtime_authored_motion_l1_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar, uint8_t allow_start)
 {
-    song_runtime_authored_motion_update(&song_runtime_authored_motion_l1,
-        event_result, clock, local_bar, allow_start, SONG_EVENT_ID_05, 0u);
+    song_runtime_authored_motion_update(event_result, clock, local_bar, allow_start,
+        SONG_EVENT_ID_05, 0u);
 }
 
 static void song_runtime_authored_motion_l2_update(
     const song_event_player_result_t *event_result,
     const song_clock_snapshot_t *clock, uint32_t local_bar, uint8_t allow_start)
 {
-    song_runtime_authored_motion_update(&song_runtime_authored_motion_l2,
-        event_result, clock, local_bar, allow_start, SONG_EVENT_ID_58, 1u);
+    song_runtime_authored_motion_update(event_result, clock, local_bar, allow_start,
+        SONG_EVENT_ID_58, 1u);
 }
 
 
@@ -3819,37 +3115,55 @@ static void song_runtime_authored_spread_section_handoff(void)
     }
 }
 
-/* Incoming section Scene values supersede held Rhythm Motion and Turn targets. */
 static void song_runtime_authored_rhythm_motion_section_handoff(void)
 {
-    memset(&song_runtime_authored_rhythm_motion, 0, sizeof song_runtime_authored_rhythm_motion);
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == SONG_EVENT_ID_13)
+            song_runtime_authored_executor_release(slot);
+    }
 }
 
-/* Incoming section Scene values supersede both held Rate targets. */
 static void song_runtime_authored_rate_section_handoff(void)
 {
-    memset(&song_runtime_authored_rate, 0, sizeof song_runtime_authored_rate);
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == SONG_EVENT_ID_06)
+            song_runtime_authored_executor_release(slot);
+    }
 }
 
-/* Incoming section Scene values supersede both held Energy targets. */
 static void song_runtime_authored_energy_section_handoff(void)
 {
-    memset(&song_runtime_authored_energy, 0, sizeof song_runtime_authored_energy);
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == SONG_EVENT_ID_08)
+            song_runtime_authored_executor_release(slot);
+    }
 }
 
-/* Incoming section Scene values supersede both held Reach targets. */
 static void song_runtime_authored_reach_section_handoff(void)
 {
-    memset(&song_runtime_authored_reach, 0, sizeof song_runtime_authored_reach);
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == SONG_EVENT_ID_55)
+            song_runtime_authored_executor_release(slot);
+    }
 }
 
-
-/* Incoming section Scene values supersede both held Contour targets. */
 static void song_runtime_authored_contour_section_handoff(void)
 {
-    memset(&song_runtime_authored_contour, 0, sizeof song_runtime_authored_contour);
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == SONG_EVENT_ID_57)
+            song_runtime_authored_executor_release(slot);
+    }
 }
-
 
 /* A section Scene supersedes any discrete envelope choice still awaiting a
  * command-queue retry from the outgoing section. */
@@ -3861,8 +3175,14 @@ static void song_runtime_authored_discrete_pair_section_handoff(void)
 
 static void song_runtime_authored_motion_section_handoff(void)
 {
-    memset(&song_runtime_authored_motion_l1, 0, sizeof song_runtime_authored_motion_l1);
-    memset(&song_runtime_authored_motion_l2, 0, sizeof song_runtime_authored_motion_l2);
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active &&
+            (slot->event_id == SONG_EVENT_ID_05 ||
+             slot->event_id == SONG_EVENT_ID_58))
+            song_runtime_authored_executor_release(slot);
+    }
 }
 
 /* Saved projects identify runtime by project slot; an unsaved Blueprint uses its source patch slot. */
