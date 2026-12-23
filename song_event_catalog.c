@@ -144,7 +144,7 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
      "", ""}, /* ID 49 retired: section repetition removed. */
     {50u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_SECTION,
      "Extend / shorten section",
-     "Change section duration while preserving phrase and transition constraints."},
+     "Manually extend or shorten the selected section in one-bar steps. Subsequent section boundaries move accordingly; section metadata and events remain unchanged. No phrase or transition restrictions are imposed."},
     {51u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_LIVE,
      "Advance / hold / resume",
      "Performer controls progression or temporarily holds a section."},
