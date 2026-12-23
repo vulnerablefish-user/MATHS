@@ -140,9 +140,8 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {48u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_BLUEPRINT,
      "Section scene assignment",
      "Manually assign one of the four scenes to the selected Blueprint section in the Song Editor; this is an arrangement edit, not a playback transition."},
-    {49u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_SECTION,
-     "Section repeat count",
-     "Set the number of additional plays for the section repeat_ref; 3 means the referenced section plays once plus three repeats."},
+    {0u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
+     "", ""}, /* ID 49 retired: section repetition removed. */
     {50u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_SECTION,
      "Extend / shorten section",
      "Change section duration while preserving phrase and transition constraints."},

@@ -13,12 +13,10 @@ static void make_project(song_project_t *p)
     p->sections[0].length_bars = 4u;
     p->sections[0].scene = 0u;
     p->sections[0].role = 1u;
-    p->sections[0].repeat_ref = SONG_PROJECT_NO_REPEAT;
     p->sections[1].start_bar = 4u;
     p->sections[1].length_bars = 4u;
     p->sections[1].scene = 1u;
     p->sections[1].role = 2u;
-    p->sections[1].repeat_ref = SONG_PROJECT_NO_REPEAT;
     p->pages[0].scene = 0u;
     p->pages[1].scene = 1u;
     p->gesture_stream_seed = 0x12345678u;

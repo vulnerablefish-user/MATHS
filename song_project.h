@@ -21,7 +21,6 @@
     SONG_PROJECT_MAX_PAGES * SONG_PROJECT_PAGE_SIZE + \
     SONG_PROJECT_MAX_EVENTS * SONG_PROJECT_EVENT_SIZE)
 #define SONG_PROJECT_STORAGE_MAX 3840u
-#define SONG_PROJECT_NO_REPEAT 0xFFu
 #define SONG_PROJECT_ARCHETYPE_MAX 4u
 #define SONG_PROJECT_SECTION_LOCKED 0x01u
 #define SONG_PROJECT_SECTION_MANUAL 0x02u
@@ -52,8 +51,7 @@ typedef struct {
     uint8_t role;
     uint8_t objectives;
     uint8_t flags;
-    uint8_t repeat_ref;
-    uint8_t repeat_count; /* additional plays of repeat_ref; zero disables repetition */
+    uint8_t reserved[2];
 } song_project_section_t;
 
 typedef struct {
@@ -196,9 +194,7 @@ static inline int song_project_sections_valid(const song_project_section_t *sect
             (s->flags & (uint8_t)~SONG_PROJECT_SECTION_FLAGS_MASK) != 0u ||
             (i != 0u && s->start_bar < previous_end))
             return 0;
-        if (s->repeat_ref != SONG_PROJECT_NO_REPEAT &&
-            (s->repeat_ref >= count || s->repeat_ref == i))
-            return 0;
+        if (s->reserved[0] != 0u || s->reserved[1] != 0u) return 0;
         previous_end = end;
     }
     return 1;
@@ -232,7 +228,7 @@ static inline void song_project_write_section(uint8_t *out,
 {
     out[0] = s->start_bar; out[1] = s->length_bars; out[2] = s->scene;
     out[3] = s->role; out[4] = s->objectives; out[5] = s->flags;
-    out[6] = s->repeat_ref; out[7] = s->repeat_count;
+    out[6] = 0u; out[7] = 0u;
 }
 
 static inline void song_project_read_section(song_project_section_t *s,
@@ -240,7 +236,7 @@ static inline void song_project_read_section(song_project_section_t *s,
 {
     s->start_bar = in[0]; s->length_bars = in[1]; s->scene = in[2];
     s->role = in[3]; s->objectives = in[4]; s->flags = in[5];
-    s->repeat_ref = in[6]; s->repeat_count = in[7];
+    s->reserved[0] = 0u; s->reserved[1] = 0u; /* discard legacy repeat metadata */
 }
 
 static inline size_t song_project_encoded_size_for(const song_project_t *p)
@@ -325,13 +321,10 @@ static inline int song_project_wire_valid(const uint8_t *data, size_t length)
     offset = SONG_PROJECT_HEADER_SIZE;
     for (i = 0; i < (size_t)generated + sections; ++i, offset += SONG_PROJECT_SECTION_SIZE) {
         unsigned end = (unsigned)data[offset] + (unsigned)data[offset + 1u];
-        uint8_t count = (i < generated) ? generated : sections;
         size_t local = (i < generated) ? i : i - generated;
-        uint8_t repeat = data[offset + 6u];
         if (data[offset + 1u] == 0u || data[offset] >= SONG_PROJECT_MAX_BARS ||
             end > SONG_PROJECT_MAX_BARS || data[offset + 2u] >= 4u ||
-            (data[offset + 5u] & (uint8_t)~SONG_PROJECT_SECTION_FLAGS_MASK) != 0u ||
-            (repeat != SONG_PROJECT_NO_REPEAT && (repeat >= count || repeat == local)))
+            (data[offset + 5u] & (uint8_t)~SONG_PROJECT_SECTION_FLAGS_MASK) != 0u)
             return 0;
         if (local != 0u) {
             size_t prev = offset - SONG_PROJECT_SECTION_SIZE;

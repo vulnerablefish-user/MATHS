@@ -61,7 +61,6 @@ static void test_determinism_and_validity(void)
     for (i = 0; i < a.section_count; ++i) {
         assert(a.sections[i].start_bar < 48u);
         assert(a.sections[i].scene < 4u);
-        assert(a.sections[i].repeat_count == 0u);
         if (i) assert(a.sections[i].start_bar ==
                       a.sections[i - 1u].start_bar + a.sections[i - 1u].length_bars);
     }

@@ -13,7 +13,6 @@ static void fill_section(song_project_section_t *s, unsigned start, unsigned len
     s->scene = (uint8_t)scene;
     s->role = (uint8_t)role;
     s->objectives = 0xE4u;
-    s->repeat_ref = SONG_PROJECT_NO_REPEAT;
 }
 
 static void fill_project(song_project_t *p, unsigned pages)
@@ -41,7 +40,6 @@ static void fill_project(song_project_t *p, unsigned pages)
     fill_section(&p->sections[1], 4u, 6u, 1u, 2u);
     fill_section(&p->sections[2], 10u, 8u, 2u, 3u);
     p->sections[1].flags = SONG_PROJECT_SECTION_LOCKED;
-    p->sections[2].repeat_ref = 0u;
     for (i = 0; i < pages; ++i) {
         p->pages[i].scene = (uint8_t)(i % 4u);
         p->pages[i].objectives = (uint8_t)(i & 0xFFu);
@@ -108,7 +106,6 @@ int main(void)
     assert(b.blueprint_revision == a.blueprint_revision);
     assert(b.generated_section_count == a.generated_section_count);
     assert(b.section_count == a.section_count);
-    assert(b.sections[2].repeat_ref == 0u);
     assert(b.sections[1].flags == SONG_PROJECT_SECTION_LOCKED);
     assert(b.events[0].duration == a.events[0].duration);
     assert(b.events[1].flags == a.events[1].flags);
@@ -171,7 +168,7 @@ int main(void)
     a.sections[0].length_bars = 0u;
     assert(!song_project_validate(&a));
     fill_project(&a, 1u);
-    a.sections[2].repeat_ref = 3u;
+    a.sections[0].reserved[0] = 1u;
     assert(!song_project_validate(&a));
     fill_project(&a, 1u);
     a.archetype = 5u;

@@ -283,7 +283,7 @@ static struct {
     song_project_section_t sections[SONG_PROJECT_MAX_SECTIONS];
     song_project_page_t pages[SONG_PROJECT_MAX_PAGES];
 } song_editor_blueprint_snapshot;
-static uint8_t song_editor_structural_op; /* 0 scene, 1 repeat, 2 length, 3 split */
+static uint8_t song_editor_structural_op; /* 0 scene, 1 length, 2 split */
 static uint8_t song_editor_split_pending;
 static uint8_t song_editor_split_section;
 static uint8_t song_editor_split_left_length;
@@ -10521,15 +10521,15 @@ static void encoders_in(void)
         /* G3: K1 selects a Blueprint operation; K2 edits its value. */
         if (song_editor_structural_mode) {
             if (e[EN_K1]) {
-                int op = ((int)song_editor_structural_op + e[EN_K1]) % 4;
-                if (op < 0) op += 4;
-                if (song_editor_structural_op == 3u)
+                int op = ((int)song_editor_structural_op + e[EN_K1]) % 3;
+                if (op < 0) op += 3;
+                if (song_editor_structural_op == 2u)
                     song_editor_split_pending = 0u;
                 song_editor_structural_op = (uint8_t)op;
-                if (op == 3) song_editor_begin_split_preview();
+                if (op == 2) song_editor_begin_split_preview();
                 ui.redraw = 1u;
             }
-            if (song_editor_structural_op == 3u) {
+            if (song_editor_structural_op == 2u) {
                 if (e[EN_K2]) song_editor_split_step(e[EN_K2]);
                 if (e[EN_K3]) song_editor_split_scene_step(e[EN_K3]);
                 if (e[EN_K4]) song_editor_split_role_step(e[EN_K4]);
@@ -10936,16 +10936,6 @@ static int song_editor_selected_section(void)
     return song_editor_section_for_bar(song_editor_selected_bar());
 }
 
-/* Other section indices in ascending order, followed by No Repeat. */
-static uint8_t song_editor_repeat_option(uint8_t section, unsigned option)
-{
-    unsigned i, seen = 0u;
-    for (i = 0u; i < song_project_work.section_count; ++i) {
-        if (i == section) continue;
-        if (seen++ == option) return (uint8_t)i;
-    }
-    return SONG_PROJECT_NO_REPEAT;
-}
 
 static void song_editor_begin_split_preview(void)
 {
@@ -11055,9 +11045,7 @@ static void song_editor_structural_step(int delta)
 {
     int section_index = song_editor_selected_section();
     song_project_section_t *section;
-    uint8_t scene, repeat_ref;
-    unsigned option, count, next;
-    int i;
+    uint8_t scene;
     if (section_index < 0 || !delta) return;
     section = &song_project_work.sections[section_index];
 
@@ -11110,7 +11098,6 @@ static void song_editor_structural_step(int delta)
     }
 
     scene = section->scene;
-    repeat_ref = section->repeat_ref;
     /* Family G Event 48 is implemented by this existing Structural Editor
      * Scene operation: a manual Blueprint assignment, never a playback cue. */
     if (song_editor_structural_op == 0u) {
@@ -11118,44 +11105,20 @@ static void song_editor_structural_step(int delta)
         if (value < 0) value += 4;
         scene = (uint8_t)value;
     } else {
-        count = song_project_work.section_count;
-        if (count < 2u) return;
-        option = count - 1u; /* No Repeat */
-        for (i = 0; i < (int)count - 1; ++i) {
-            if (song_editor_repeat_option((uint8_t)section_index, (unsigned)i) == repeat_ref) {
-                option = (unsigned)i;
-                break;
-            }
-        }
-        {
-            int wrapped = ((int)option + delta) % (int)count;
-            if (wrapped < 0) wrapped += (int)count;
-            next = (unsigned)wrapped;
-        }
-        repeat_ref = song_editor_repeat_option((uint8_t)section_index, next);
+        return; /* Length and Split are handled above. */
     }
 
-    if (scene == section->scene && repeat_ref == section->repeat_ref) return;
+    if (scene == section->scene) return;
     if (!song_blueprint_set_section(&song_project_work, (uint8_t)section_index,
                                     scene, section->role, section->objectives,
-                                    section->flags, repeat_ref)) {
+                                    section->flags)) {
         app_say("Blueprint edit refused", "validation failed");
         return;
     }
     song_editor_blueprint_dirty = 1u;
     ui.redraw = 1u;
-    if (song_editor_structural_op == 0u) {
-        app_say("Section scene", scene == 0u ? "Scene 1" :
-                scene == 1u ? "Scene 2" : scene == 2u ? "Scene 3" : "Scene 4");
-    } else if (repeat_ref == SONG_PROJECT_NO_REPEAT) {
-        app_say("Section repeat", "No Repeat");
-    } else {
-        char detail[24], number[8];
-        int_text((int32_t)repeat_ref + 1, number);
-        text_cpy(detail, "Section ", sizeof detail);
-        text_cat(detail, number);
-        app_say("Section repeat", detail);
-    }
+    app_say("Section scene", scene == 0u ? "Scene 1" :
+            scene == 1u ? "Scene 2" : scene == 2u ? "Scene 3" : "Scene 4");
 }
 
 static void draw_song_editor_timeline(void)
@@ -12279,15 +12242,7 @@ static void draw_footer(void)
                 text_cpy(value, "Scene ", sizeof value);
                 int_text((int32_t)section->scene + 1, number);
                 text_cat(value, number);
-            } else if (song_editor_structural_op == 1u) {
-                if (section->repeat_ref == SONG_PROJECT_NO_REPEAT) {
-                    text_cpy(value, "No Repeat", sizeof value);
-                } else {
-                    text_cpy(value, "Repeat: Section ", sizeof value);
-                    int_text((int32_t)section->repeat_ref + 1, number);
-                    text_cat(value, number);
-                }
-            } else if (song_editor_structural_op == 3u) {
+            } else if (song_editor_structural_op == 2u) {
                 if (song_editor_split_pending) {
                     text_cpy(value, "Left: ", sizeof value);
                     int_text((int32_t)song_editor_split_left_length, number);
@@ -12304,11 +12259,10 @@ static void draw_footer(void)
             }
             clip_text(4, 15, 232, &FONT_XS,
                       song_editor_structural_op == 0u ? "K1 Operation: Scene" :
-                      song_editor_structural_op == 1u ? "K1 Operation: Repeat" :
-                      song_editor_structural_op == 2u ? "K1 Operation: Section Length" :
+                      song_editor_structural_op == 1u ? "K1 Operation: Section Length" :
                       "K1 Operation: Split", C_WHITE);
             clip_text(4, 28, 232, &FONT_XS, value, C_HI);
-            if (song_editor_structural_op == 3u && song_editor_split_pending) {
+            if (song_editor_structural_op == 2u && song_editor_split_pending) {
                 char scene_text[8], role_text[20];
                 int_text((int32_t)song_editor_split_scene + 1, scene_text);
                 text_cpy(role_text, song_editor_role_name(song_editor_split_role), sizeof role_text);
@@ -12602,7 +12556,7 @@ static void draw_song_editor_structure_main(void)
             }
 
             /* G4 previews the boundary after the chosen number of left bars. */
-            if (song_editor_structural_mode && song_editor_structural_op == 3u &&
+            if (song_editor_structural_mode && song_editor_structural_op == 2u &&
                 song_editor_split_pending &&
                 absolute_bar == (unsigned)song_project_work.sections[song_editor_split_section].start_bar +
                                 song_editor_split_left_length) {
@@ -12612,7 +12566,7 @@ static void draw_song_editor_structure_main(void)
                 cv_line(marker_x - 4, 95, marker_x + 4, 95, C_HI);
                 cv_text(x + 5, 88, &FONT_XS, "SPLIT PREVIEW", C_HI);
             } else if (absolute_bar == selected_bar &&
-                       !(song_editor_structural_mode && song_editor_structural_op == 3u)) {
+                       !(song_editor_structural_mode && song_editor_structural_op == 2u)) {
                 int marker_x = x;
                 cv_line(marker_x, 88, marker_x - 4, 95, C_HI);
                 cv_line(marker_x, 88, marker_x + 4, 95, C_HI);

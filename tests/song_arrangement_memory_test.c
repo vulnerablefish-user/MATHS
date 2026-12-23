@@ -6,8 +6,7 @@
 #include "song_arrangement_memory.h"
 
 static song_project_section_t section_make(uint8_t scene, uint8_t role,
-                                            uint8_t start, uint8_t length,
-                                            uint8_t repeat_ref)
+                                            uint8_t start, uint8_t length)
 {
     song_project_section_t s;
     memset(&s, 0, sizeof s);
@@ -15,7 +14,6 @@ static song_project_section_t section_make(uint8_t scene, uint8_t role,
     s.role = role;
     s.start_bar = start;
     s.length_bars = length;
-    s.repeat_ref = repeat_ref;
     return s;
 }
 
@@ -56,21 +54,19 @@ static void test_gesture_context_window_and_last_bar(void)
     assert(r.absolute_bar == 10u && r.candidate_id == 7u);
 }
 
-static void test_structural_repeat_and_scene_history(void)
+static void test_section_and_scene_history(void)
 {
     song_arrangement_memory_t m;
-    song_project_section_t a = section_make(0u, 1u, 0u, 4u,
-                                             SONG_PROJECT_NO_REPEAT);
-    song_project_section_t b = section_make(2u, 2u, 4u, 8u, 0u);
+    song_project_section_t a = section_make(0u, 1u, 0u, 4u);
+    song_project_section_t b = section_make(2u, 2u, 4u, 8u);
     song_memory_section_record_t r;
     song_memory_init(&m);
     assert(song_memory_record_section(&m, 0u, &a, 100u));
     assert(song_memory_record_section(&m, 1u, &b, 104u));
-    assert(song_memory_repeat_count(&m, 0u) == 1u);
     assert(song_memory_scene_count(&m, 0u) == 1u);
     assert(song_memory_scene_count(&m, 2u) == 1u);
     assert(song_memory_get_section(&m, 1u, &r));
-    assert(r.absolute_bar == 104u && r.repeat_ref == 0u);
+    assert(r.absolute_bar == 104u);
     assert(r.section_index == 1u && r.length_bars == 8u);
 }
 
@@ -82,7 +78,7 @@ static void test_ring_rollover_is_chronological(void)
     song_project_section_t s;
     unsigned i;
     song_memory_init(&m);
-    s = section_make(1u, 2u, 0u, 4u, SONG_PROJECT_NO_REPEAT);
+    s = section_make(1u, 2u, 0u, 4u);
     for (i = 0u; i < SONG_MEMORY_GESTURE_CAPACITY + 3u; ++i)
         assert(song_memory_record_gesture(&m, (uint8_t)(i + 1u), i,
                                           0u, 2u, 1u));
@@ -106,8 +102,7 @@ static void test_ring_rollover_is_chronological(void)
 static void test_reset_and_read_only_queries(void)
 {
     song_arrangement_memory_t m;
-    song_project_section_t s = section_make(3u, 4u, 0u, 4u,
-                                             SONG_PROJECT_NO_REPEAT);
+    song_project_section_t s = section_make(3u, 4u, 0u, 4u);
     uint8_t before_write, before_count;
     song_memory_init(&m);
     assert(song_memory_record_gesture(&m, 9u, 50u, 3u, 4u, 4u));
@@ -127,7 +122,7 @@ int main(void)
 {
     test_initial_state_and_invalid_inputs();
     test_gesture_context_window_and_last_bar();
-    test_structural_repeat_and_scene_history();
+    test_section_and_scene_history();
     test_ring_rollover_is_chronological();
     test_reset_and_read_only_queries();
     puts("Song Arrangement Memory 9D-B tests passed");

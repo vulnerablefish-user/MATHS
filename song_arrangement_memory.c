@@ -63,7 +63,6 @@ int song_memory_record_section(song_arrangement_memory_t *memory,
     record->role = section->role;
     record->start_bar = section->start_bar;
     record->length_bars = section->length_bars;
-    record->repeat_ref = section->repeat_ref;
     memory->section_write =
         (uint8_t)((memory->section_write + 1u) % SONG_MEMORY_SECTION_CAPACITY);
     if (memory->section_count < SONG_MEMORY_SECTION_CAPACITY)
@@ -140,22 +139,6 @@ int song_memory_gesture_last_bar(const song_arrangement_memory_t *memory,
     return 1;
 }
 
-uint8_t song_memory_repeat_count(const song_arrangement_memory_t *memory,
-                                 uint8_t source_section_index)
-{
-    unsigned i;
-    uint8_t count = 0u;
-    uint8_t oldest;
-    if (!memory || !memory->initialized)
-        return 0u;
-    oldest = section_oldest_index(memory);
-    for (i = 0u; i < memory->section_count; ++i) {
-        uint8_t slot = (uint8_t)((oldest + i) % SONG_MEMORY_SECTION_CAPACITY);
-        if (memory->sections[slot].repeat_ref == source_section_index)
-            ++count;
-    }
-    return count;
-}
 
 uint8_t song_memory_scene_count(const song_arrangement_memory_t *memory,
                                 uint8_t scene)

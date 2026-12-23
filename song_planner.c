@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "song_planner.h"
 
-#define PLANNER_NO_REPEAT SONG_PROJECT_NO_REPEAT
 
 static uint32_t planner_mix(uint32_t x)
 {
@@ -321,13 +320,6 @@ int song_planner_generate(const song_planner_brief_t *b, song_project_t *project
         s->objectives = planner_objectives(b->objectives, roles[i],
                                            b->strategy_profile, i, count);
         s->flags = 0u;
-        s->repeat_ref = PLANNER_NO_REPEAT;
-        s->repeat_count = 0u;
-        if (archetype == SONG_PLANNER_ARCHETYPE_CYCLIC && i >= 2u)
-            s->repeat_ref = (uint8_t)(i & 1u);
-        else if (i >= 3u && roles[i] == SONG_PLANNER_ROLE_DEVELOPMENT &&
-                 (planner_next(&rng) & 3u) == 0u)
-            s->repeat_ref = (uint8_t)(i - 2u);
         previous_scene = scene;
         bar += lengths[i];
     }

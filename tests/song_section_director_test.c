@@ -20,19 +20,16 @@ static song_project_t project_make(void)
     p.sections[0].scene = 0u;
     p.sections[0].role = 1u;
     p.sections[0].objectives = 0xE4u;
-    p.sections[0].repeat_ref = SONG_PROJECT_NO_REPEAT;
     p.sections[1].start_bar = 4u;
     p.sections[1].length_bars = 8u;
     p.sections[1].scene = 2u;
     p.sections[1].role = 2u;
     p.sections[1].objectives = 0x39u;
-    p.sections[1].repeat_ref = SONG_PROJECT_NO_REPEAT;
     p.sections[2].start_bar = 12u;
     p.sections[2].length_bars = 4u;
     p.sections[2].scene = 1u;
     p.sections[2].role = 6u;
     p.sections[2].objectives = 0x1Bu;
-    p.sections[2].repeat_ref = SONG_PROJECT_NO_REPEAT;
     memcpy(p.generated_sections, p.sections, sizeof p.sections[0] * 3u);
     {
         unsigned i;

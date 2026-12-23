@@ -9,10 +9,7 @@
 int song_blueprint_validate(const song_project_t *project);
 int song_blueprint_set_section(song_project_t *project, uint8_t index,
                                uint8_t scene, uint8_t role, uint8_t objectives,
-                               uint8_t flags, uint8_t repeat_ref);
-/* Number of additional plays for the section's existing repeat_ref. */
-int song_blueprint_set_repeat_count(song_project_t *project, uint8_t index,
-                                    uint8_t repeat_count);
+                               uint8_t flags);
 int song_blueprint_resize_section(song_project_t *project, uint8_t index,
                                   uint8_t new_length_bars);
 /* Split one section. The new right-hand section receives the supplied metadata. */

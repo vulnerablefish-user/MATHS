@@ -23,7 +23,6 @@ typedef struct {
     uint8_t role;
     uint8_t start_bar;
     uint8_t length_bars;
-    uint8_t repeat_ref;
 } song_memory_section_record_t;
 
 typedef struct {
@@ -68,8 +67,6 @@ uint8_t song_memory_gesture_count(const song_arrangement_memory_t *memory,
 int song_memory_gesture_last_bar(const song_arrangement_memory_t *memory,
                                  uint8_t candidate_id,
                                  uint32_t *absolute_bar);
-uint8_t song_memory_repeat_count(const song_arrangement_memory_t *memory,
-                                 uint8_t source_section_index);
 uint8_t song_memory_scene_count(const song_arrangement_memory_t *memory,
                                 uint8_t scene);
 
