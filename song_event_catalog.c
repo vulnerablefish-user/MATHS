@@ -11,9 +11,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
      "Set Layer 1 and Layer 2 point counts independently; Sequence is not eligible."},
     {0u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
      "", ""}, /* ID 3 retired: Build / thin points. */
-    {4u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_SCALAR, SONG_EVENT_BOUNDARY_SECTION,
+    {4u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_SECTION,
      "Change Function",
-     "Structural change; normally at a section boundary; temporary changes return to the section anchor."},
+     "K3 selects Layer 1 or 2; K4 selects Orbit, Ladder, Swarm, Lorenz, Motif, Drift, Billiard, Gravity, Stride, Loops, Erode or Chords. Each touched layer retains its original Function across later Event 4 replacements; restore on latest event completion or playback stop. A/B, Scale and Root are untouched; Sequence and Percussion are excluded."},
     {5u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Change Motion L1",
      "Change Layer 1 generator A/B controls using the active Function's names and meanings."},

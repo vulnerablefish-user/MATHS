@@ -1925,6 +1925,166 @@ static void song_runtime_reset_components(void)
     memset(&song_runtime_ownership, 0, sizeof song_runtime_ownership);
 }
 
+/* Stage 12D: Event 4 temporary structural Function chain.
+ * One shared slot represents the latest Event 4 in the chain. Its two targets
+ * are fixed to Layer 1/Layer 2 Function, so each layer's first captured value
+ * survives later Event 4 replacements. A later event updates only its selected
+ * layer destination and becomes the chain's new lifecycle owner.
+ * Structural Function changes use C_PARAM directly; A/B, Scale and Root are
+ * deliberately untouched. */
+static void song_runtime_authored_function_chain_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint8_t allow_start)
+{
+    unsigned i, target;
+    song_authored_executor_slot_t *chain = (song_authored_executor_slot_t *)0;
+    uint8_t can_start = (uint8_t)(allow_start && clock && clock->transport &&
+                                  song_runtime_playback);
+
+    /* Project replacement invalidates the old project's ownership. A clock
+     * discontinuity or transport stop, by contrast, must restore still-owned
+     * Functions and keep retrying if the command queue is temporarily full. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == 4u) {
+            chain = slot;
+            break;
+        }
+    }
+    if (chain && chain->project_generation != song_runtime_generation) {
+        song_runtime_authored_executor_release(chain);
+        chain = (song_authored_executor_slot_t *)0;
+    }
+    if (chain && clock && chain->discontinuity != clock->discontinuity) {
+        /* Restore the old transport generation first. Never transfer its
+         * captured baseline into a seeked/restarted timeline. */
+        can_start = 0u;
+    }
+
+    /* Admit starts before servicing completion: a new section's Event 4 must
+     * replace the previous chain owner even if the previous event completes on
+     * this same Director tick. */
+    if (can_start && event_result && event_result->started &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        !song_runtime_scheduler.pending) {
+        unsigned count = event_result->started;
+        if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+            count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+        for (i = 0u; i < count; ++i) {
+            unsigned index = event_result->started_indices[i];
+            const song_project_event_t *event;
+            const song_event_definition_t *definition;
+            unsigned layer, param;
+            float destination;
+            uint8_t bit;
+
+            if (index >= SONG_PROJECT_MAX_EVENTS)
+                continue;
+            event = &song_project_work.events[index];
+            if (event->type != 4u ||
+                song_event_player_state(&song_runtime_event_player, index) !=
+                    SONG_EVENT_PLAYER_ACTIVE)
+                continue;
+            definition = song_event_definition(event->type);
+            if (!definition || definition->family != SONG_EVENT_FAMILY_A ||
+                definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
+                definition->boundary != SONG_EVENT_BOUNDARY_SECTION ||
+                event->position >= 16u || event->param_a > 1u ||
+                event->param_b > 11u ||
+                (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+                (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+                continue;
+
+            layer = event->param_a;
+            param = layer == 0u ? P_G1_FUNC : P_G2_FUNC;
+            bit = (uint8_t)(1u << layer);
+            destination = ((float)event->param_b + 0.5f) / (float)NUM_GENS;
+
+            if (!chain) {
+                chain = song_runtime_authored_executor_alloc(
+                    song_runtime_authored_executor_pool, index, 4u);
+                if (!chain)
+                    continue;
+                chain->event_id = 4u;
+                chain->target_count = 2u;
+                chain->target_param[0] = (uint8_t)P_G1_FUNC;
+                chain->target_param[1] = (uint8_t)P_G2_FUNC;
+                chain->project_generation = song_runtime_generation;
+                chain->discontinuity = clock->discontinuity;
+            }
+
+            /* A target already owned by this chain keeps its original value.
+             * A newly touched layer captures its own current Function. */
+            if (!(chain->owns_mask & bit)) {
+                if (song_runtime_has_param(param) ||
+                    song_runtime_authored_executor_has_param(param))
+                    continue;
+                if (layer == 0u) {
+                    chain->value[0] = fm_clampf(S.target[param], 0.0f, 1.0f);
+                    chain->value[1] = destination;
+                    chain->value[2] = S.target[param];
+                } else {
+                    chain->value[3] = fm_clampf(S.target[param], 0.0f, 1.0f);
+                    chain->value[4] = destination;
+                    chain->value[5] = S.target[param];
+                }
+                chain->owns_mask |= bit;
+            } else if (layer == 0u) {
+                chain->value[1] = destination;
+            } else {
+                chain->value[4] = destination;
+            }
+
+            chain->event_index = (uint16_t)index;
+            chain->discontinuity = clock->discontinuity;
+        }
+    }
+
+    if (chain && chain->owns_mask == 0u) {
+        song_runtime_authored_executor_release(chain);
+        chain = (song_authored_executor_slot_t *)0;
+    }
+    if (!chain)
+        return;
+
+    /* If the latest event is still active, apply/hold its selected destinations.
+     * If stopped, cancelled, completed or discontinuous, restore each still-owned
+     * layer independently. Failed C_PARAM sends remain owned and are retried. */
+    {
+        uint8_t state = can_start ?
+            song_event_player_state(&song_runtime_event_player, chain->event_index) :
+            0u; /* inactive state; restore path is selected explicitly */
+        uint8_t restore = (uint8_t)(!can_start || state != SONG_EVENT_PLAYER_ACTIVE ||
+            chain->discontinuity != (clock ? clock->discontinuity : chain->discontinuity));
+
+        for (target = 0u; target < 2u; ++target) {
+            uint8_t bit = (uint8_t)(1u << target);
+            unsigned param = target == 0u ? P_G1_FUNC : P_G2_FUNC;
+            float desired, current;
+            if (!(chain->owns_mask & bit))
+                continue;
+            desired = restore ? (target == 0u ? chain->value[0] : chain->value[3]) :
+                                (target == 0u ? chain->value[1] : chain->value[4]);
+            current = S.target[param];
+            if ((desired - current > 0.0015f) || (current - desired > 0.0015f)) {
+                if (cmd(C_PARAM, 0u, param, desired, 0u))
+                    S.target[param] = desired;
+                else
+                    continue;
+            }
+            if (restore)
+                chain->owns_mask &= (uint8_t)~bit;
+            else if (target == 0u)
+                chain->value[2] = desired;
+            else
+                chain->value[5] = desired;
+        }
+    }
+
+    if (chain->owns_mask == 0u)
+        song_runtime_authored_executor_release(chain);
+}
+
 /* Stage 12D-3: Event 42 Filter sweep, now hosted by the shared executor pool.
  * The event player remains authoritative for lifecycle. Pool saturation refuses
  * a new start without disturbing any currently active executor. */
@@ -5772,6 +5932,7 @@ static void song_runtime_director_tick(void)
     song_clock_read(&clock);
     if (!song_runtime_playback) {
         /* A user stop clears playback before the next Director tick. */
+        song_runtime_authored_function_chain_update((const song_event_player_result_t *)0, &clock, 0u);
         song_runtime_authored_temporary_drums_update((const song_event_player_result_t *)0,
             &clock, 0u, 0u);
         song_runtime_authored_modulation_controls_update((const song_event_player_result_t *)0,
@@ -5794,6 +5955,7 @@ static void song_runtime_director_tick(void)
             &song_project_work, 0u,
             song_project_total_bars(&song_project_work), 0u, 0u,
             clock.discontinuity, 0u, &event_result);
+        song_runtime_authored_function_chain_update(&event_result, &clock, 0u);
         song_runtime_authored_filter_update(&event_result, &clock, 0u, 0u, 0u);
         song_runtime_authored_prominence_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_distribution_update(&event_result, &clock, 0u, 0u);
@@ -5837,6 +5999,7 @@ static void song_runtime_director_tick(void)
             (void)song_event_player_update(&song_runtime_event_player,
                 &song_project_work, 0u, total_bars, local_bar, 0u,
                 clock.discontinuity, 0u, &event_result);
+            song_runtime_authored_function_chain_update(&event_result, &clock, 0u);
             song_runtime_authored_filter_update(&event_result, &clock, local_bar, 0u, 0u);
             song_runtime_authored_prominence_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_distribution_update(&event_result, &clock, local_bar, 0u);
@@ -5901,6 +6064,7 @@ static void song_runtime_director_tick(void)
             song_project_total_bars(&song_project_work), local_bar,
             (uint8_t)event_position, clock.discontinuity,
             grid.opportunity, &event_result);
+        song_runtime_authored_function_chain_update(&event_result, &clock, 1u);
         song_runtime_authored_filter_update(&event_result, &clock, local_bar,
                                              (uint8_t)event_position, 1u);
         song_runtime_authored_prominence_update(&event_result, &clock, local_bar, 1u);
@@ -9838,7 +10002,7 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     { 1u, "L1 change", "L2 change", 127u, 127u },
     { 2u, "L1 points", "L2 points", 127u, 127u },
     { 3u, "Direction", "Strength", 1u, 127u },
-    { 4u, "Function", "Transition", 127u, 1u },
+    { 4u, "Layer", "Function", 1u, 11u },
     { 5u, "A", "B", 127u, 127u },
     {58u, "A", "B", 127u, 127u },
     { 6u, "G1 Rate", "G2 Rate", 127u, 127u },
