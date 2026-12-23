@@ -3139,6 +3139,162 @@ static void song_runtime_authored_drum_voicing_update(
     }
 }
 
+/* Stage 12D-14: Event 17 - phrase fill and ghost.
+ * K3 sets Fill and K4 sets Ghost independently. The DSP already confines
+ * Fill to its phrase-final-bar window; Ghost remains active throughout the
+ * event. Both values are restored at the next phrase boundary after completion.
+ */
+static void song_runtime_authored_fill_ghost_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint8_t allow_start)
+{
+    unsigned i, count;
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
+        for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+            song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+            if (slot->active && slot->event_id == SONG_EVENT_ID_17)
+                song_runtime_authored_executor_release(slot);
+        }
+        return;
+    }
+
+    /* Keep the two controls active for the event. On completion, wait for a
+       phrase boundary, then restore both captured values. Queue failures are
+       retried without losing the restoration request. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        uint8_t state;
+        unsigned target;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_17)
+            continue;
+        if (slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
+        if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        if (state == SONG_EVENT_PLAYER_COMPLETE &&
+            (slot->value[1] != slot->value[0] || slot->value[4] != slot->value[3])) {
+            unsigned phrase_length = song_phrase_length(pint(&S, P_RH_PHRASE));
+            if (phrase_length && clock->tau < 0.02f &&
+                (clock->bar % phrase_length) == 0u) {
+                slot->value[1] = slot->value[0];
+                slot->value[4] = slot->value[3];
+            }
+        }
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned param = slot->target_param[target];
+            float destination = slot->value[target * 3u + 1u];
+            if (!(slot->owns_mask & (uint8_t)(1u << target)) || param >= NUM_PARAMS)
+                continue;
+            if (song_runtime_has_param(param)) {
+                slot->owns_mask &= (uint8_t)~(1u << target);
+                slot->value[target * 3u + 1u] = slot->value[target * 3u];
+                slot->value[target * 3u + 2u] = slot->value[target * 3u];
+                continue;
+            }
+            if (slot->value[target * 3u + 2u] == destination)
+                continue;
+            if (cmd(C_PARAM, 0u, param, destination, 0u)) {
+                S.target[param] = destination;
+                slot->value[target * 3u + 2u] = destination;
+            }
+        }
+        if (state == SONG_EVENT_PLAYER_COMPLETE) {
+            uint8_t pending = 0u;
+            for (target = 0u; target < slot->target_count && target < 2u; ++target)
+                if ((slot->owns_mask & (uint8_t)(1u << target)) &&
+                    slot->value[target * 3u + 2u] != slot->value[target * 3u + 1u])
+                    pending = 1u;
+            if (!pending && slot->value[1] == slot->value[0] &&
+                slot->value[4] == slot->value[3])
+                song_runtime_authored_executor_release(slot);
+        }
+    }
+
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+        song_runtime_scheduler.pending || !event_result || !event_result->started)
+        return;
+    count = event_result->started;
+    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+    for (i = 0u; i < count; ++i) {
+        unsigned index = event_result->started_indices[i];
+        const song_project_event_t *event;
+        const song_event_definition_t *definition;
+        song_authored_executor_slot_t *slot;
+        unsigned phrase_length;
+        uint8_t own_fill, own_ghost;
+        if (index >= SONG_PROJECT_MAX_EVENTS)
+            continue;
+        event = &song_project_work.events[index];
+        if (event->type != SONG_EVENT_ID_17 ||
+            song_event_player_state(&song_runtime_event_player, index) !=
+                SONG_EVENT_PLAYER_ACTIVE ||
+            song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                index, SONG_EVENT_ID_17))
+            continue;
+        definition = song_event_definition(event->type);
+        phrase_length = song_phrase_length(pint(&S, P_RH_PHRASE));
+        if (!definition || definition->parameter_model != SONG_EVENT_PARAM_GROUPED ||
+            definition->boundary != SONG_EVENT_BOUNDARY_PHRASE ||
+            event->position != 0u || event->param_a > 127u || event->param_b > 127u ||
+            (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+            (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED) || !phrase_length ||
+            clock->tau >= 0.02f || (clock->bar % phrase_length) != 0u)
+            continue;
+        own_fill = (uint8_t)(!song_runtime_has_param(P_RH_FILL) &&
+            !song_runtime_authored_executor_has_param(P_RH_FILL));
+        own_ghost = (uint8_t)(!song_runtime_has_param(P_RH_GHOST) &&
+            !song_runtime_authored_executor_has_param(P_RH_GHOST));
+        if (!own_fill && !own_ghost)
+            continue;
+        slot = song_runtime_authored_executor_alloc(
+            song_runtime_authored_executor_pool, index, SONG_EVENT_ID_17);
+        if (!slot)
+            continue;
+        slot->target_count = 2u;
+        slot->target_param[0] = (uint8_t)P_RH_FILL;
+        slot->target_param[1] = (uint8_t)P_RH_GHOST;
+        slot->owns_mask = (uint8_t)((own_fill ? 1u : 0u) | (own_ghost ? 2u : 0u));
+        slot->project_generation = song_runtime_generation;
+        slot->discontinuity = clock->discontinuity;
+        slot->value[0] = fm_clampf(S.target[P_RH_FILL], 0.0f, 1.0f);
+        slot->value[1] = (float)event->param_a / 127.0f;
+        slot->value[2] = slot->value[0];
+        slot->value[3] = fm_clampf(S.target[P_RH_GHOST], 0.0f, 1.0f);
+        slot->value[4] = (float)event->param_b / 127.0f;
+        slot->value[5] = slot->value[3];
+    }
+
+    /* Apply both controls at phrase entry. Failed queue writes are retried. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        unsigned target;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_17 ||
+            slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity ||
+            song_event_player_state(&song_runtime_event_player, slot->event_index) !=
+                SONG_EVENT_PLAYER_ACTIVE)
+            continue;
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned param = slot->target_param[target];
+            float destination = slot->value[target * 3u + 1u];
+            if (!(slot->owns_mask & (uint8_t)(1u << target)) ||
+                param >= NUM_PARAMS || slot->value[target * 3u + 2u] == destination)
+                continue;
+            if (cmd(C_PARAM, 0u, param, destination, 0u)) {
+                S.target[param] = destination;
+                slot->value[target * 3u + 2u] = destination;
+            }
+        }
+    }
+}
+
 /* Stage 12D-13: Events 16, 18 and 26.
  * Event 16 selects one of the seven phrase architectures at a phrase boundary.
  * Event 18 sets Kick mute target (six choices) and Kick level independently.
@@ -5003,6 +5159,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_presence_update(&event_result, &clock, 0u);
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
         song_runtime_authored_16_18_26_update(&event_result, &clock, 0u);
+        song_runtime_authored_fill_ghost_update(&event_result, &clock, 0u);
         song_runtime_authored_noise_route_update(&event_result, &clock, 0u, 0u);
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
@@ -5042,6 +5199,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_presence_update(&event_result, &clock, 0u);
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
         song_runtime_authored_16_18_26_update(&event_result, &clock, 0u);
+        song_runtime_authored_fill_ghost_update(&event_result, &clock, 0u);
         song_runtime_authored_noise_route_update(&event_result, &clock, 0u, 0u);
             song_runtime_playback = 0u;
             if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
@@ -5103,6 +5261,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_presence_update(&event_result, &clock, 1u);
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 1u);
         song_runtime_authored_16_18_26_update(&event_result, &clock, 1u);
+        song_runtime_authored_fill_ghost_update(&event_result, &clock, 1u);
         song_runtime_authored_noise_route_update(&event_result, &clock, local_bar, 1u);
     }
 
@@ -9087,6 +9246,10 @@ static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
             text_cat(out, " / ");
             text_cat(out, total);
         }
+    } else if (event_id == 17u) {
+        int percent = ((int)value * 100 + 63) / 127;
+        int_text(percent, out);
+        text_cat(out, "%");
     } else if (event_id == 25u) {
         int percent = ((int)value * 100 + 63) / 127;
         int_text(percent, out);
