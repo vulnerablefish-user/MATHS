@@ -11049,7 +11049,7 @@ static void song_editor_structural_step(int delta)
     if (section_index < 0 || !delta) return;
     section = &song_project_work.sections[section_index];
 
-    if (song_editor_structural_op == 2u) {
+    if (song_editor_structural_op == 1u) {
         int steps = delta > 0 ? delta : -delta;
         int direction = delta > 0 ? 1 : -1;
         int changed = 0;
