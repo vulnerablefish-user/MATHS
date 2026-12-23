@@ -72,6 +72,7 @@ const PatLine *pat_line(const Synth *s, int d) {
     int i = (int)(s->mod[P_D1_PAT + d] * (float)(n + 1)); if (i > n) i = n;
     int ib = (int)(s->base[P_D1_PAT + d] * (float)(n + 1)); if (ib > n) ib = n;
     if (i <= 0 && ib >= 1) i = 1;                 /* (as pat_idx) */
+    if (i == n) return &PAT_LIB[PAT_OFF[d] + i - 1]; /* Silent sentinel bypasses meter clamp. */
     i = pat_clamp(d, i, ib);                      /* (1.0.11: stay in the base line's meter) */
     return i > 0 ? &PAT_LIB[PAT_OFF[d] + i - 1] : 0;
 }
@@ -134,7 +135,7 @@ static __attribute__((noinline)) int pat_rel(int d, int pi, int bk) {
     int li = pi, got = 0;
     for (int q = 1; q <= 8 && got < bk - 1; q++) {
         int k = pi + (q & 1 ? (q + 1) / 2 : -(q / 2));
-        if (k < 1 || k > PAT_CNT[d]) continue;
+        if (k < 1 || k >= PAT_CNT[d]) continue; /* final index is Silent, not a variation */
         const PatLine *Q = &PAT_LIB[PAT_OFF[d] + k - 1];
         uint32_t x = (P->hit ^ Q->hit) & 0xFFFFu;
         int n = 0;
@@ -198,6 +199,7 @@ DSP_INL int pat_idx(const Synth *s, int d) {
     int i = pint(s, P_D1_PAT + d);
     int ib = (int)(s->base[P_D1_PAT + d] * (float)(n + 1)); if (ib > n) ib = n;
     if (i <= 0 && ib >= 1) i = 1;
+    if (i == n) return n;                         /* Silent sentinel bypasses meter clamp. */
     i = pat_clamp(d, i, ib);                      /* (1.0.11: in the set line's meter) */
     return i > 0 && i <= n ? i : 0;
 }
@@ -371,7 +373,7 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
     int a0 = (int)floorf(t0 * 16.f) - 2, a1 = (int)floorf(t1 * 16.f) + 1;   /* (a step moves less than a 16th) */
     for (int d = 0; d < NUM_DRUMS; d++) {
         int pi = pat_idx(s, d);
-        if (!pi) continue;
+        if (!pi || pi == PAT_CNT[d]) continue; /* Silent: no phrase-relative or fill substitution. */
         const PatLine *base_line = &PAT_LIB[PAT_OFF[d] + pi - 1];
         int lv = lev16 || pat_meter(base_line);   /* odd-meter cycles swing their 16ths, not bar-based 8ths */
         for (int a = a0; a <= a1; a++) {
@@ -387,7 +389,7 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
                 float u = (float)(h & 0xFFFF) * (1.f / 65536.f);
                 if (u < fill * (d == 0 ? .4f : 1.f)) {       /* the first busier relative within five steps' change */
                     const PatLine *P = &PAT_LIB[PAT_OFF[d] + li - 1];
-                    for (int k = li + 1 + (int)(h >> 16 & 1u); k <= li + 4 && k <= PAT_CNT[d]; k++) {
+                    for (int k = li + 1 + (int)(h >> 16 & 1u); k <= li + 4 && k < PAT_CNT[d]; k++) {
                         const PatLine *Q = &PAT_LIB[PAT_OFF[d] + k - 1];
                         if (pat_meter(Q) == pat_meter(P)
                             && bits((P->hit ^ Q->hit) & 0xFFFFu) <= 5

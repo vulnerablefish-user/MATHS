@@ -168,10 +168,6 @@ ParamMeta g_param_meta[NUM_PARAMS] = {
  /* (1.0.15) snare and hat FBAM: off in older patches; rolls set these values. */
  M(P_SN_FBAM,"snare fbam",SEC_DRUMS,CURVE_LIN,1,0, 0,1, 0,0,0,0),
  M(P_HH_FBAM,"hat fbam",SEC_DRUMS,CURVE_LIN,1,0, 0,1, 0,0,0,0),
- /* Dedicated audio mute switches: normalized discrete values 0=unmuted, 1=muted. */
- M(P_D2_MUTE_VOICE,"snare voice mute",SEC_DRUMS,CURVE_DISC,0,0, 0,2, .25f,0,0,0),
- M(P_D3_MUTE_VOICE,"hat voice mute",SEC_DRUMS,CURVE_DISC,0,0, 0,2, .25f,0,0,0),
- M(P_D4_MUTE_VOICE,"tom voice mute",SEC_DRUMS,CURVE_DISC,0,0, 0,2, .25f,0,0,0),
 #undef PAT_P
 #undef ROT_P
 #undef LEN_P

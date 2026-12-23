@@ -691,11 +691,8 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     const DrumHit *hs[2 * NUM_DRUMS]; int nh = 0;
     for (int d = 0; d < NUM_DRUMS; d++) {
         const DrumV *dv = &s->dr.v[d];
-        int voice_muted = d >= 1 && pint(s, P_D2_MUTE_VOICE + (d - 1)) != 0;
-        if (!voice_muted) {
-            if (dv->cur.layer == l && (dv->cur.h0 > 0.f || dv->cur.h1 > 0.f)) hs[nh++] = &dv->cur;
-            if (dv->old.layer == l && (dv->old.h0 > 0.f || dv->old.h1 > 0.f)) hs[nh++] = &dv->old;
-        }
+        if (dv->cur.layer == l && (dv->cur.h0 > 0.f || dv->cur.h1 > 0.f)) hs[nh++] = &dv->cur;
+        if (dv->old.layer == l && (dv->old.h0 > 0.f || dv->old.h1 > 0.f)) hs[nh++] = &dv->old;
     }
     float dk0 = s->dr.dk0, dk1 = s->dr.dk1;                          /* the kick's duck on the voices' own level */
     const float wn0 = frsqrt(1.f + .359f * wave * wave);              /* Wave adds energy: taken back */
@@ -1056,8 +1053,6 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     for (int k = 0; k < 2; k++) {
         DrumNoise *dn = &s->dr.noise[k];
         if (dn->layer != l) continue;
-        /* Event 19 mutes the complete Snare/Hat voice, including its noise layer. */
-        if (pint(s, P_D2_MUTE_VOICE + k) != 0) { dn->env = 0.f; dn->pending = 0; continue; }
         /* Amount zero disables the generator entirely, not just its output level. */
         if (!dn->amount) { dn->env = 0.f; dn->pending = 0; continue; }
         if (s->drum_midi) { dn->env = 0.f; dn->pending = 0; continue; }

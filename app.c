@@ -236,24 +236,6 @@ typedef struct {
     uint8_t vocab_notes[NUM_LAYERS][16];
     uint8_t noise_cfg[2][3];       /* snare/hat: amount, tone, decay; six bytes total */
 } patch_disk_t;
-/* Previous packed layout before the three appended voice-mute parameters. */
-#define PATCH_PREVIOUS_NUM_PARAMS ((unsigned)P_D2_MUTE_VOICE)
-typedef struct {
-    uint32_t magic; uint16_t nparams, nslots; uint32_t seed;
-    uint8_t style, scene_set, rsv[2], pulse_seed;
-    float p[PATCH_PREVIOUS_NUM_PARAMS];
-    patch_slot_disk_t slot[MOD_SLOTS];
-    int8_t kpath[PATCH_PREVIOUS_NUM_PARAMS][KNOB_WP];
-    float macro[NUM_MACRO];
-    uint8_t locked[NUM_SECTIONS];
-    uint16_t scene[NSCENE][PATCH_PREVIOUS_NUM_PARAMS];
-    int8_t scene_macro[NSCENE][NUM_MACRO];
-    uint32_t vocab_mask[NUM_LAYERS];
-    uint8_t vocab_count[NUM_LAYERS];
-    uint8_t vocab_notes[NUM_LAYERS][16];
-    uint8_t noise_cfg[2][3];
-} patch_disk_previous_t;
-typedef char patch_disk_previous_fits[sizeof(patch_disk_previous_t) <= PLAT_STORE_MAX ? 1 : -1];
 typedef char patch_slot_disk_fits[sizeof(patch_slot_disk_t) == 4u ? 1 : -1];
 typedef char patch_disk_slot_offset[offsetof(patch_t, slot) == offsetof(patch_disk_t, slot) ? 1 : -1];
 typedef char patch_disk_tail_size[(sizeof(patch_t) - offsetof(patch_t, kpath)) == (sizeof(patch_disk_t) - offsetof(patch_disk_t, kpath)) ? 1 : -1];
@@ -1372,44 +1354,6 @@ static void patch_unpack(patch_t *p)
     p->magic = PATCH_MAGIC;
 }
 
-/* Expand the immediately previous packed layout in-place without a second
- * multi-kilobyte patch buffer. Moves proceed from the tail toward the head. */
-static void patch_unpack_previous(patch_t *p)
-{
-    unsigned char *b = (unsigned char *)p;
-    int i, k;
-    size_t old_tail = offsetof(patch_disk_previous_t, scene_macro);
-    size_t new_tail = offsetof(patch_t, scene_macro);
-    memmove(b + new_tail, b + old_tail, sizeof(patch_disk_previous_t) - old_tail);
-    for (k = NSCENE - 1; k >= 0; --k) {
-        memmove(b + offsetof(patch_t, scene) + (size_t)k * NUM_PARAMS * sizeof(uint16_t),
-                b + offsetof(patch_disk_previous_t, scene) +
-                    (size_t)k * PATCH_PREVIOUS_NUM_PARAMS * sizeof(uint16_t),
-                PATCH_PREVIOUS_NUM_PARAMS * sizeof(uint16_t));
-        for (i = (int)PATCH_PREVIOUS_NUM_PARAMS; i < NUM_PARAMS; ++i)
-            p->scene[k][i] = (uint16_t)(g_param_meta[i].def * 65535.0f + 0.5f);
-    }
-    memmove(b + offsetof(patch_t, locked), b + offsetof(patch_disk_previous_t, locked), sizeof p->locked);
-    memmove(b + offsetof(patch_t, macro), b + offsetof(patch_disk_previous_t, macro), sizeof p->macro);
-    memmove(b + offsetof(patch_t, kpath),
-            b + offsetof(patch_disk_previous_t, kpath),
-            PATCH_PREVIOUS_NUM_PARAMS * KNOB_WP);
-    memset(b + offsetof(patch_t, kpath) + PATCH_PREVIOUS_NUM_PARAMS * KNOB_WP,
-           0, (NUM_PARAMS - PATCH_PREVIOUS_NUM_PARAMS) * KNOB_WP);
-    for (i = MOD_SLOTS - 1; i >= 0; --i) {
-        patch_slot_disk_t ds;
-        memcpy(&ds, b + offsetof(patch_disk_previous_t, slot) + (size_t)i * sizeof ds, sizeof ds);
-        p->slot[i].src = ds.src;
-        p->slot[i].dst = ds.dst >= PATCH_PREVIOUS_NUM_PARAMS
-            ? (uint8_t)(ds.dst + (NUM_PARAMS - PATCH_PREVIOUS_NUM_PARAMS)) : ds.dst;
-        p->slot[i].depth = patch_half_to_float(ds.depth);
-    }
-    for (i = (int)PATCH_PREVIOUS_NUM_PARAMS; i < NUM_PARAMS; ++i)
-        p->p[i] = g_param_meta[i].def;
-    p->magic = PATCH_MAGIC;
-    p->nparams = NUM_PARAMS;
-}
-
 typedef struct {                         /* MNPB's layout */
     uint32_t magic; uint16_t nparams, nslots; uint32_t seed; uint8_t style, scene_set, rsv[2];
     float p[NUM_PARAMS_B]; ModSlot slot[MOD_SLOTS]; int8_t kpath[NUM_PARAMS_B][KNOB_WP]; float macro[NUM_MACRO];
@@ -1472,25 +1416,14 @@ static int patch_read(int slot, patch_t *p, uint32_t *fingerprint)
     if (fingerprint) *fingerprint = 0u;
     if (slot < 0 || slot >= N_PATCH)
         return 0;
-    n = plat_store_size(patch_obj(slot));
-    if (n == (int)sizeof(patch_disk_t)) {
-        n = plat_store_load(patch_obj(slot), p, sizeof(patch_disk_t));
-        if (n != (int)sizeof(patch_disk_t) || p->magic != PATCH_DISK_MAGIC ||
-            p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
-            return 0;
-        if (fingerprint) source_fingerprint = song_project_source_fingerprint((const uint8_t *)p, sizeof(patch_disk_t));
-        patch_unpack(p);
-    } else if (n == (int)sizeof(patch_disk_previous_t)) {
-        patch_disk_previous_t *old = (patch_disk_previous_t *)p;
-        n = plat_store_load(patch_obj(slot), p, sizeof(patch_disk_previous_t));
-        if (n != (int)sizeof(patch_disk_previous_t) || old->magic != PATCH_DISK_MAGIC ||
-            old->nparams != PATCH_PREVIOUS_NUM_PARAMS || old->nslots != MOD_SLOTS)
-            return 0;
-        if (fingerprint) source_fingerprint = song_project_source_fingerprint((const uint8_t *)p, sizeof(patch_disk_previous_t));
-        patch_unpack_previous(p);
-    } else {
+    if (plat_store_size(patch_obj(slot)) != (int)sizeof(patch_disk_t))
         return 0;
-    }
+    n = plat_store_load(patch_obj(slot), p, sizeof(patch_disk_t));
+    if (n != (int)sizeof(patch_disk_t) || p->magic != PATCH_DISK_MAGIC ||
+        p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
+        return 0;
+    if (fingerprint) source_fingerprint = song_project_source_fingerprint((const uint8_t *)p, sizeof(patch_disk_t));
+    patch_unpack(p);
     if (p->magic != PATCH_MAGIC)
         return 0;
     for (l = 0; l < NUM_LAYERS; l++) {
@@ -1556,8 +1489,7 @@ static uint8_t slot_inventory_classify(int slot)
     n = plat_store_size(patch_obj(slot));
     if (n < 0)
         return SLOT_INVALID;
-    if ((n == (int)sizeof(patch_disk_t) || n == (int)sizeof(patch_disk_previous_t)) &&
-        patch_read(slot, &pbuf, 0))
+    if (n == (int)sizeof(patch_disk_t) && patch_read(slot, &pbuf, 0))
         return SLOT_PATCH;
     if (n >= (int)SONG_PROJECT_HEADER_SIZE &&
         n <= (int)SONG_PROJECT_MAX_SIZE && n <= (int)sizeof(pbuf)) {
@@ -3638,9 +3570,24 @@ static void song_runtime_authored_16_18_26_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
         for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
             song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
-            if (slot->active && (slot->event_id == SONG_EVENT_ID_16 ||
-                slot->event_id == SONG_EVENT_ID_18 || slot->event_id == SONG_EVENT_ID_26))
+            if (slot->active && slot->event_id == SONG_EVENT_ID_26) {
+                unsigned param = slot->target_param[0];
+                float restore = slot->value[0];
+                if (slot->project_generation != song_runtime_generation ||
+                    (clock && slot->discontinuity != clock->discontinuity) ||
+                    !(slot->owns_mask & 1u) || param >= NUM_PARAMS || song_runtime_has_param(param)) {
+                    song_runtime_authored_executor_release(slot);
+                } else if ((S.target[param] - restore < 0.0015f && restore - S.target[param] < 0.0015f) ||
+                           cmd(C_PARAM, 0u, param, restore, 0u)) {
+                    S.target[param] = restore;
+                    song_runtime_authored_executor_release(slot);
+                } else {
+                    slot->value[1] = restore;
+                    slot->value[2] = -1.0f;
+                }
+            } else if (slot->active && (slot->event_id == SONG_EVENT_ID_16 || slot->event_id == SONG_EVENT_ID_18)) {
                 song_runtime_authored_executor_release(slot);
+            }
         }
         return;
     }
@@ -3663,6 +3610,26 @@ static void song_runtime_authored_16_18_26_update(
         if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
             song_runtime_authored_executor_release(slot);
             continue;
+        }
+        if (slot->event_id == SONG_EVENT_ID_26 && state == SONG_EVENT_PLAYER_COMPLETE &&
+            !(slot->flags & 1u) && slot->target_count && (slot->owns_mask & 1u)) {
+            unsigned param = slot->target_param[0];
+            unsigned drum = param >= P_D1_PAT && param <= P_D4_PAT ? param - P_D1_PAT : NUM_DRUMS;
+            unsigned current = drum < NUM_DRUMS ? (unsigned)pint(&S, (int)param) : 0u;
+            unsigned configured = drum < NUM_DRUMS ? (unsigned)pint(&S, (int)(P_D1_LEN + drum)) : 0u;
+            unsigned rotation = drum < NUM_DRUMS ? (unsigned)pint(&S, (int)(P_D1_ROT + drum)) : 0u;
+            unsigned cycle = current ? (configured ? configured + 1u :
+                PAT_LIB[PAT_OFF[drum] + current - 1u].len) : 16u;
+            float stepf = clock->tau * 16.0f;
+            unsigned step = (unsigned)(stepf + 0.5f);
+            float phase = stepf - (float)(unsigned)stepf;
+            uint32_t absolute_step = clock->bar * 16u + step;
+            if (phase < 0.12f && cycle &&
+                ((absolute_step + cycle - (rotation % cycle)) % cycle) == 0u) {
+                slot->value[1] = slot->value[0];
+                slot->value[2] = -1.0f;
+                slot->flags |= 1u;
+            }
         }
         if (slot->event_id == SONG_EVENT_ID_16 &&
             state == SONG_EVENT_PLAYER_COMPLETE && slot->value[3] < 0.5f &&
@@ -3701,7 +3668,8 @@ static void song_runtime_authored_16_18_26_update(
                     slot->value[target * 3u + 2u] != slot->value[target * 3u + 1u])
                     pending = 1u;
             if (!slot->owns_mask || (!pending &&
-                !(slot->event_id == SONG_EVENT_ID_16 && slot->value[3] < 0.5f)))
+                !(slot->event_id == SONG_EVENT_ID_16 && slot->value[3] < 0.5f) &&
+                !(slot->event_id == SONG_EVENT_ID_26 && !(slot->flags & 1u))))
                 song_runtime_authored_executor_release(slot);
         }
     }
@@ -3785,7 +3753,11 @@ static void song_runtime_authored_16_18_26_update(
                                (unsigned)event->param_b;
             unsigned param = (unsigned)P_D1_PAT + drum;
             unsigned current_pattern = (unsigned)pint(&S, (int)param);
-            unsigned cycle_length = 16u;
+            unsigned configured_length = (unsigned)pint(&S, (int)(P_D1_LEN + drum));
+            unsigned rotation = (unsigned)pint(&S, (int)(P_D1_ROT + drum));
+            unsigned cycle_length = current_pattern ?
+                (configured_length ? configured_length + 1u : 16u) : 16u;
+            uint32_t absolute_step = (clock->bar * 16u) + (uint32_t)event->position;
             if (definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
                 definition->boundary != SONG_EVENT_BOUNDARY_PATTERN_CYCLE ||
                 drum >= NUM_DRUMS || pattern > PAT_CNT[drum] ||
@@ -3793,10 +3765,10 @@ static void song_runtime_authored_16_18_26_update(
                 song_runtime_has_param(param) ||
                 song_runtime_authored_executor_has_param(param))
                 continue;
-            if (current_pattern)
+            if (!configured_length && current_pattern)
                 cycle_length = PAT_LIB[PAT_OFF[drum] + current_pattern - 1u].len;
             if (!cycle_length ||
-                (((clock->bar * 16u) + (uint32_t)event->position) % cycle_length) != 0u)
+                ((absolute_step + cycle_length - (rotation % cycle_length)) % cycle_length) != 0u)
                 continue;
             slot = song_runtime_authored_executor_alloc(
                 song_runtime_authored_executor_pool, index, SONG_EVENT_ID_26);
@@ -3806,6 +3778,7 @@ static void song_runtime_authored_16_18_26_update(
             slot->owns_mask = 1u;
             slot->project_generation = song_runtime_generation;
             slot->discontinuity = clock->discontinuity;
+            slot->value[0] = ((float)current_pattern + 0.5f) / ((float)PAT_CNT[drum] + 1.0f);
             slot->value[1] = ((float)pattern + 0.5f) / ((float)PAT_CNT[drum] + 1.0f);
             slot->value[2] = -1.0f;
         }
@@ -5023,8 +4996,8 @@ static void song_runtime_authored_temporary_drums_update(
         float progress;
 
         if (!slot->active ||
-            (slot->event_id != 19u && slot->event_id != 20u &&
-             slot->event_id != 21u && slot->event_id != 22u && slot->event_id != 23u))
+            (slot->event_id != 20u && slot->event_id != 21u &&
+             slot->event_id != 22u && slot->event_id != 23u))
             continue;
 
         if (slot->project_generation != song_runtime_generation) {
@@ -5050,8 +5023,7 @@ static void song_runtime_authored_temporary_drums_update(
         for (target = 0u; target < slot->target_count && target < 2u; ++target) {
             unsigned param = slot->target_param[target];
             float value, last;
-            uint8_t discrete = (uint8_t)(slot->event_id == 19u ||
-                (slot->event_id == 22u && target == 1u));
+            uint8_t discrete = (uint8_t)(slot->event_id == 22u && target == 1u);
 
             if (!(slot->owns_mask & (uint8_t)(1u << target)))
                 continue;
@@ -5115,7 +5087,7 @@ static void song_runtime_authored_temporary_drums_update(
         if (index >= SONG_PROJECT_MAX_EVENTS)
             continue;
         event = &song_project_work.events[index];
-        if (event->type != 19u && event->type != 20u && event->type != 21u &&
+        if (event->type != 20u && event->type != 21u &&
             event->type != 22u && event->type != 23u)
             continue;
         if (song_event_player_state(&song_runtime_event_player, index) !=
@@ -5134,15 +5106,7 @@ static void song_runtime_authored_temporary_drums_update(
             (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
             continue;
 
-        if (event->type == 19u) {
-            if (event->param_a > 2u || event->param_b > 1u)
-                continue;
-            param_a = (unsigned)(P_D2_MUTE_VOICE + event->param_a);
-            target_count = 1u;
-            destination_a = ((float)event->param_b + 0.5f) * 0.5f;
-            own_a = (uint8_t)(!song_runtime_has_param(param_a) &&
-                !song_runtime_authored_executor_has_param(param_a));
-        } else if (event->type == 20u) {
+        if (event->type == 20u) {
             if (event->param_a > 2u || event->param_b > 127u)
                 continue;
             if (event->param_a == 0u) param_a = P_RH_SWING;
@@ -6735,9 +6699,6 @@ static void param_name(int id, char *b, int max)
     case P_D1_ROT: case P_D2_ROT: case P_D3_ROT: case P_D4_ROT: n = drum_name(id - P_D1_ROT); break;
     case P_D1_LEN: case P_D2_LEN: case P_D3_LEN: case P_D4_LEN: n = drum_name(id - P_D1_LEN); break;
     case P_D1_MUTE: case P_D2_MUTE: case P_D3_MUTE: case P_D4_MUTE: n = drum_name(id - P_D1_MUTE); break;
-    case P_D2_MUTE_VOICE: n = "Snare voice mute"; break;
-    case P_D3_MUTE_VOICE: n = "Hat voice mute"; break;
-    case P_D4_MUTE_VOICE: n = "Tom voice mute"; break;
     case P_RH_GHOST: n = "Ghosts"; break;
     case P_RH_FILL: n = "Fills"; break;
     case P_RH_SWLEV: n = "Swing on"; break;
@@ -6912,6 +6873,7 @@ static void value_text(int id, float n, char *b, int max)
         case P_D1_PAT: case P_D2_PAT: case P_D3_PAT: case P_D4_PAT: {  /* (the strip under it shows the steps) */
             int d = id - P_D1_PAT, k;
             if (!i) { text_cpy(t, "Linear", sizeof t); break; }
+            if (i == PAT_CNT[d]) { text_cpy(t, "Silent", sizeof t); break; }
             const PatLine *L = &PAT_LIB[PAT_OFF[d] + i - 1];
             int_text(i, t); text_cat(t, " of "); { char u[6]; int_text(PAT_CNT[d], u); text_cat(t, u); }
             for (k = 0; k < 1; k++) if (L->len == 32) text_cat(t, ", 2 bars");
@@ -7145,7 +7107,6 @@ static const sub_t SUB_METER[] = {           /* the rhythm and the drums it play
     {"Rotate", {P_D1_ROT, P_D2_ROT, P_D3_ROT, P_D4_ROT}},
     {"Length", {P_D1_LEN, P_D2_LEN, P_D3_LEN, P_D4_LEN}},
     {"Mutes", {P_D1_MUTE, P_D2_MUTE, P_D3_MUTE, P_D4_MUTE}},
-    {"Voice mute", {P_D2_MUTE_VOICE, P_D3_MUTE_VOICE, P_D4_MUTE_VOICE, _}},
     {"Kick sound", {P_D1_BRIGHT, P_D1_SETTLE, P_D1_SNAP, P_D1_HPLUCK}},
     {"Snare sound", {P_D2_BRIGHT, P_D2_SETTLE, P_D2_SNAP, P_D2_HPLUCK}},
     {"Snare noise", {V_SN_NOISE_AMOUNT, V_SN_NOISE_TONE, V_SN_NOISE_DECAY, P_SN_FBAM}},
@@ -10116,7 +10077,6 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     {16u, "Phrase", 0, 6u, 0u },
     {17u, "Fill", "Ghost", 127u, 127u },
     {18u, "Kick mute target", "Kick level", 5u, 127u },
-    {19u, "Voice", "Mute state", 2u, 1u },
     {20u, "Operation", "Value", 2u, 127u },
     {21u, "Hat Density", "Hat Decay", 127u, 127u },
     {22u, "Accent", "Shape", 127u, 2u },
@@ -10158,11 +10118,6 @@ static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
 {
     if (event_id == 16u && !parameter_b) {
         text_cpy(out, phrase_name((int)value), 32u);
-    } else if (event_id == 19u && !parameter_b) {
-        static const char *const voices[3] = {"Snare", "Hat", "Tom"};
-        text_cpy(out, voices[value < 3u ? value : 0u], 32u);
-    } else if (event_id == 19u && parameter_b) {
-        text_cpy(out, value ? "Mute" : "Unmute", 32u);
     } else if (event_id == 21u) {
         int percent = ((int)value * 100 + 63) / 127;
         int_text(percent, out);
@@ -10177,6 +10132,7 @@ static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
         text_cpy(out, drums[value & 3u], 32u);
     } else if (event_id == 26u && parameter_b) {
         if (!value) text_cpy(out, "Linear", 32u);
+        else if (value == PAT_CNT[auxiliary & 3u]) text_cpy(out, "Silent", 32u);
         else {
             char total[8];
             int_text((int)value, out);

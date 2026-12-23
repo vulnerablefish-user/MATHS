@@ -150,8 +150,6 @@ typedef enum {
     P_V1_SERIES, P_V2_SERIES,  /* (1.0.14) each voice's Partials */
     P_RH_PHRASE,               /* (1.0.14) the rhythm's phrase */
     P_SN_FBAM, P_HH_FBAM,      /* (1.0.15) snare and hat feedback AM */
-    /* Stage 12D: dedicated per-voice audio mutes; Kick remains Event 18. */
-    P_D2_MUTE_VOICE, P_D3_MUTE_VOICE, P_D4_MUTE_VOICE,
     NUM_PARAMS
 } ParamId;
 #define NUM_PARAMS_N (P_RH_PHRASE + 1) /* 1.0.14 patches, before FBAM */
