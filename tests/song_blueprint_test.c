@@ -50,6 +50,7 @@ static void test_edit_and_roundtrip(void)
     assert(song_project_encode(&p, bytes, sizeof(bytes), &written));
     assert(song_project_decode(bytes, written, &decoded));
     assert(song_blueprint_validate(&decoded));
+    assert(decoded.sections[1].repeat_count == p.sections[1].repeat_count);
     assert(song_project_encode(&decoded, bytes2, sizeof(bytes2), &written2));
     assert(written == written2 && memcmp(bytes, bytes2, written) == 0);
 }
@@ -169,6 +170,24 @@ static void test_capacity_and_duration_limits(void)
     assert(memcmp(&p, &before, sizeof(p)) == 0);
 }
 
+static void test_repeat_count_storage_and_atomicity(void)
+{
+    song_project_t p, before, decoded;
+    uint8_t bytes[SONG_PROJECT_MAX_SIZE];
+    size_t written = 0u;
+    make_project(&p, 32u);
+    assert(p.sections[1].repeat_count == 0u);
+    assert(song_blueprint_set_repeat_count(&p, 1u, 3u));
+    assert(p.sections[1].repeat_count == 3u);
+    assert(song_blueprint_validate(&p));
+    assert(song_project_encode(&p, bytes, sizeof(bytes), &written));
+    assert(song_project_decode(bytes, written, &decoded));
+    assert(decoded.sections[1].repeat_count == 3u);
+    before = p;
+    assert(!song_blueprint_set_repeat_count(&p, 255u, 4u));
+    assert(memcmp(&p, &before, sizeof(p)) == 0);
+}
+
 int main(void)
 {
     test_edit_and_roundtrip();
@@ -176,6 +195,7 @@ int main(void)
     test_event_record_validation();
     test_rejections_are_atomic();
     test_boundaries_and_repeat_reference_remap();
+    test_repeat_count_storage_and_atomicity();
     test_capacity_and_duration_limits();
     puts("Song Blueprint editing tests passed");
     return 0;

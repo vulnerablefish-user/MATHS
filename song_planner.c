@@ -322,7 +322,7 @@ int song_planner_generate(const song_planner_brief_t *b, song_project_t *project
                                            b->strategy_profile, i, count);
         s->flags = 0u;
         s->repeat_ref = PLANNER_NO_REPEAT;
-        s->reserved = 0u;
+        s->repeat_count = 0u;
         if (archetype == SONG_PLANNER_ARCHETYPE_CYCLIC && i >= 2u)
             s->repeat_ref = (uint8_t)(i & 1u);
         else if (i >= 3u && roles[i] == SONG_PLANNER_ROLE_DEVELOPMENT &&

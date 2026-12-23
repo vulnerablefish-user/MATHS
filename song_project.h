@@ -53,7 +53,7 @@ typedef struct {
     uint8_t objectives;
     uint8_t flags;
     uint8_t repeat_ref;
-    uint8_t reserved;
+    uint8_t repeat_count; /* additional plays of repeat_ref; zero disables repetition */
 } song_project_section_t;
 
 typedef struct {
@@ -194,7 +194,7 @@ static inline int song_project_sections_valid(const song_project_section_t *sect
         if (s->length_bars == 0u || s->start_bar >= SONG_PROJECT_MAX_BARS ||
             end > SONG_PROJECT_MAX_BARS || s->scene >= 4u ||
             (s->flags & (uint8_t)~SONG_PROJECT_SECTION_FLAGS_MASK) != 0u ||
-            s->reserved != 0u || (i != 0u && s->start_bar < previous_end))
+            (i != 0u && s->start_bar < previous_end))
             return 0;
         if (s->repeat_ref != SONG_PROJECT_NO_REPEAT &&
             (s->repeat_ref >= count || s->repeat_ref == i))
@@ -232,7 +232,7 @@ static inline void song_project_write_section(uint8_t *out,
 {
     out[0] = s->start_bar; out[1] = s->length_bars; out[2] = s->scene;
     out[3] = s->role; out[4] = s->objectives; out[5] = s->flags;
-    out[6] = s->repeat_ref; out[7] = s->reserved;
+    out[6] = s->repeat_ref; out[7] = s->repeat_count;
 }
 
 static inline void song_project_read_section(song_project_section_t *s,
@@ -240,7 +240,7 @@ static inline void song_project_read_section(song_project_section_t *s,
 {
     s->start_bar = in[0]; s->length_bars = in[1]; s->scene = in[2];
     s->role = in[3]; s->objectives = in[4]; s->flags = in[5];
-    s->repeat_ref = in[6]; s->reserved = in[7];
+    s->repeat_ref = in[6]; s->repeat_count = in[7];
 }
 
 static inline size_t song_project_encoded_size_for(const song_project_t *p)
@@ -331,7 +331,6 @@ static inline int song_project_wire_valid(const uint8_t *data, size_t length)
         if (data[offset + 1u] == 0u || data[offset] >= SONG_PROJECT_MAX_BARS ||
             end > SONG_PROJECT_MAX_BARS || data[offset + 2u] >= 4u ||
             (data[offset + 5u] & (uint8_t)~SONG_PROJECT_SECTION_FLAGS_MASK) != 0u ||
-            data[offset + 7u] != 0u ||
             (repeat != SONG_PROJECT_NO_REPEAT && (repeat >= count || repeat == local)))
             return 0;
         if (local != 0u) {

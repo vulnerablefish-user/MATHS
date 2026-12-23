@@ -108,6 +108,17 @@ int song_blueprint_set_section(song_project_t *p, uint8_t index,
     return blueprint_commit(p, &c);
 }
 
+int song_blueprint_set_repeat_count(song_project_t *p, uint8_t index,
+                                   uint8_t repeat_count)
+{
+    song_project_t c;
+    if (!song_blueprint_validate(p) || index >= p->section_count) return 0;
+    if (p->sections[index].repeat_count == repeat_count) return 1;
+    c = *p;
+    c.sections[index].repeat_count = repeat_count;
+    return blueprint_commit(p, &c);
+}
+
 int song_blueprint_resize_section(song_project_t *p, uint8_t index,
                                   uint8_t new_length)
 {
@@ -143,7 +154,7 @@ int song_blueprint_split_section(song_project_t *p, uint8_t index,
     right.start_bar = (uint8_t)(right.start_bar + left_length);
     right.length_bars = (uint8_t)(old_length - left_length);
     right.scene = scene; right.role = role; right.objectives = objectives;
-    right.flags = 0u; right.repeat_ref = SONG_PROJECT_NO_REPEAT; right.reserved = 0u;
+    right.flags = 0u; right.repeat_ref = SONG_PROJECT_NO_REPEAT; right.repeat_count = 0u;
     c.sections[index].length_bars = left_length;
     for (i = c.section_count; i > (unsigned)index + 1u; --i)
         c.sections[i] = c.sections[i - 1u];
