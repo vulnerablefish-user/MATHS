@@ -696,6 +696,7 @@ const char *knob_name(int k);
 float knob_offset(const Synth *s, int id);  /* the parameter's offset now, from its knob's position along its path */
 void params_roll_knobs(Synth *s);
 void params_roll_knobs_part(Synth *s, int i0, int i1);
+float synth_mod_destination_max_depth(unsigned destination); /* curated MOD_DST maximum, 0 if unavailable */
 
 /* internal, shared between files */
 DSP_INL float pval(const Synth *s, int id) { return s->val[id]; }   /* modulated, real units (cached) */

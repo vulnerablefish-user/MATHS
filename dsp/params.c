@@ -1384,6 +1384,18 @@ static const uint8_t MOD_DST[][2] = {     /* the place, its most (hundredths) */
 };
 static const uint8_t MA_DST[] = {P_RH_DENS, P_RH_THREES, P_RH_TURN, P_RH_SWING, P_RH_SELRATE, P_RH_PULL, P_RH_FEED, P_RH_FINE,
                                  P_RH_FORM, P_RH_MOTION, P_RH_COUNT, P_RH_GRIP};
+
+/* Public lookup for Song Mode Event 40. Keep the curated style maximum as the
+ * single source of truth; zero means this destination is not in MOD_DST. */
+float synth_mod_destination_max_depth(unsigned destination)
+{
+    unsigned i;
+    for (i = 0u; i < (unsigned)(sizeof MOD_DST / sizeof MOD_DST[0]); ++i)
+        if (MOD_DST[i][0] == (uint8_t)destination)
+            return (float)MOD_DST[i][1] * 0.01f;
+    return 0.0f;
+}
+
 static int mod_src(uint32_t *r) {
     float u = frand(r);
     return u < .55f ? SRC_LFO1 + (int)(frand(r) * 6) % 6 : u < .65f ? SRC_RAND : u < .8f ? (frand(r) < .5f ? SRC_MOT1 : SRC_MOT2)
