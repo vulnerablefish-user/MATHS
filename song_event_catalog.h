@@ -79,8 +79,8 @@ enum {
     SONG_EVENT_ID_43 = 43, /* Family F: Delay throw */
     SONG_EVENT_ID_44 = 44, /* Family F: Reverb expansion */
     SONG_EVENT_ID_45 = 45, /* Family F: Harmonic distortion */
-    SONG_EVENT_ID_46 = 46, /* Family F: Freeze / release */
-    SONG_EVENT_ID_47 = 47, /* Family F: Compression / pumping */
+    SONG_EVENT_ID_46 = 46, /* Family F: Freeze On/Off latch */
+    SONG_EVENT_ID_47 = 47, /* Reserved: retired; compressor remains performer-controlled. */
     SONG_EVENT_ID_48 = 48, /* Family G: Scene selection / transition */
     SONG_EVENT_ID_49 = 49, /* Family G: Repeat section */
     SONG_EVENT_ID_50 = 50, /* Family G: Extend / shorten section */

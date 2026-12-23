@@ -2559,6 +2559,162 @@ static void song_runtime_authored_reverb_section_handoff(void)
 }
 
 
+
+/* Stage 12D: Event 46 is a one-parameter latch, not a ramp. K3 selects
+ * Freeze Off/On; K4 is reserved. A live On is always released at event
+ * completion, transport stop, discontinuity, section handoff or project reset.
+ * Failed release commands retain the slot and are retried on subsequent polls. */
+static void song_runtime_authored_freeze_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint8_t allow_start)
+{
+    unsigned i, count, slot_index;
+
+    for (slot_index = 0u; slot_index < SONG_AUTHORED_EXECUTOR_CAPACITY; ++slot_index) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[slot_index];
+        uint8_t state;
+        int must_release;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_46)
+            continue;
+        if (!(slot->owns_mask & 1u)) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
+        must_release = !allow_start || !clock || !clock->transport ||
+            !song_runtime_playback ||
+            slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity ||
+            state != SONG_EVENT_PLAYER_ACTIVE || (slot->flags & 0x80u);
+        if (must_release) {
+            if (S.target[P_RV_FREEZE] >= 0.5f) {
+                if (!cmd(C_PARAM, 0u, P_RV_FREEZE, 0.25f, 0u))
+                    continue;
+                S.target[P_RV_FREEZE] = 0.25f;
+            }
+            song_runtime_authored_executor_release(slot);
+        } else {
+            float desired = slot->value[0] >= 0.5f ? 0.75f : 0.25f;
+            if ((desired - S.target[P_RV_FREEZE] > 0.0015f) ||
+                (S.target[P_RV_FREEZE] - desired > 0.0015f)) {
+                if (cmd(C_PARAM, 0u, P_RV_FREEZE, desired, 0u))
+                    S.target[P_RV_FREEZE] = desired;
+            }
+        }
+    }
+
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
+        !event_result || !event_result->started ||
+        song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+        song_runtime_scheduler.pending)
+        return;
+
+    count = event_result->started;
+    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+    for (i = 0u; i < count; ++i) {
+        unsigned index = event_result->started_indices[i];
+        const song_project_event_t *event;
+        const song_event_definition_t *definition;
+        song_authored_executor_slot_t *slot;
+        if (index >= SONG_PROJECT_MAX_EVENTS)
+            continue;
+        event = &song_project_work.events[index];
+        if (event->type != SONG_EVENT_ID_46 ||
+            song_event_player_state(&song_runtime_event_player, index) !=
+                SONG_EVENT_PLAYER_ACTIVE ||
+            song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                                                index, SONG_EVENT_ID_46))
+            continue;
+        definition = song_event_definition(event->type);
+        if (!definition || definition->parameter_model != SONG_EVENT_PARAM_LATCH ||
+            definition->boundary != SONG_EVENT_BOUNDARY_EXPLICIT_RELEASE ||
+            event->position >= 16u || event->param_a > 1u || event->param_b != 0u ||
+            (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+            (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+            continue;
+        if (song_runtime_has_param(P_RV_FREEZE) ||
+            song_runtime_authored_executor_has_param(P_RV_FREEZE))
+            continue;
+        slot = song_runtime_authored_executor_alloc(song_runtime_authored_executor_pool,
+                                                    index, SONG_EVENT_ID_46);
+        if (!slot)
+            continue;
+        slot->target_count = 1u;
+        slot->target_param[0] = (uint8_t)P_RV_FREEZE;
+        slot->owns_mask = 1u;
+        slot->project_generation = song_runtime_generation;
+        slot->discontinuity = clock->discontinuity;
+        slot->start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
+                             SONG_PROJECT_BARS_PER_PAGE +
+                             (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) * 16u +
+                            event->position;
+        slot->duration = event->duration ? event->duration : 1u;
+        slot->value[0] = event->param_a ? 1.0f : 0.0f;
+        {
+            float desired = slot->value[0] >= 0.5f ? 0.75f : 0.25f;
+            if ((desired - S.target[P_RV_FREEZE] > 0.0015f) ||
+                (S.target[P_RV_FREEZE] - desired > 0.0015f)) {
+                if (cmd(C_PARAM, 0u, P_RV_FREEZE, desired, 0u))
+                    S.target[P_RV_FREEZE] = desired;
+            }
+        }
+    }
+}
+
+/* A section Scene supersedes a Freeze latch. If the command queue is full,
+ * mark the slot for release; the normal update path keeps retrying it. */
+static void song_runtime_authored_freeze_section_handoff(void)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_46)
+            continue;
+        if ((slot->owns_mask & 1u) && S.target[P_RV_FREEZE] >= 0.5f) {
+            if (!cmd(C_PARAM, 0u, P_RV_FREEZE, 0.25f, 0u)) {
+                slot->flags |= 0x80u;
+                continue;
+            }
+            S.target[P_RV_FREEZE] = 0.25f;
+        }
+        song_runtime_authored_executor_release(slot);
+    }
+}
+
+/* A failed section-handoff release must hold the incoming automatic Scene.
+ * song_runtime_authored_freeze_update() retries the command on later ticks;
+ * once it succeeds, the executor slot is released and Scene recall may proceed. */
+static int song_runtime_authored_freeze_release_pending(void)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        const song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == SONG_EVENT_ID_46 &&
+            (slot->flags & 0x80u))
+            return 1;
+    }
+    return 0;
+}
+
+/* Project activation/disarm must not discard an owned Freeze latch. */
+static int song_runtime_authored_freeze_release_for_reset(void)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_46)
+            continue;
+        if ((slot->owns_mask & 1u) && S.target[P_RV_FREEZE] >= 0.5f) {
+            if (!cmd(C_PARAM, 0u, P_RV_FREEZE, 0.25f, 0u))
+                return 0;
+            S.target[P_RV_FREEZE] = 0.25f;
+        }
+        song_runtime_authored_executor_release(slot);
+    }
+    return 1;
+}
+
 /* Stage 12D-6: Event 11 Evolve intensity, hosted by the shared executor pool.
  * param_a is an absolute normalized P_EVOLVE target (0..127); param_b is
  * reserved and must be zero. Evolve is global and non-structural, so this
@@ -5660,6 +5816,8 @@ static int song_runtime_activate(int slot)
         return 0;
     if (!song_runtime_authored_random_route_clear_for_reset())
         return 0;
+    if (!song_runtime_authored_freeze_release_for_reset())
+        return 0;
     ++song_runtime_generation;
     if (!song_runtime_generation)
         ++song_runtime_generation;
@@ -5680,6 +5838,8 @@ static int song_runtime_disarm(void)
     if (!song_runtime_cancel_pending())
         return 0;
     if (!song_runtime_authored_random_route_clear_for_reset())
+        return 0;
+    if (!song_runtime_authored_freeze_release_for_reset())
         return 0;
     song_runtime_armed = 0u;
     song_runtime_playback = 0u;
@@ -6023,6 +6183,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_fuzz_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_delay_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_reverb_update(&event_result, &clock, 0u, 0u);
+        song_runtime_authored_freeze_update(&event_result, &clock, 0u);
         song_runtime_authored_evolve_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_spread_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_rhythm_motion_update(&event_result, &clock, 0u, 0u);
@@ -6067,6 +6228,7 @@ static void song_runtime_director_tick(void)
             song_runtime_authored_fuzz_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_delay_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_reverb_update(&event_result, &clock, local_bar, 0u);
+            song_runtime_authored_freeze_update(&event_result, &clock, 0u);
             song_runtime_authored_evolve_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_spread_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_rhythm_motion_update(&event_result, &clock, local_bar, 0u);
@@ -6133,6 +6295,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_fuzz_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_delay_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_reverb_update(&event_result, &clock, local_bar, 1u);
+        song_runtime_authored_freeze_update(&event_result, &clock, 1u);
         song_runtime_authored_evolve_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_spread_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_rhythm_motion_update(&event_result, &clock, local_bar, 1u);
@@ -6203,6 +6366,7 @@ static void song_runtime_director_tick(void)
         /* The incoming section (and its Scene recall, if present) takes priority
          * over any held Delay throw. Never restore the previous section's values. */
         song_runtime_authored_delay_section_handoff();
+        song_runtime_authored_freeze_section_handoff();
         song_runtime_authored_reverb_section_handoff();
         song_runtime_authored_evolve_section_handoff();
         song_runtime_authored_spread_section_handoff();
@@ -6234,7 +6398,8 @@ static void song_runtime_director_tick(void)
     }
     /* Apply the latest pending Blueprint scene only after gesture restoration
        is clear. A busy morph or full command queue leaves it pending for retry. */
-    if (song_runtime_scene_pending && !scene_busy &&
+    if (song_runtime_scene_pending &&
+        !song_runtime_authored_freeze_release_pending() && !scene_busy &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE) {
         int scene_result = song_runtime_scene_recall_apply(
             (int)song_runtime_pending_scene, 0u, 0u);
@@ -9131,6 +9296,7 @@ static void perf_key(int pk, int down)
     switch (pk) {
     case PK_TAP: tap_tempo(); break;
     case PK_FREEZE: {
+        song_runtime_claim_param(P_RV_FREEZE);
         int on = S.target[P_RV_FREEZE] < 0.5f;
         cmd(C_PARAM, 0, P_RV_FREEZE, on ? 0.75f : 0.25f, 0);
         S.target[P_RV_FREEZE] = on ? 0.75f : 0.25f;
@@ -10101,8 +10267,7 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     {43u, "Delay send", "Delay time", 127u, 127u },
     {44u, "Reverb send", "Decay", 127u, 127u },
     {45u, "Sustain", "Tone", 127u, 127u },
-    {46u, "Freeze state", "Release condition", 1u, 127u },
-    {47u, "Compression", "Pumping", 127u, 127u }
+    {46u, "Freeze", 0, 1u, 0u }
 };
 
 static const song_editor_param_info_t *song_editor_get_param_info(uint8_t id)
@@ -10116,7 +10281,9 @@ static const song_editor_param_info_t *song_editor_get_param_info(uint8_t id)
 static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
                                          unsigned value, unsigned auxiliary, char *out)
 {
-    if (event_id == 16u && !parameter_b) {
+    if (event_id == 46u && !parameter_b) {
+        text_cpy(out, value ? "On" : "Off", 32u);
+    } else if (event_id == 16u && !parameter_b) {
         text_cpy(out, phrase_name((int)value), 32u);
     } else if (event_id == 21u) {
         int percent = ((int)value * 100 + 63) / 127;
