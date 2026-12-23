@@ -137,9 +137,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
      "K3 selects Freeze Off or On. K4 is unused. An On latch is released when the event ends, playback stops, a section changes or the project is reset."},
     {0u, SONG_EVENT_FAMILY_F, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
      "", ""}, /* ID 47 retired: compressor dynamics remain performer-controlled. */
-    {48u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_SECTION,
-     "Scene selection / transition",
-     "Select or morph to a scene at a planned boundary, subject to player ownership."},
+    {48u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_BLUEPRINT,
+     "Section scene assignment",
+     "Manually assign one of the four scenes to the selected Blueprint section in the Song Editor; this is an arrangement edit, not a playback transition."},
     {49u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_SECTION,
      "Repeat section",
      "Repeat the current section or a selected earlier section."},

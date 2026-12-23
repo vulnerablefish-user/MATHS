@@ -4,6 +4,7 @@
 #include <string.h>
 #include "song_planner.h"
 #include "song_blueprint.h"
+#include "song_event_catalog.h"
 
 static uint16_t params[4][4];
 static int8_t macros[4][1];
@@ -53,6 +54,44 @@ static void test_edit_and_roundtrip(void)
     assert(written == written2 && memcmp(bytes, bytes2, written) == 0);
 }
 
+static void test_event48_is_blueprint_scene_assignment(void)
+{
+    song_project_t p, before;
+    song_project_section_t expected;
+    const song_event_definition_t *definition;
+    uint8_t index = 0u, scene;
+
+    make_project(&p, 48u);
+    assert(p.section_count > 0u);
+    before = p;
+    expected = before.sections[index];
+    scene = (uint8_t)((p.sections[index].scene + 1u) % 4u);
+    expected.scene = scene;
+    assert(song_blueprint_set_section(&p, index, scene,
+           p.sections[index].role, p.sections[index].objectives,
+           p.sections[index].flags, p.sections[index].repeat_ref));
+
+    /* Only the selected section scene changes; every other field and
+     * every other section remains intact. Revisions advance atomically. */
+    assert(memcmp(&p.sections[index], &expected, sizeof(expected)) == 0);
+    assert(p.revision == before.revision + 1u);
+    assert(p.blueprint_revision == before.blueprint_revision + 1u);
+    assert(song_blueprint_validate(&p));
+    {
+        unsigned i;
+        for (i = 1u; i < p.section_count; ++i)
+            assert(memcmp(&p.sections[i], &before.sections[i],
+                          sizeof(p.sections[i])) == 0);
+    }
+
+    definition = song_event_definition(48u);
+    assert(definition != 0);
+    assert(definition->family == SONG_EVENT_FAMILY_G);
+    assert(definition->parameter_model == SONG_EVENT_PARAM_STRUCTURAL);
+    assert(definition->boundary == SONG_EVENT_BOUNDARY_BLUEPRINT);
+    assert(strcmp(definition->name, "Section scene assignment") == 0);
+}
+
 static void test_event_record_validation(void)
 {
     song_project_t p;
@@ -62,7 +101,7 @@ static void test_event_record_validation(void)
     p.events[0].position = 0u;
     p.events[0].duration = 16u;
     assert(song_blueprint_validate(&p));
-    p.events[0].type = 55u;
+    p.events[0].type = 59u;
     assert(!song_blueprint_validate(&p));
     p.events[0].type = 1u; p.events[0].position = 16u;
     assert(!song_blueprint_validate(&p));
@@ -133,6 +172,7 @@ static void test_capacity_and_duration_limits(void)
 int main(void)
 {
     test_edit_and_roundtrip();
+    test_event48_is_blueprint_scene_assignment();
     test_event_record_validation();
     test_rejections_are_atomic();
     test_boundaries_and_repeat_reference_remap();

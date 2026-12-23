@@ -70,7 +70,7 @@ jobs:
 
       - name: Run Song Blueprint editing tests
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I. song_planner.c song_blueprint.c tests/song_blueprint_test.c -o build/song_blueprint_test
+          cc -std=c99 -Wall -Wextra -Werror -I. song_planner.c song_blueprint.c song_event_catalog.c tests/song_blueprint_test.c -o build/song_blueprint_test
           build/song_blueprint_test
 
       - name: Run Song Section Director 9A tests

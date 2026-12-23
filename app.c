@@ -11111,6 +11111,8 @@ static void song_editor_structural_step(int delta)
 
     scene = section->scene;
     repeat_ref = section->repeat_ref;
+    /* Family G Event 48 is implemented by this existing Structural Editor
+     * Scene operation: a manual Blueprint assignment, never a playback cue. */
     if (song_editor_structural_op == 0u) {
         int value = ((int)scene + delta) % 4;
         if (value < 0) value += 4;
