@@ -174,6 +174,7 @@ DSP_CTL static int pick_layer(const Synth *s, int d) {
 /* the hit itself, landing delay samples into the coming block */
 /* (1.0.7: in the flash: it runs once a hit, and the effects needed the RAM) */
 DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
+    if (d >= 1 && pint(s, P_D2_MUTE_VOICE + (d - 1)) != 0) return;
     DrumV *v = &s->dr.v[d];
     if (s->eng.n_nodes < 1) return;
     float fx = pval(s, P_DR_NOTES); int l = 0, node = -1;
@@ -212,6 +213,7 @@ void drums_key(Synth *s, int node, float vel) {
     int z = rank * 4 / span;
     if (z > 3) z = 3;
     int d = ZONE[z];
+    if (d >= 1 && pint(s, P_D2_MUTE_VOICE + (d - 1)) != 0) return;
     DrumV *v = &s->dr.v[d];
     int l = DSP_FAR(pick_layer)(s, d);
     if (v->on && (node != v->node || l != v->layer)) {
@@ -295,6 +297,13 @@ DSP_CTL void drums_tick(Synth *s, float dt) {
     }
     for (int d = 0; d < NUM_DRUMS; d++) {                     /* the queue: what lands in this block (the earliest), the rest later */
         DrumV *v = &D->v[d]; int best = -1;
+        if (d >= 1 && pint(s, P_D2_MUTE_VOICE + (d - 1)) != 0) {
+            v->nq = 0; v->pend = 0; v->on = 0; v->env = 0.f;
+            v->cur.h0 = v->cur.h1 = v->old.h0 = v->old.h1 = 0.f;
+            D->flash[d] = 0.f;
+            if (d <= 2) { D->noise[d - 1].env = 0.f; D->noise[d - 1].pending = 0u; }
+            continue;
+        }
         if (!on) { v->nq = 0; continue; }
         for (int q = 0; q < v->nq; q++) if (v->qt[q] < SUB && (best < 0 || v->qt[q] < v->qt[best])) best = q;
         if (best >= 0) {
