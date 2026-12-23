@@ -2757,6 +2757,233 @@ static int song_runtime_authored_pair_event_valid(
     return 1;
 }
 
+/* Stage 12D: Events 25 and 35.
+ * Event 25 ramps Snare noise Tone and Hat noise Tone independently. Amount and
+ * Decay are deliberately not targets. Manual edits relinquish only that tone.
+ * Event 35 selects one of the first eight populated modulation slots and sets
+ * its performance enable state (K4: 1=On, 0=Off). It never edits matrix wiring.
+ */
+static int song_runtime_authored_route_for_choice(unsigned choice)
+{
+    unsigned route;
+    for (route = 0u; route < 8u; ++route) {
+        if (!S.slot[route].src || S.slot[route].src >= NUM_SRC)
+            continue;
+        if (!choice)
+            return (int)route;
+        --choice;
+    }
+    return -1;
+}
+
+static unsigned song_runtime_authored_route_count(void)
+{
+    unsigned route, count = 0u;
+    for (route = 0u; route < 8u; ++route)
+        if (S.slot[route].src && S.slot[route].src < NUM_SRC)
+            ++count;
+    return count;
+}
+
+static int song_runtime_authored_executor_has_noise(unsigned noise, unsigned field)
+{
+    unsigned i, target;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        const song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_25)
+            continue;
+        for (target = 0u; target < slot->target_count && target < 2u; ++target)
+            if ((slot->owns_mask & (uint8_t)(1u << target)) &&
+                slot->target_param[target] == (uint8_t)noise && field == 1u)
+                return 1;
+    }
+    return 0;
+}
+
+static int song_runtime_authored_executor_has_mod_bypass(unsigned route)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        const song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        if (slot->active && slot->event_id == SONG_EVENT_ID_35 &&
+            slot->target_count && (slot->owns_mask & 1u) &&
+            slot->target_param[0] == (uint8_t)route)
+            return 1;
+    }
+    return 0;
+}
+
+static void song_runtime_authored_noise_route_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint32_t local_bar,
+    uint8_t allow_start)
+{
+    unsigned i, count;
+
+    if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
+        for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+            song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+            if (slot->active &&
+                (slot->event_id == SONG_EVENT_ID_25 || slot->event_id == SONG_EVENT_ID_35))
+                song_runtime_authored_executor_release(slot);
+        }
+        return;
+    }
+
+    /* Continue active/completed Event 25 ramps, retrying commands rejected by
+       a full queue. Completion holds the requested tone; it does not restore. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        uint8_t state;
+        unsigned target;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_25)
+            continue;
+        if (slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
+        if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
+            unsigned noise = slot->target_param[target];
+            float progress, value;
+            unsigned sent;
+            if (!(slot->owns_mask & (uint8_t)(1u << target)))
+                continue;
+            if (noise >= 2u || song_runtime_has_noise(noise, 1u)) {
+                slot->owns_mask &= (uint8_t)~(1u << target);
+                continue;
+            }
+            progress = ((float)(local_bar * 16u) + clock->tau * 16.0f -
+                        (float)slot->start_index) / (float)slot->duration;
+            if (progress < 0.0f) progress = 0.0f;
+            if (progress > 1.0f || state == SONG_EVENT_PLAYER_COMPLETE) progress = 1.0f;
+            value = slot->value[target * 3u] +
+                    (slot->value[target * 3u + 1u] - slot->value[target * 3u]) * progress;
+            sent = (unsigned)(value + 0.5f);
+            if ((float)sent != slot->value[target * 3u + 2u] &&
+                cmd(C_NOISE, noise, 1u, 0.0f, sent)) {
+                noise_ui[noise][1] = (uint8_t)sent;
+                slot->value[target * 3u + 2u] = (float)sent;
+            }
+        }
+        if (state == SONG_EVENT_PLAYER_COMPLETE) {
+            uint8_t pending = 0u;
+            for (target = 0u; target < slot->target_count && target < 2u; ++target)
+                if ((slot->owns_mask & (uint8_t)(1u << target)) &&
+                    slot->value[target * 3u + 2u] != slot->value[target * 3u + 1u])
+                    pending = 1u;
+            if (!pending)
+                song_runtime_authored_executor_release(slot);
+        }
+    }
+
+    /* Event 35 is a one-shot discrete route-state command. A pending command
+       remains in its slot until accepted, even if the player event completes. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        uint8_t state;
+        unsigned route;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_35)
+            continue;
+        if (slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
+        if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        route = slot->target_param[0];
+        if (!(slot->owns_mask & 1u) || route >= 8u ||
+            !S.slot[route].src || S.slot[route].src >= NUM_SRC ||
+            song_runtime_has_mod_bypass(route)) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        if (slot->value[2] < 0.0f &&
+            cmd(C_MOD_BYPASS, route, (unsigned)slot->value[1], 0.0f, 0u)) {
+            slot->value[2] = slot->value[1];
+            song_runtime_authored_executor_release(slot);
+        }
+    }
+
+    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+        song_runtime_scheduler.pending || !event_result || !event_result->started)
+        return;
+    count = event_result->started;
+    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+    for (i = 0u; i < count; ++i) {
+        unsigned index = event_result->started_indices[i];
+        const song_project_event_t *event;
+        song_authored_executor_slot_t *slot;
+        if (index >= SONG_PROJECT_MAX_EVENTS)
+            continue;
+        event = &song_project_work.events[index];
+
+        if (song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_25, &event) &&
+            !song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                                                  index, SONG_EVENT_ID_25)) {
+            uint8_t own_snare = (uint8_t)(!song_runtime_has_noise(0u, 1u) &&
+                !song_runtime_authored_executor_has_noise(0u, 1u));
+            uint8_t own_hat = (uint8_t)(!song_runtime_has_noise(1u, 1u) &&
+                !song_runtime_authored_executor_has_noise(1u, 1u));
+            if (!own_snare && !own_hat)
+                continue;
+            slot = song_runtime_authored_executor_alloc(
+                song_runtime_authored_executor_pool, index, SONG_EVENT_ID_25);
+            if (!slot)
+                continue;
+            slot->target_count = 2u;
+            slot->target_param[0] = 0u; /* Snare */
+            slot->target_param[1] = 1u; /* Hat */
+            slot->owns_mask = (uint8_t)((own_snare ? 1u : 0u) | (own_hat ? 2u : 0u));
+            slot->project_generation = song_runtime_generation;
+            slot->discontinuity = clock->discontinuity;
+            slot->start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
+                SONG_PROJECT_BARS_PER_PAGE + (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) *
+                16u + event->position;
+            slot->duration = event->duration ? event->duration : 1u;
+            slot->value[0] = (float)noise_ui[0][1];
+            slot->value[1] = (float)(((unsigned)event->param_a * 255u + 63u) / 127u);
+            slot->value[2] = slot->value[0];
+            slot->value[3] = (float)noise_ui[1][1];
+            slot->value[4] = (float)(((unsigned)event->param_b * 255u + 63u) / 127u);
+            slot->value[5] = slot->value[3];
+        } else if (song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_35, &event) &&
+                   event->param_a < 8u && event->param_b <= 1u &&
+                   !song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                                                         index, SONG_EVENT_ID_35)) {
+            int selected_route = song_runtime_authored_route_for_choice(event->param_a);
+            unsigned route;
+            if (selected_route < 0)
+                continue;
+            route = (unsigned)selected_route;
+            if (song_runtime_has_mod_bypass(route) ||
+                song_runtime_authored_executor_has_mod_bypass(route))
+                continue;
+            slot = song_runtime_authored_executor_alloc(
+                song_runtime_authored_executor_pool, index, SONG_EVENT_ID_35);
+            if (!slot)
+                continue;
+            slot->target_count = 1u;
+            slot->target_param[0] = (uint8_t)route;
+            slot->owns_mask = 1u;
+            slot->project_generation = song_runtime_generation;
+            slot->discontinuity = clock->discontinuity;
+            slot->value[1] = event->param_b ? 0.0f : 1.0f; /* 0=enabled, 1=bypassed */
+            slot->value[2] = -1.0f; /* command not yet accepted */
+        }
+    }
+}
+
 /* Event 27 runtime handler is defined after the UI state object below. */
 static void song_runtime_authored_presence_update(
     const song_event_player_result_t *event_result,
@@ -4557,6 +4784,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_points_update(&event_result, &clock, 0u);
         song_runtime_authored_presence_update(&event_result, &clock, 0u);
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
+        song_runtime_authored_noise_route_update(&event_result, &clock, 0u, 0u);
         if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
             song_runtime_cancel_active_gesture();
         return;
@@ -4594,6 +4822,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_points_update(&event_result, &clock, 0u);
         song_runtime_authored_presence_update(&event_result, &clock, 0u);
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
+        song_runtime_authored_noise_route_update(&event_result, &clock, 0u, 0u);
             song_runtime_playback = 0u;
             if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
                 song_runtime_cancel_active_gesture();
@@ -4653,6 +4882,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_points_update(&event_result, &clock, 1u);
         song_runtime_authored_presence_update(&event_result, &clock, 1u);
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 1u);
+        song_runtime_authored_noise_route_update(&event_result, &clock, local_bar, 1u);
     }
 
     input.project = &song_project_work;
@@ -8581,7 +8811,7 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     {22u, "Density", "Accent", 127u, 127u },
     {23u, "Voices to remove", "Reduction", 127u, 127u },
     {24u, "Voices to restore", "Impact", 127u, 127u },
-    {25u, "Noise amount", "Noise tone", 127u, 127u },
+    {25u, "Snare tone", "Hat tone", 127u, 127u },
     {26u, "Pattern", 0, 127u, 0u },
     {27u, "L1 On/Mute", "L2 On/Mute", 1u, 1u },
     {28u, "Layer level", "Drum level", 127u, 127u },
@@ -8591,7 +8821,7 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     {32u, "L1 Balance", "L2 Balance", 127u, 127u },
     {33u, "L1 Partials", "L2 Clarity", 2u, 127u },
     {34u, "Density", 0, 127u, 0u },
-    {35u, "Route", "Active / bypass", 127u, 1u },
+    {35u, "Route", "On / Off", 7u, 1u },
     {36u, "LFO parameter", "Target value", 127u, 127u },
     {37u, "Macro", "Target value", 127u, 127u },
     {38u, "Modulation target", "Evolution depth", 127u, 127u },
@@ -8617,7 +8847,16 @@ static const song_editor_param_info_t *song_editor_get_param_info(uint8_t id)
 static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
                                          uint8_t value, char *out)
 {
-    if (event_id == 9u && !parameter_b) {
+    if (event_id == 25u) {
+        int percent = ((int)value * 100 + 63) / 127;
+        int_text(percent, out);
+        text_cat(out, "%");
+    } else if (event_id == 35u && !parameter_b) {
+        text_cpy(out, "Route ", 32u);
+        int_text((int)value + 1, out + 6);
+    } else if (event_id == 35u && parameter_b) {
+        text_cpy(out, value ? "On" : "Off", 32u);
+    } else if (event_id == 9u && !parameter_b) {
         static const char *const routes[4] = {
             "Plays own points", "Moves other layer",
             "Adds to other layer", "Multiplies other layer"
@@ -8675,10 +8914,15 @@ static void song_editor_step_param(int delta, int parameter_b)
             !gen_ab_name(function, 0)[0] || !gen_ab_name(function, 1)[0])
             return;
         maximum = 127u;
+    } else if (event->type == 35u && !parameter_b) {
+        unsigned route_count = song_runtime_authored_route_count();
+        if (!route_count) return;
+        maximum = (uint8_t)(route_count - 1u);
     } else {
         maximum = parameter_b ? info->b_max : info->a_max;
     }
-    if (maximum == 0u) return;
+    if (maximum == 0u && !(event->type == 35u && !parameter_b &&
+                           song_runtime_authored_route_count() == 1u)) return;
     value = parameter_b ? &event->param_b : &event->param_a;
     next = (int)*value + delta;
     if (next < 0) next = 0;
