@@ -11091,6 +11091,9 @@ static void draw_footer(void)
                 clip_text(42, 19, 190, &FONT_XS, "Not used by Sequence", C_GRAY);
             }
         } else if (d && info) {
+            const song_project_event_t *event = &song_project_work.events[
+                (unsigned)song_editor_page * SONG_PROJECT_EVENTS_PER_PAGE +
+                song_editor_selected];
             cv_text(4, 19, &FONT_XS, "K3", C_DIM);
             clip_text(28, 19, 132, &FONT_XS, info->a_name, C_WHITE);
             song_editor_param_value_text(d->id, 0, event->param_a,
