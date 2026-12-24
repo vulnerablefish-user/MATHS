@@ -5915,6 +5915,10 @@ static void song_runtime_section_budget_for_bar(
 #define SONG_GESTURE_ID_COMPRESSOR_RATIO 17u
 #define SONG_GESTURE_ID_COMPRESSOR_ATTACK 18u
 #define SONG_GESTURE_ID_COMPRESSOR_RELEASE 19u
+#define SONG_GESTURE_ID_DELAY_TIME 20u
+#define SONG_GESTURE_ID_DELAY_FEEDBACK 21u
+#define SONG_GESTURE_ID_REVERB_DECAY 22u
+#define SONG_GESTURE_ID_COMPRESSOR_PUMP 23u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -5978,6 +5982,18 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_COMPRESSOR_RELEASE:
         *param_id = (unsigned)P_CMP_REL;
+        return 1;
+    case SONG_GESTURE_ID_DELAY_TIME:
+        *param_id = (unsigned)P_DL_TIME;
+        return 1;
+    case SONG_GESTURE_ID_DELAY_FEEDBACK:
+        *param_id = (unsigned)P_DL_FB;
+        return 1;
+    case SONG_GESTURE_ID_REVERB_DECAY:
+        *param_id = (unsigned)P_RV_DECAY;
+        return 1;
+    case SONG_GESTURE_ID_COMPRESSOR_PUMP:
+        *param_id = (unsigned)P_CMP_PUMP;
         return 1;
     default:
         return 0;
@@ -6279,6 +6295,18 @@ static int song_runtime_candidate_provider(
         break;
     case 18u:
         candidate->id = SONG_GESTURE_ID_COMPRESSOR_RELEASE;
+        break;
+    case 19u:
+        candidate->id = SONG_GESTURE_ID_DELAY_TIME;
+        break;
+    case 20u:
+        candidate->id = SONG_GESTURE_ID_DELAY_FEEDBACK;
+        break;
+    case 21u:
+        candidate->id = SONG_GESTURE_ID_REVERB_DECAY;
+        break;
+    case 22u:
+        candidate->id = SONG_GESTURE_ID_COMPRESSOR_PUMP;
         break;
     default:
         return 0;
@@ -6629,7 +6657,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 19u;
+    input.candidate_count = 23u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
