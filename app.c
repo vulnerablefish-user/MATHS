@@ -567,6 +567,9 @@ typedef struct {
 } song_gesture_runtime_t;
 
 static song_gesture_runtime_t song_runtime_gesture;
+/* A post-application accounting failure is fail-closed: retain the Director
+ * reservation and suppress further generated gestures until project reset. */
+static uint8_t song_runtime_commit_fault;
 
 /* Stage 10D: transient player ownership, shared with Director target arbitration.
  * The fixed footprint covers the full uint8_t parameter-ID space and 32 routes. */
@@ -1558,27 +1561,24 @@ static int song_runtime_process_audio_ack(void)
     if (!token)
         return 0;
 
-    /* Retire the scheduler reservation before committing the Director. Both
-     * operations run on the main loop, so the scheduler preconditions cannot
-     * change between the acknowledgement read and this completion attempt. If
-     * completion nevertheless fails, release whichever reservation remains;
-     * the audio change has happened, so retain it as ACTIVE either way. */
+    /* The audio acknowledgement means the gesture has happened. Never
+     * cancel its Director reservation after this point: doing so would
+     * silently erase the budget/history accounting for a performed gesture.
+     * A failed completion/commit is an invariant fault. Retain the Director
+     * reservation and fail closed until the project runtime is reset. */
     if (song_runtime_scheduler.cancel_requested)
         completed = song_scheduler_cancel_confirm(&song_runtime_scheduler, token);
     else
         completed = song_scheduler_finish(&song_runtime_scheduler, token);
     if (completed) {
         if (!song_gesture_director_commit(&song_runtime_director, token))
-            (void)song_gesture_director_cancel(&song_runtime_director, token);
+            song_runtime_commit_fault = 1u;
     } else {
         song_scheduler_result_t cancel_result;
+        song_runtime_commit_fault = 1u;
         if (song_scheduler_cancel(&song_runtime_scheduler, &cancel_result) &&
-            cancel_result.cancelled) {
-            (void)song_gesture_director_cancel(&song_runtime_director, token);
+            cancel_result.cancelled)
             (void)song_scheduler_cancel_confirm(&song_runtime_scheduler, token);
-        } else {
-            (void)song_gesture_director_cancel(&song_runtime_director, token);
-        }
     }
 
     plat_irq_lock();
@@ -1921,6 +1921,7 @@ static void song_runtime_reset_components(void)
     song_gesture_director_init(&song_runtime_director);
     memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
     song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    song_runtime_commit_fault = 0u;
     memset(&song_runtime_ownership, 0, sizeof song_runtime_ownership);
 }
 
@@ -6266,6 +6267,10 @@ static void song_runtime_director_tick(void)
         song_runtime_cancel_active_gesture();
         return;
     }
+    /* Continue lifecycle/restoration above, but do not make new Director
+     * decisions after an acknowledged start could not be accounted for. */
+    if (song_runtime_commit_fault)
+        return;
     (void)song_grid_update(&song_runtime_grid, clock.transport,
                            clock.bar, clock.tau, clock.discontinuity, &grid);
     {
