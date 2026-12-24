@@ -2,6 +2,15 @@
 /* Stage 9E: production orchestration layer; no gesture execution or DSP writes. */
 #include "song_gesture_director.h"
 
+/* Retain only the fields needed after candidate scoring. */
+typedef struct {
+    uint8_t budget_cost[SONG_BUDGET_CLASS_COUNT];
+    song_gesture_target_set_t targets;
+    uint8_t action_type;
+    uint8_t target_param_id;
+    float target_value;
+} song_gesture_candidate_selection_t;
+
 static void director_clear(void *memory, unsigned size)
 {
     uint8_t *p = (uint8_t *)memory;
@@ -215,9 +224,11 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
                                    const song_gesture_director_prepared_t *p,
                                    song_gesture_director_result_t *out)
 {
-    song_gesture_evaluator_input_t evaluator_in;
+    song_gesture_evaluator_stream_t evaluator_stream;
     song_gesture_evaluator_result_t evaluator_out;
-    uint8_t eligible[UINT8_MAX];
+    song_gesture_candidate_t candidate;
+    song_gesture_candidate_selection_t selected_candidate;
+    int have_selected = 0;
     unsigned i;
 
     if (!out)
@@ -255,38 +266,61 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
         out->section_entered = 1u;
     }
 
-    if (!p->opportunities || in->scene_busy || !in->candidates ||
+    if (!p->opportunities || in->scene_busy ||
+        (!in->candidate_provider && !in->candidates) ||
         !in->candidate_count || in->minimum_score > SONG_GESTURE_MAX_SCORE)
         return 1;
 
+    if (!song_gesture_evaluator_stream_begin(&evaluator_stream, &out->section,
+            p->opportunities, in->minimum_score, &d->gesture_rng))
+        return 0;
+
+    /* Build, filter and score one descriptor at a time. No candidate array or
+       per-candidate eligibility bitmap is retained on the stack. */
     for (i = 0u; i < in->candidate_count; ++i) {
-        const song_gesture_candidate_t *candidate = &in->candidates[i];
-        eligible[i] = (uint8_t)(
-            !candidate_targets_conflict(&candidate->targets,
-                                        in->player_owned_targets) &&
-            candidate_affordable(&d->budget, candidate) &&
-            candidate_repetition_allowed(d, candidate, in->absolute_bar));
+        int eligible;
+        director_clear(&candidate, (unsigned)sizeof candidate);
+        if (in->candidate_provider) {
+            if (!in->candidate_provider(in->candidate_context,
+                                        (uint8_t)i, &candidate))
+                continue;
+        } else {
+            candidate = in->candidates[i];
+        }
+
+        eligible = !candidate_targets_conflict(&candidate.targets,
+                                                in->player_owned_targets) &&
+                   candidate_affordable(&d->budget, &candidate) &&
+                   candidate_repetition_allowed(d, &candidate, in->absolute_bar);
+        if (!song_gesture_evaluator_stream_consider(&evaluator_stream,
+                &candidate, (uint8_t)i, eligible))
+            return 0;
+        if (evaluator_stream.result.has_candidate &&
+            evaluator_stream.result.candidate_index == (uint8_t)i) {
+            unsigned budget_class;
+            for (budget_class = 0u; budget_class < SONG_BUDGET_CLASS_COUNT;
+                 ++budget_class)
+                selected_candidate.budget_cost[budget_class] =
+                    candidate.budget_cost[budget_class];
+            selected_candidate.targets = candidate.targets;
+            selected_candidate.action_type = candidate.action_type;
+            selected_candidate.target_param_id = candidate.target_param_id;
+            selected_candidate.target_value = candidate.target_value;
+            have_selected = 1;
+        }
     }
 
-    evaluator_in.section = &out->section;
-    evaluator_in.opportunities = p->opportunities;
-    evaluator_in.candidates = in->candidates;
-    evaluator_in.candidate_count = in->candidate_count;
-    evaluator_in.minimum_score = in->minimum_score;
-    evaluator_in.gesture_rng = &d->gesture_rng;
-    evaluator_in.candidate_eligible = eligible;
-    if (!song_gesture_evaluate(&evaluator_in, &evaluator_out))
+    if (!song_gesture_evaluator_stream_finish(&evaluator_stream, &evaluator_out))
         return 0;
     out->evaluated_count = evaluator_out.evaluated_count;
-    if (!evaluator_out.has_candidate)
+    if (!evaluator_out.has_candidate || !have_selected)
         return 1;
 
     {
         int slot = pending_free(d);
         song_gesture_pending_decision_t *pending;
         if (slot < 0 || !song_budget_reserve(&d->budget,
-                in->candidates[evaluator_out.candidate_index].budget_cost,
-                &out->reservation_token))
+                selected_candidate.budget_cost, &out->reservation_token))
             return 1;
         pending = &d->pending[(unsigned)slot];
         pending->token = out->reservation_token;
@@ -295,10 +329,10 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
         pending->candidate_id = evaluator_out.candidate_id;
         pending->section_index = out->section.section_index;
         pending->section_role = out->section.role;
-        pending->targets = in->candidates[evaluator_out.candidate_index].targets;
-        pending->action_type = in->candidates[evaluator_out.candidate_index].action_type;
-        pending->target_param_id = in->candidates[evaluator_out.candidate_index].target_param_id;
-        pending->target_value = in->candidates[evaluator_out.candidate_index].target_value;
+        pending->targets = selected_candidate.targets;
+        pending->action_type = selected_candidate.action_type;
+        pending->target_param_id = selected_candidate.target_param_id;
+        pending->target_value = selected_candidate.target_value;
         pending->active = 1u;
     }
 

@@ -8,6 +8,11 @@
 #include "song_budget.h"
 #include "song_arrangement_memory.h"
 
+/* Return nonzero after filling one descriptor; return zero to omit this
+ * catalogue position for the current evaluation. */
+typedef int (*song_gesture_candidate_provider_t)(
+    void *context, uint8_t candidate_index, song_gesture_candidate_t *candidate);
+
 typedef struct {
     const song_project_t *project;
     uint8_t new_project;          /* explicit pulse; resets all runtime state */
@@ -19,7 +24,9 @@ typedef struct {
     uint8_t manual_scene_valid;
     uint8_t manual_scene;
     const uint8_t *section_budget_limits; /* 3 explicit ceilings for current section */
-    const song_gesture_candidate_t *candidates;
+    const song_gesture_candidate_t *candidates; /* compatibility: fixed array */
+    song_gesture_candidate_provider_t candidate_provider; /* preferred: one at a time */
+    void *candidate_context;
     uint8_t candidate_count;
     uint8_t minimum_score;
     const song_gesture_target_set_t *player_owned_targets; /* NULL means no player claims */

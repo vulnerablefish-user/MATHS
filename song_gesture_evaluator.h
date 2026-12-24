@@ -75,6 +75,31 @@ typedef struct {
     uint8_t evaluated_count;
 } song_gesture_evaluator_result_t;
 
+/* Incremental form used when candidates are generated one at a time. The
+ * accumulator retains only the current best result and tie count. */
+typedef struct {
+    const song_section_context_t *section;
+    uint32_t opportunities;
+    uint8_t minimum_score;
+    song_gesture_rng_t *gesture_rng;
+    song_gesture_evaluator_result_t result;
+    uint16_t best_tie_count;
+    uint8_t best_score;
+    uint8_t have_best;
+} song_gesture_evaluator_stream_t;
+
+int song_gesture_evaluator_stream_begin(
+    song_gesture_evaluator_stream_t *stream,
+    const song_section_context_t *section, uint32_t opportunities,
+    uint8_t minimum_score, song_gesture_rng_t *gesture_rng);
+int song_gesture_evaluator_stream_consider(
+    song_gesture_evaluator_stream_t *stream,
+    const song_gesture_candidate_t *candidate, uint8_t candidate_index,
+    int eligible);
+int song_gesture_evaluator_stream_finish(
+    const song_gesture_evaluator_stream_t *stream,
+    song_gesture_evaluator_result_t *result);
+
 /* Evaluates only eligible candidates. The optional seeded RNG advances only
  * when equal-scoring eligible candidates require tie-breaking. No allocation. */
 int song_gesture_evaluate(const song_gesture_evaluator_input_t *input,
