@@ -5919,6 +5919,12 @@ static void song_runtime_section_budget_for_bar(
 #define SONG_GESTURE_ID_DELAY_FEEDBACK 21u
 #define SONG_GESTURE_ID_REVERB_DECAY 22u
 #define SONG_GESTURE_ID_COMPRESSOR_PUMP 23u
+#define SONG_GESTURE_ID_LFO1_RATE 24u
+#define SONG_GESTURE_ID_LFO2_RATE 25u
+#define SONG_GESTURE_ID_LFO3_RATE 26u
+#define SONG_GESTURE_ID_LFO4_RATE 27u
+#define SONG_GESTURE_ID_LFO5_RATE 28u
+#define SONG_GESTURE_ID_LFO6_RATE 29u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -5994,6 +6000,24 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_COMPRESSOR_PUMP:
         *param_id = (unsigned)P_CMP_PUMP;
+        return 1;
+    case SONG_GESTURE_ID_LFO1_RATE:
+        *param_id = (unsigned)P_LFO1_RATE;
+        return 1;
+    case SONG_GESTURE_ID_LFO2_RATE:
+        *param_id = (unsigned)P_LFO2_RATE;
+        return 1;
+    case SONG_GESTURE_ID_LFO3_RATE:
+        *param_id = (unsigned)P_LFO3_RATE;
+        return 1;
+    case SONG_GESTURE_ID_LFO4_RATE:
+        *param_id = (unsigned)P_LFO4_RATE;
+        return 1;
+    case SONG_GESTURE_ID_LFO5_RATE:
+        *param_id = (unsigned)P_LFO5_RATE;
+        return 1;
+    case SONG_GESTURE_ID_LFO6_RATE:
+        *param_id = (unsigned)P_LFO6_RATE;
         return 1;
     default:
         return 0;
@@ -6307,6 +6331,24 @@ static int song_runtime_candidate_provider(
         break;
     case 22u:
         candidate->id = SONG_GESTURE_ID_COMPRESSOR_PUMP;
+        break;
+    case 23u:
+        candidate->id = SONG_GESTURE_ID_LFO1_RATE;
+        break;
+    case 24u:
+        candidate->id = SONG_GESTURE_ID_LFO2_RATE;
+        break;
+    case 25u:
+        candidate->id = SONG_GESTURE_ID_LFO3_RATE;
+        break;
+    case 26u:
+        candidate->id = SONG_GESTURE_ID_LFO4_RATE;
+        break;
+    case 27u:
+        candidate->id = SONG_GESTURE_ID_LFO5_RATE;
+        break;
+    case 28u:
+        candidate->id = SONG_GESTURE_ID_LFO6_RATE;
         break;
     default:
         return 0;
@@ -6657,7 +6699,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 23u;
+    input.candidate_count = 29u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
