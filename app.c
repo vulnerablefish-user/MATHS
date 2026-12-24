@@ -5925,6 +5925,12 @@ static void song_runtime_section_budget_for_bar(
 #define SONG_GESTURE_ID_LFO4_RATE 27u
 #define SONG_GESTURE_ID_LFO5_RATE 28u
 #define SONG_GESTURE_ID_LFO6_RATE 29u
+#define SONG_GESTURE_ID_RHYTHM_DENSITY 30u
+#define SONG_GESTURE_ID_RHYTHM_SWING 31u
+#define SONG_GESTURE_ID_RHYTHM_FINE 32u
+#define SONG_GESTURE_ID_RHYTHM_THREES 33u
+#define SONG_GESTURE_ID_RHYTHM_TURN 34u
+#define SONG_GESTURE_ID_RHYTHM_GRIP 35u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -6018,6 +6024,24 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_LFO6_RATE:
         *param_id = (unsigned)P_LFO6_RATE;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_DENSITY:
+        *param_id = (unsigned)P_RH_DENS;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_SWING:
+        *param_id = (unsigned)P_RH_SWING;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_FINE:
+        *param_id = (unsigned)P_RH_FINE;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_THREES:
+        *param_id = (unsigned)P_RH_THREES;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_TURN:
+        *param_id = (unsigned)P_RH_TURN;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_GRIP:
+        *param_id = (unsigned)P_RH_GRIP;
         return 1;
     default:
         return 0;
@@ -6349,6 +6373,24 @@ static int song_runtime_candidate_provider(
         break;
     case 28u:
         candidate->id = SONG_GESTURE_ID_LFO6_RATE;
+        break;
+    case 29u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_DENSITY;
+        break;
+    case 30u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_SWING;
+        break;
+    case 31u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_FINE;
+        break;
+    case 32u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_THREES;
+        break;
+    case 33u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_TURN;
+        break;
+    case 34u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_GRIP;
         break;
     default:
         return 0;
@@ -6699,7 +6741,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 29u;
+    input.candidate_count = 35u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
