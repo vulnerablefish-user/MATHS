@@ -5898,6 +5898,9 @@ static void song_runtime_section_budget_for_bar(
  * firmware's parameter metadata and its exact single-parameter footprint. */
 #define SONG_GESTURE_ID_FILTER_CUTOFF 1u
 #define SONG_GESTURE_ID_REVERB_DAMP 2u
+#define SONG_GESTURE_ID_FILTER_RESONANCE 3u
+#define SONG_GESTURE_ID_DELAY_SEND 4u
+#define SONG_GESTURE_ID_REVERB_SEND 5u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -5910,6 +5913,15 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_REVERB_DAMP:
         *param_id = (unsigned)P_RV_DAMP;
+        return 1;
+    case SONG_GESTURE_ID_FILTER_RESONANCE:
+        *param_id = (unsigned)P_FLT_RES;
+        return 1;
+    case SONG_GESTURE_ID_DELAY_SEND:
+        *param_id = (unsigned)P_DL_SEND;
+        return 1;
+    case SONG_GESTURE_ID_REVERB_SEND:
+        *param_id = (unsigned)P_RV_SEND;
         return 1;
     default:
         return 0;
@@ -6160,6 +6172,15 @@ static int song_runtime_candidate_provider(
         break;
     case 1u:
         candidate->id = SONG_GESTURE_ID_REVERB_DAMP;
+        break;
+    case 2u:
+        candidate->id = SONG_GESTURE_ID_FILTER_RESONANCE;
+        break;
+    case 3u:
+        candidate->id = SONG_GESTURE_ID_DELAY_SEND;
+        break;
+    case 4u:
+        candidate->id = SONG_GESTURE_ID_REVERB_SEND;
         break;
     default:
         return 0;
@@ -6510,7 +6531,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 2u;
+    input.candidate_count = 5u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
