@@ -649,6 +649,18 @@ static int cmd(uint8_t op, uint32_t a, uint32_t b, float f, uint32_t u)
     return 1;
 }
 
+/* Reserve two queue slots before a paired performance gesture. The audio
+ * consumer can only free slots, so both commands then enqueue together. */
+static int cmd_param_pair(unsigned id_a, float value_a,
+                          unsigned id_b, float value_b)
+{
+    if ((uint32_t)(q_w - q_r) > QN - 2u)
+        return 0;
+    if (!cmd(C_PARAM, 0u, (uint32_t)id_a, value_a, 0u))
+        return 0;
+    return cmd(C_PARAM, 0u, (uint32_t)id_b, value_b, 0u);
+}
+
 static void midi_clear_owners(void);
 
 static void release_all(void)
@@ -8085,6 +8097,8 @@ static struct {
     uint32_t edit_t[4];
     /* performance */
     uint8_t latch, mute[4], fill, keys_prev;
+    uint8_t fill_release_pending, fill_owner_g1, fill_owner_g2;
+    uint8_t fill_manual_mask;
     uint16_t play_perf_keys;          /* keys pressed as PLAY performance modifiers; release only those */
     uint8_t vocab_recording, vocab_targets, vocab_full;
     uint8_t roll_pend;                  /* 1: a style roll waits for PRESET to rest; 2: a seed for ALGO */
@@ -8354,6 +8368,8 @@ static void vocab_toggle(void)
     }
 }
 
+static int flush_pending_structural(void);
+
 static float norm_of(int id)
 {
     return ui.pend_id == id ? ui.pend_v : S.target[id];
@@ -8372,8 +8388,9 @@ static void transpose_root(int steps)
 
     nv = ((float)next - m->lo) / (m->hi - m->lo);
 
-    if (ui.pend_id >= 0 && ui.pend_id != P_ROOT)
-        cmd(C_PARAM, 0, (uint32_t)ui.pend_id, ui.pend_v, 0);
+    if (ui.pend_id >= 0 && ui.pend_id != P_ROOT &&
+        !flush_pending_structural())
+        return;
 
     ui.pend_id = P_ROOT;
     ui.pend_v = nv;
@@ -8382,6 +8399,17 @@ static void transpose_root(int steps)
 }
 
 /* ------------------------------------------------------------------ settings items --- */
+/* Keep a staged structural edit until its command is actually accepted. */
+static int flush_pending_structural(void)
+{
+    if (ui.pend_id < 0)
+        return 1;
+    if (!cmd(C_PARAM, 0u, (uint32_t)ui.pend_id, ui.pend_v, 0u))
+        return 0;
+    ui.pend_id = -1;
+    return 1;
+}
+
 static int bt_list(int i, char *name)    /* the device list: what a scan found, else the ones remembered */
 {
     int st = bta_state();
@@ -8743,6 +8771,7 @@ static void keep_settings(void)          /* SAVE + OCT+, or K4 on the Patches pa
 }
 
 static void fill_patch(patch_t *p);
+static void fill_end_for_roll(void);
 static void roll(uint32_t mask, const char *what);
 
 static void bt_power(int on)
@@ -8798,15 +8827,20 @@ static void edit_param(int id, int32_t det)
         nv = fm_clampf(cur + (float)det * step, 0.0f, 1.0f);
     }
     if (m->structural) {
-        if (ui.pend_id >= 0 && ui.pend_id != id)
-            cmd(C_PARAM, 0, (uint32_t)ui.pend_id, ui.pend_v, 0);
+        if (ui.pend_id >= 0 && ui.pend_id != id &&
+            !flush_pending_structural())
+            return;
         ui.pend_id = id;
         ui.pend_v = nv;
         ui.pend_t = plat_ms();
         song_runtime_claim_param((unsigned)id);
+        if (ui.fill && id == P_G1_ENERGY) ui.fill_manual_mask |= 0x01u;
+        if (ui.fill && id == P_G2_ENERGY) ui.fill_manual_mask |= 0x02u;
     } else if (cmd(C_PARAM, 0, (uint32_t)id, nv, 0)) {
         S.target[id] = nv;               /* (the render writes the same: the screen shows it at once) */
         song_runtime_claim_param((unsigned)id);
+        if (ui.fill && id == P_G1_ENERGY) ui.fill_manual_mask |= 0x01u;
+        if (ui.fill && id == P_G2_ENERGY) ui.fill_manual_mask |= 0x02u;
     }
     scene_cur = 0xFF;
 }
@@ -9887,7 +9921,7 @@ static void roll(uint32_t mask, const char *what)
     float morph = S.style == STYLE_WILD ? 0.3f : 1.5f;
     char t[16] = "#";
     undo_snapshot();
-    ui.fill = 0;                         /* (a fill held through a roll ends without restoring the old pattern) */
+    fill_end_for_roll();                /* keep Fill's current values; release only its temporary ownership */
     cmd(C_ROLL, 0, mask, morph, seed);
     rolls++;
     if ((mask & ROLL_SOUND) == ROLL_SOUND) {
@@ -9925,18 +9959,69 @@ static void tap_tempo(void)
     }
 }
 
+static void fill_release_try(void)
+{
+    if (!ui.fill || !ui.fill_release_pending)
+        return;
+    if (ui.fill_manual_mask == 0u) {
+        if (!cmd_param_pair(P_G1_ENERGY, ui.fill_dens,
+                            P_G2_ENERGY, ui.fill_rat))
+            return;
+    } else if (ui.fill_manual_mask == 0x01u) {
+        if (!cmd(C_PARAM, 0u, P_G2_ENERGY, ui.fill_rat, 0u))
+            return;
+    } else if (ui.fill_manual_mask == 0x02u) {
+        if (!cmd(C_PARAM, 0u, P_G1_ENERGY, ui.fill_dens, 0u))
+            return;
+    }
+    ui.fill = 0u;
+    ui.fill_release_pending = 0u;
+    if (!(ui.fill_manual_mask & 0x01u) && !ui.fill_owner_g1)
+        song_runtime_ownership.param[P_G1_ENERGY >> 5] &=
+            ~((uint32_t)1u << (P_G1_ENERGY & 31u));
+    if (!(ui.fill_manual_mask & 0x02u) && !ui.fill_owner_g2)
+        song_runtime_ownership.param[P_G2_ENERGY >> 5] &=
+            ~((uint32_t)1u << (P_G2_ENERGY & 31u));
+    ui.fill_manual_mask = 0u;
+}
+
+static void fill_end_for_roll(void)
+{
+    if (ui.fill) {
+        if (!(ui.fill_manual_mask & 0x01u) && !ui.fill_owner_g1)
+            song_runtime_ownership.param[P_G1_ENERGY >> 5] &=
+                ~((uint32_t)1u << (P_G1_ENERGY & 31u));
+        if (!(ui.fill_manual_mask & 0x02u) && !ui.fill_owner_g2)
+            song_runtime_ownership.param[P_G2_ENERGY >> 5] &=
+                ~((uint32_t)1u << (P_G2_ENERGY & 31u));
+    }
+    ui.fill = 0u;
+    ui.fill_release_pending = 0u;
+    ui.fill_owner_g1 = 0u;
+    ui.fill_owner_g2 = 0u;
+    ui.fill_manual_mask = 0u;
+}
+
 static void fill(int on)
 {
     if (on && !ui.fill) {
+        float g1 = fm_minf(1.0f, S.target[P_G1_ENERGY] + 0.4f);
+        float g2 = fm_minf(1.0f, S.target[P_G2_ENERGY] + 0.3f);
+        if (!cmd_param_pair(P_G1_ENERGY, g1, P_G2_ENERGY, g2)) {
+            app_say("Fill", "Command queue busy");
+            return;
+        }
         ui.fill_dens = S.target[P_G1_ENERGY];
         ui.fill_rat = S.target[P_G2_ENERGY];
-        cmd(C_PARAM, 0, P_G1_ENERGY, fm_minf(1.0f, ui.fill_dens + 0.4f), 0);
-        cmd(C_PARAM, 0, P_G2_ENERGY, fm_minf(1.0f, ui.fill_rat + 0.3f), 0);
-        ui.fill = 1;
+        ui.fill_owner_g1 = (uint8_t)song_runtime_has_param(P_G1_ENERGY);
+        ui.fill_owner_g2 = (uint8_t)song_runtime_has_param(P_G2_ENERGY);
+        ui.fill_manual_mask = 0u;
+        ui.fill = 1u;
+        song_runtime_claim_param(P_G1_ENERGY);
+        song_runtime_claim_param(P_G2_ENERGY);
     } else if (!on && ui.fill) {
-        cmd(C_PARAM, 0, P_G1_ENERGY, ui.fill_dens, 0);
-        cmd(C_PARAM, 0, P_G2_ENERGY, ui.fill_rat, 0);
-        ui.fill = 0;
+        ui.fill_release_pending = 1u;
+        fill_release_try();
     }
 }
 
@@ -9959,7 +10044,7 @@ static void perf_key(int pk, int down)
     }
     if (pk == PK_FILL) {
         fill(down);
-        if (down)
+        if (down && ui.fill)
             app_say("Fill", "while held");
         return;
     }
@@ -9967,10 +10052,14 @@ static void perf_key(int pk, int down)
         if (!down) {
             int on = pint(&S, P_RH_ENGINE) != RH_LOCK;
             float nv = on ? 0.75f : 0.25f;
-            cmd(C_PARAM, 0, P_RH_ENGINE, nv, 0);
-            S.target[P_RH_ENGINE] = nv;
-            scene_cur = 0xFF;
-            app_say("Rhythm", rh_engine_name(on ? RH_LOCK : RH_THRESHOLD));
+            if (cmd(C_PARAM, 0, P_RH_ENGINE, nv, 0)) {
+                S.target[P_RH_ENGINE] = nv;
+                song_runtime_claim_param(P_RH_ENGINE);
+                scene_cur = 0xFF;
+                app_say("Rhythm", rh_engine_name(on ? RH_LOCK : RH_THRESHOLD));
+            } else {
+                app_say("Rhythm", "Command queue busy");
+            }
         }
         return;
     }
@@ -9979,11 +10068,15 @@ static void perf_key(int pk, int down)
     switch (pk) {
     case PK_TAP: tap_tempo(); break;
     case PK_FREEZE: {
-        song_runtime_claim_param(P_RV_FREEZE);
         int on = S.target[P_RV_FREEZE] < 0.5f;
-        cmd(C_PARAM, 0, P_RV_FREEZE, on ? 0.75f : 0.25f, 0);
-        S.target[P_RV_FREEZE] = on ? 0.75f : 0.25f;
-        app_say("Freeze", on ? "On: the reverb holds" : "Off");
+        float nv = on ? 0.75f : 0.25f;
+        if (cmd(C_PARAM, 0, P_RV_FREEZE, nv, 0)) {
+            S.target[P_RV_FREEZE] = nv;
+            song_runtime_claim_param(P_RV_FREEZE);
+            app_say("Freeze", on ? "On: the reverb holds" : "Off");
+        } else {
+            app_say("Freeze", "Command queue busy");
+        }
         break;
     }
     case PK_LATCH: {
@@ -10337,8 +10430,9 @@ static void scale_step(int det)
     nv = ((float)k + 0.5f) / (float)n;
     /* Match edit_param()'s normal queue/structural handling, but wrap the index. */
     if (m->structural) {
-        if (ui.pend_id >= 0 && ui.pend_id != P_SCALE)
-            cmd(C_PARAM, 0, (uint32_t)ui.pend_id, ui.pend_v, 0);
+        if (ui.pend_id >= 0 && ui.pend_id != P_SCALE &&
+            !flush_pending_structural())
+            return;
         ui.pend_id = P_SCALE;
         ui.pend_v = nv;
         ui.pend_t = plat_ms();
@@ -10610,7 +10704,7 @@ static void buttons_in(uint32_t btn)
             if (ui.seed_count) {
                 char t[12] = "#";
                 undo_snapshot();
-                ui.fill = 0;
+                fill_end_for_roll();
                 ui.roll_pend = 0;
                 cmd(C_ROLL, 0, SEC_ALL, 1.0f, ui.seed_value);
                 rolls++;
@@ -11497,7 +11591,7 @@ static void input(void)
         } else {
             char t[12] = "#";
             undo_snapshot();
-            ui.fill = 0;
+            fill_end_for_roll();
             cmd(C_ROLL, 0, SEC_ALL, 1.0f, ui.seed_pend);
             rolls++;
             set.seed = ui.seed_pend;
@@ -11509,9 +11603,10 @@ static void input(void)
         }
         ui.roll_pend = 0;
     }
-    if (ui.pend_id >= 0 && plat_ms() - ui.pend_t > 300u) {   /* the structural edit, once its knob has rested */
-        cmd(C_PARAM, 0, (uint32_t)ui.pend_id, ui.pend_v, 0);
-        ui.pend_id = -1;
+    if (ui.fill_release_pending)
+        fill_release_try();
+    if (ui.pend_id >= 0 && plat_ms() - ui.pend_t > 300u) {   /* retry until the structural edit is accepted */
+        (void)flush_pending_structural();
     }
 }
 
