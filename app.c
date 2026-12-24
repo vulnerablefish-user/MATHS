@@ -5971,6 +5971,21 @@ static void song_runtime_section_budget_for_bar(
 #define SONG_GESTURE_ID_VOICE2_WIDTH 73u
 #define SONG_GESTURE_ID_VOICE2_PLUCK 74u
 #define SONG_GESTURE_ID_VOICE2_DEPTH 75u
+#define SONG_GESTURE_ID_VOICE1_STRIDE 76u
+#define SONG_GESTURE_ID_VOICE1_ODDEVEN 77u
+#define SONG_GESTURE_ID_VOICE1_WEIGHT 78u
+#define SONG_GESTURE_ID_VOICE2_BLOOM 79u
+#define SONG_GESTURE_ID_VOICE2_STRIDE 80u
+#define SONG_GESTURE_ID_VOICE2_ODDEVEN 81u
+#define SONG_GESTURE_ID_VOICE2_WEIGHT 82u
+#define SONG_GESTURE_ID_RHYTHM_FORM 83u
+#define SONG_GESTURE_ID_RHYTHM_MOTION 84u
+#define SONG_GESTURE_ID_RHYTHM_FEEDBACK 85u
+#define SONG_GESTURE_ID_RHYTHM_EVOLVE 86u
+#define SONG_GESTURE_ID_GEN1_RATE 87u
+#define SONG_GESTURE_ID_GEN1_BALANCE 88u
+#define SONG_GESTURE_ID_GEN2_RATE 89u
+#define SONG_GESTURE_ID_GEN2_BALANCE 90u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -6202,6 +6217,51 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_VOICE2_DEPTH:
         *param_id = (unsigned)P_V2_DEPTH;
+        return 1;
+    case SONG_GESTURE_ID_VOICE1_STRIDE:
+        *param_id = (unsigned)P_V1_STRIDE;
+        return 1;
+    case SONG_GESTURE_ID_VOICE1_ODDEVEN:
+        *param_id = (unsigned)P_V1_ODDEVEN;
+        return 1;
+    case SONG_GESTURE_ID_VOICE1_WEIGHT:
+        *param_id = (unsigned)P_V1_WEIGHT;
+        return 1;
+    case SONG_GESTURE_ID_VOICE2_BLOOM:
+        *param_id = (unsigned)P_V2_BLOOM;
+        return 1;
+    case SONG_GESTURE_ID_VOICE2_STRIDE:
+        *param_id = (unsigned)P_V2_STRIDE;
+        return 1;
+    case SONG_GESTURE_ID_VOICE2_ODDEVEN:
+        *param_id = (unsigned)P_V2_ODDEVEN;
+        return 1;
+    case SONG_GESTURE_ID_VOICE2_WEIGHT:
+        *param_id = (unsigned)P_V2_WEIGHT;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_FORM:
+        *param_id = (unsigned)P_RH_FORM;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_MOTION:
+        *param_id = (unsigned)P_RH_MOTION;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_FEEDBACK:
+        *param_id = (unsigned)P_RH_FEED;
+        return 1;
+    case SONG_GESTURE_ID_RHYTHM_EVOLVE:
+        *param_id = (unsigned)P_EVOLVE;
+        return 1;
+    case SONG_GESTURE_ID_GEN1_RATE:
+        *param_id = (unsigned)P_G1_RATE;
+        return 1;
+    case SONG_GESTURE_ID_GEN1_BALANCE:
+        *param_id = (unsigned)P_G1_BAL;
+        return 1;
+    case SONG_GESTURE_ID_GEN2_RATE:
+        *param_id = (unsigned)P_G2_RATE;
+        return 1;
+    case SONG_GESTURE_ID_GEN2_BALANCE:
+        *param_id = (unsigned)P_G2_BAL;
         return 1;
     default:
         return 0;
@@ -6672,6 +6732,51 @@ static int song_runtime_candidate_provider(
     case 74u:
         candidate->id = SONG_GESTURE_ID_VOICE2_DEPTH;
         break;
+    case 75u:
+        candidate->id = SONG_GESTURE_ID_VOICE1_STRIDE;
+        break;
+    case 76u:
+        candidate->id = SONG_GESTURE_ID_VOICE1_ODDEVEN;
+        break;
+    case 77u:
+        candidate->id = SONG_GESTURE_ID_VOICE1_WEIGHT;
+        break;
+    case 78u:
+        candidate->id = SONG_GESTURE_ID_VOICE2_BLOOM;
+        break;
+    case 79u:
+        candidate->id = SONG_GESTURE_ID_VOICE2_STRIDE;
+        break;
+    case 80u:
+        candidate->id = SONG_GESTURE_ID_VOICE2_ODDEVEN;
+        break;
+    case 81u:
+        candidate->id = SONG_GESTURE_ID_VOICE2_WEIGHT;
+        break;
+    case 82u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_FORM;
+        break;
+    case 83u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_MOTION;
+        break;
+    case 84u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_FEEDBACK;
+        break;
+    case 85u:
+        candidate->id = SONG_GESTURE_ID_RHYTHM_EVOLVE;
+        break;
+    case 86u:
+        candidate->id = SONG_GESTURE_ID_GEN1_RATE;
+        break;
+    case 87u:
+        candidate->id = SONG_GESTURE_ID_GEN1_BALANCE;
+        break;
+    case 88u:
+        candidate->id = SONG_GESTURE_ID_GEN2_RATE;
+        break;
+    case 89u:
+        candidate->id = SONG_GESTURE_ID_GEN2_BALANCE;
+        break;
     default:
         return 0;
     }
@@ -7021,7 +7126,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 75u;
+    input.candidate_count = 90u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
