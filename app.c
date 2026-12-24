@@ -5894,22 +5894,28 @@ static void song_runtime_section_budget_for_bar(
     }
 }
 
-/* Stage 10E: the first production execution primitive is intentionally narrow.
- * It accepts only the explicitly described non-structural filter-cutoff action. */
+/* Stage 12E-2: validate the immutable execution payload against the
+ * firmware's parameter metadata and its exact single-parameter footprint. */
 #define SONG_GESTURE_ID_FILTER_CUTOFF 1u
 
-static int song_runtime_filter_target_valid(
+static int song_runtime_param_target_valid(
     const song_gesture_pending_decision_t *pending)
 {
     unsigned i;
-    unsigned bit = (unsigned)P_FLT_CUT;
-    if (!pending || pending->candidate_id != SONG_GESTURE_ID_FILTER_CUTOFF ||
-        pending->action_type != SONG_GESTURE_ACTION_PARAM ||
-        pending->target_param_id != P_FLT_CUT ||
-        !(pending->target_value >= 0.0f && pending->target_value <= 1.0f) ||
-        g_param_meta[P_FLT_CUT].structural ||
-        g_param_meta[P_FLT_CUT].curve == CURVE_DISC)
+    unsigned param_id;
+    unsigned bit;
+
+    if (!pending || !pending->candidate_id ||
+        pending->action_type != SONG_GESTURE_ACTION_PARAM)
         return 0;
+    param_id = (unsigned)pending->target_param_id;
+    if (param_id >= (unsigned)NUM_PARAMS ||
+        !(pending->target_value >= 0.0f && pending->target_value <= 1.0f) ||
+        g_param_meta[param_id].structural ||
+        g_param_meta[param_id].curve == CURVE_DISC)
+        return 0;
+
+    bit = param_id;
     for (i = 0u; i < SONG_GESTURE_TARGET_PARAM_WORDS; ++i) {
         uint32_t expected = i == (bit >> 5) ? (uint32_t)1u << (bit & 31u) : 0u;
         if (pending->targets.param[i] != expected)
@@ -5939,8 +5945,8 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
-        song_runtime_filter_target_valid(&pending) &&
-        !song_runtime_has_param(P_FLT_CUT) &&
+        song_runtime_param_target_valid(&pending) &&
+        !song_runtime_has_param((unsigned)pending.target_param_id) &&
         song_audio_ack_invalidated_id == 0u) {
         /* Reserve the runtime record before publishing q_w: the audio ISR may
          * consume the command as soon as cmd() exposes it. */
@@ -5957,10 +5963,11 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_runtime_gesture.target_param_id = pending.target_param_id;
         song_runtime_gesture.section_index = song_runtime_scheduler.section_index;
         song_runtime_gesture.duration_bars = 4u;
-        song_runtime_gesture.return_value = S.target[P_FLT_CUT];
+        song_runtime_gesture.return_value = S.target[pending.target_param_id];
         song_runtime_gesture.target_value = pending.target_value;
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_QUEUED;
-        accepted = cmd(C_PARAM, 0u, P_FLT_CUT, pending.target_value, ack_id);
+        accepted = cmd(C_PARAM, 0u, pending.target_param_id,
+                       pending.target_value, ack_id);
         if (!accepted) {
             memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
             song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
@@ -6025,7 +6032,7 @@ static int song_runtime_restore_active_gesture(void)
         song_runtime_identity_slot() != song_runtime_slot ||
         song_runtime_gesture.project_generation != song_runtime_generation ||
         !song_runtime_gesture.owns_target ||
-        song_runtime_gesture.target_param_id != P_FLT_CUT) {
+        song_runtime_gesture.target_param_id >= NUM_PARAMS) {
         memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
         return 1;
