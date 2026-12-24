@@ -5931,6 +5931,15 @@ static void song_runtime_section_budget_for_bar(
 #define SONG_GESTURE_ID_RHYTHM_THREES 33u
 #define SONG_GESTURE_ID_RHYTHM_TURN 34u
 #define SONG_GESTURE_ID_RHYTHM_GRIP 35u
+#define SONG_GESTURE_ID_DRUM1_DECAY 36u
+#define SONG_GESTURE_ID_DRUM2_SNAP 37u
+#define SONG_GESTURE_ID_DRUM2_BRIGHT 38u
+#define SONG_GESTURE_ID_DRUM2_ODDEVEN 39u
+#define SONG_GESTURE_ID_DRUM3_DECAY 40u
+#define SONG_GESTURE_ID_DRUM3_BRIGHT 41u
+#define SONG_GESTURE_ID_DRUM3_VOICE 42u
+#define SONG_GESTURE_ID_DRUM3_ODDEVEN 43u
+#define SONG_GESTURE_ID_DRUM4_VOICE 44u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -6042,6 +6051,33 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_RHYTHM_GRIP:
         *param_id = (unsigned)P_RH_GRIP;
+        return 1;
+    case SONG_GESTURE_ID_DRUM1_DECAY:
+        *param_id = (unsigned)P_D1_DECAY;
+        return 1;
+    case SONG_GESTURE_ID_DRUM2_SNAP:
+        *param_id = (unsigned)P_D2_SNAP;
+        return 1;
+    case SONG_GESTURE_ID_DRUM2_BRIGHT:
+        *param_id = (unsigned)P_D2_BRIGHT;
+        return 1;
+    case SONG_GESTURE_ID_DRUM2_ODDEVEN:
+        *param_id = (unsigned)P_D2_OE;
+        return 1;
+    case SONG_GESTURE_ID_DRUM3_DECAY:
+        *param_id = (unsigned)P_D3_DECAY;
+        return 1;
+    case SONG_GESTURE_ID_DRUM3_BRIGHT:
+        *param_id = (unsigned)P_D3_BRIGHT;
+        return 1;
+    case SONG_GESTURE_ID_DRUM3_VOICE:
+        *param_id = (unsigned)P_D3_VOICE;
+        return 1;
+    case SONG_GESTURE_ID_DRUM3_ODDEVEN:
+        *param_id = (unsigned)P_D3_OE;
+        return 1;
+    case SONG_GESTURE_ID_DRUM4_VOICE:
+        *param_id = (unsigned)P_D4_VOICE;
         return 1;
     default:
         return 0;
@@ -6392,6 +6428,33 @@ static int song_runtime_candidate_provider(
     case 34u:
         candidate->id = SONG_GESTURE_ID_RHYTHM_GRIP;
         break;
+    case 35u:
+        candidate->id = SONG_GESTURE_ID_DRUM1_DECAY;
+        break;
+    case 36u:
+        candidate->id = SONG_GESTURE_ID_DRUM2_SNAP;
+        break;
+    case 37u:
+        candidate->id = SONG_GESTURE_ID_DRUM2_BRIGHT;
+        break;
+    case 38u:
+        candidate->id = SONG_GESTURE_ID_DRUM2_ODDEVEN;
+        break;
+    case 39u:
+        candidate->id = SONG_GESTURE_ID_DRUM3_DECAY;
+        break;
+    case 40u:
+        candidate->id = SONG_GESTURE_ID_DRUM3_BRIGHT;
+        break;
+    case 41u:
+        candidate->id = SONG_GESTURE_ID_DRUM3_VOICE;
+        break;
+    case 42u:
+        candidate->id = SONG_GESTURE_ID_DRUM3_ODDEVEN;
+        break;
+    case 43u:
+        candidate->id = SONG_GESTURE_ID_DRUM4_VOICE;
+        break;
     default:
         return 0;
     }
@@ -6741,7 +6804,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 35u;
+    input.candidate_count = 44u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
