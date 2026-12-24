@@ -5912,6 +5912,9 @@ static void song_runtime_section_budget_for_bar(
 #define SONG_GESTURE_ID_FUZZ_SUSTAIN 14u
 #define SONG_GESTURE_ID_FUZZ_TONE 15u
 #define SONG_GESTURE_ID_COMPRESSOR_THRESHOLD 16u
+#define SONG_GESTURE_ID_COMPRESSOR_RATIO 17u
+#define SONG_GESTURE_ID_COMPRESSOR_ATTACK 18u
+#define SONG_GESTURE_ID_COMPRESSOR_RELEASE 19u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -5966,6 +5969,15 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_COMPRESSOR_THRESHOLD:
         *param_id = (unsigned)P_CMP_THRESH;
+        return 1;
+    case SONG_GESTURE_ID_COMPRESSOR_RATIO:
+        *param_id = (unsigned)P_CMP_RATIO;
+        return 1;
+    case SONG_GESTURE_ID_COMPRESSOR_ATTACK:
+        *param_id = (unsigned)P_CMP_ATT;
+        return 1;
+    case SONG_GESTURE_ID_COMPRESSOR_RELEASE:
+        *param_id = (unsigned)P_CMP_REL;
         return 1;
     default:
         return 0;
@@ -6258,6 +6270,15 @@ static int song_runtime_candidate_provider(
         break;
     case 15u:
         candidate->id = SONG_GESTURE_ID_COMPRESSOR_THRESHOLD;
+        break;
+    case 16u:
+        candidate->id = SONG_GESTURE_ID_COMPRESSOR_RATIO;
+        break;
+    case 17u:
+        candidate->id = SONG_GESTURE_ID_COMPRESSOR_ATTACK;
+        break;
+    case 18u:
+        candidate->id = SONG_GESTURE_ID_COMPRESSOR_RELEASE;
         break;
     default:
         return 0;
@@ -6608,7 +6629,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 16u;
+    input.candidate_count = 19u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
