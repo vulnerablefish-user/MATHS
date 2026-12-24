@@ -5904,6 +5904,8 @@ static void song_runtime_section_budget_for_bar(
 #define SONG_GESTURE_ID_REVERB_SIZE 6u
 #define SONG_GESTURE_ID_REVERB_MOD 7u
 #define SONG_GESTURE_ID_REVERB_PREDELAY 8u
+#define SONG_GESTURE_ID_FILTER_MORPH 9u
+#define SONG_GESTURE_ID_DELAY_TONE 10u
 
 static int song_runtime_candidate_param_for_id(
     uint8_t candidate_id, unsigned *param_id)
@@ -5934,6 +5936,12 @@ static int song_runtime_candidate_param_for_id(
         return 1;
     case SONG_GESTURE_ID_REVERB_PREDELAY:
         *param_id = (unsigned)P_RV_PRE;
+        return 1;
+    case SONG_GESTURE_ID_FILTER_MORPH:
+        *param_id = (unsigned)P_FLT_MORPH;
+        return 1;
+    case SONG_GESTURE_ID_DELAY_TONE:
+        *param_id = (unsigned)P_DL_TONE;
         return 1;
     default:
         return 0;
@@ -6202,6 +6210,12 @@ static int song_runtime_candidate_provider(
         break;
     case 7u:
         candidate->id = SONG_GESTURE_ID_REVERB_PREDELAY;
+        break;
+    case 8u:
+        candidate->id = SONG_GESTURE_ID_FILTER_MORPH;
+        break;
+    case 9u:
+        candidate->id = SONG_GESTURE_ID_DELAY_TONE;
         break;
     default:
         return 0;
@@ -6552,7 +6566,7 @@ static void song_runtime_director_tick(void)
        ownership is checked per candidate before it enters Director scoring. */
     input.candidate_provider = song_runtime_candidate_provider;
     input.candidate_context = &prepared.section;
-    input.candidate_count = 8u;
+    input.candidate_count = 10u;
 
     if (!song_gesture_director_evaluate(&song_runtime_director, &input,
                                         &prepared, &decision))
