@@ -575,7 +575,8 @@ typedef struct {
  * runtime. This is storage groundwork only: the compatibility alias keeps all
  * existing lifecycle code on slot zero until the multi-slot executor lands. */
 #define SONG_GESTURE_RUNTIME_CAPACITY 8u
-static song_gesture_runtime_t song_runtime_gestures[SONG_GESTURE_RUNTIME_CAPACITY] DSP_POOL;
+static song_gesture_runtime_t song_runtime_gestures[SONG_GESTURE_RUNTIME_CAPACITY]
+    __attribute__((section(".pool")));
 #define song_runtime_gesture (song_runtime_gestures[0])
 /* A post-application accounting failure is fail-closed: retain the Director
  * reservation and suppress further generated gestures until project reset. */
