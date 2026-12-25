@@ -13576,6 +13576,8 @@ static void draw_song_editor_main(void)
 {
     int col, row;
     int32_t band_;
+    int playhead_x = -1;
+    song_clock_snapshot_t playhead_clock;
 
     if (song_director_settings_active) {
         draw_song_director_settings_main();
@@ -13584,6 +13586,28 @@ static void draw_song_editor_main(void)
     if (song_editor_structural_mode) {
         draw_song_editor_structure_main();
         return;
+    }
+
+    /* The project clock is global; subtract the playback origin to obtain
+     * the Blueprint-local bar, then position the marker within this page. */
+    if (song_runtime_playback) {
+        song_clock_read(&playhead_clock);
+        if (playhead_clock.transport) {
+            uint32_t local_bar = playhead_clock.bar - song_runtime_origin_bar;
+            uint32_t page_bar = (uint32_t)song_editor_page *
+                                SONG_PROJECT_BARS_PER_PAGE;
+            if (local_bar >= page_bar &&
+                local_bar < page_bar + SONG_PROJECT_BARS_PER_PAGE) {
+                float tau = playhead_clock.tau;
+                unsigned within_bar;
+                if (!(tau >= 0.0f)) tau = 0.0f;
+                if (tau >= 1.0f) tau = 0.99999994f;
+                within_bar = (unsigned)(tau * 60.0f);
+                playhead_x = (int)((local_bar - page_bar) * 60u +
+                                   within_bar);
+                if (playhead_x > 238) playhead_x = 238;
+            }
+        }
     }
 
     for (band_ = 0; band_ < 144; band_ += SMALL_BAND) {
@@ -13645,6 +13669,8 @@ static void draw_song_editor_main(void)
                 separator_y < (int)band_ + SMALL_BAND)
                 cv_rect(0, separator_y - 1, 240, 2, C_BLACK);
         }
+        if (playhead_x >= 0)
+            cv_rect(playhead_x, (int)band_, 2, SMALL_BAND, C_HI);
         cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
 }
@@ -13944,6 +13970,9 @@ void app_frame(void)
                     now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && ui.map_view && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
+                   (song_editor_active && song_runtime_playback && S.transport &&
+                    !song_director_settings_active && !song_editor_structural_mode &&
+                    now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_SEQ && ui.sub[PG_SEQ] == 0 && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
             last_draw = now;
