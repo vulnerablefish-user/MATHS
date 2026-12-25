@@ -1602,6 +1602,9 @@ static int song_runtime_process_audio_ack(void)
     if (song_audio_ack_applied_id == applied)
         song_audio_ack_applied_id = 0u;
     plat_irq_unlock();
+    /* The start acknowledgement has been consumed. Clear its ID so a later
+     * RESTORING transition can queue and track a distinct restore command. */
+    song_runtime_gesture.audio_ack_id = 0u;
     /* The lifetime begins at the audio-thread application boundary, not when
      * the main loop reserved or queued the command. */
     song_runtime_gesture.start_bar = applied_bar;
