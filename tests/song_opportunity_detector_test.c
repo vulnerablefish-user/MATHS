@@ -32,7 +32,7 @@ static uint32_t update(song_opportunity_detector_t *d, uint32_t bar,
     return song_opportunity_detector_update(d, &in);
 }
 
-static void test_phrase_lengths_and_global_grid(void)
+static void test_phrase_lengths_and_instance_grid(void)
 {
     song_opportunity_detector_t d;
     song_section_context_t s = section_make(0u, 0u, 12u, 0u);
@@ -49,8 +49,13 @@ static void test_phrase_lengths_and_global_grid(void)
     assert(update(&d, 3u, 2, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
 
     song_opportunity_detector_init(&d);
-    (void)update(&d, 3u, 3, &s, 1, 0); /* four-bar phrase; global phase */
-    assert(update(&d, 4u, 3, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+    (void)update(&d, 3u, 3, &s, 1, 0); /* four-bar phrase instance starts at bar 3 */
+    assert(!(update(&d, 4u, 3, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED));
+    assert(d.phrase_serial == 1u && d.phrase_start_bar == 3u);
+    assert(!(update(&d, 5u, 3, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED));
+    assert(!(update(&d, 6u, 3, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED));
+    assert(update(&d, 7u, 3, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+    assert(d.phrase_serial == 2u && d.phrase_start_bar == 7u);
 }
 
 static void test_phrase_completion_is_relative_to_instance_start(void)
@@ -73,11 +78,11 @@ static void test_phrase_edit_does_not_suppress_following_bar(void)
     song_section_context_t s = section_make(0u, 0u, 12u, 0u);
     song_opportunity_detector_init(&d);
 
-    /* Change to a one-bar phrase between bar edges. */
-    (void)update(&d, 5u, 0, &s, 1, 0);
+    /* Change from a two-bar phrase to a one-bar phrase between bar edges. */
     (void)update(&d, 5u, 1, &s, 1, 0);
+    (void)update(&d, 5u, 0, &s, 1, 0);
     assert(d.phrase_serial == 2u && d.phrase_start_bar == 5u);
-    assert(update(&d, 6u, 1, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
+    assert(update(&d, 6u, 0, &s, 1, 0) & SONG_OPP_PHRASE_COMPLETED);
     assert(d.phrase_serial == 3u && d.phrase_start_bar == 6u);
 }
 
@@ -183,7 +188,7 @@ static void test_busy_stop_and_reentry(void)
 
 int main(void)
 {
-    test_phrase_lengths_and_global_grid();
+    test_phrase_lengths_and_instance_grid();
     test_phrase_completion_is_relative_to_instance_start();
     test_phrase_edit_does_not_suppress_following_bar();
     test_phrase_edit_on_bar_boundary_starts_fresh_instance();
