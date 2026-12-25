@@ -19,6 +19,7 @@
 #include "song_scheduler.h"
 #include "song_gesture_director.h"
 #include "song_project.h"
+#include "song_director_settings.h"
 #include "song_section_director.h"
 #include "song_opportunity_detector.h"
 #include "song_gesture_evaluator.h"
@@ -270,6 +271,8 @@ static uint8_t playback_mode = PLAY_MODE_PATCH; /* global mode; independent of t
 static uint8_t selected_project_source_slot;
 static song_project_t song_project_work __attribute__((section(".pool")));
 static uint8_t song_editor_active, song_editor_page, song_editor_selected, song_editor_source_slot;
+static uint8_t song_director_settings_active, song_director_settings_pending;
+static uint8_t song_director_settings_open_pending;
 static uint8_t song_editor_home_chord_latched;
 /* Stage 11 G0: structural mode is transient editor state, never project data. */
 static uint8_t song_editor_structural_mode;
@@ -7145,6 +7148,12 @@ static void song_runtime_director_tick(void)
         return;
 
     if (decision.has_decision) {
+        if (song_director_candidate_muted(&song_project_work, decision.candidate_id)) {
+            /* Consume the opportunity and release the exact reservation. No fallback. */
+            (void)song_gesture_director_cancel(&song_runtime_director,
+                                               decision.reservation_token);
+            return;
+        }
         scheduler_decision.valid = 1u;
         scheduler_decision.candidate_id = decision.candidate_id;
         scheduler_decision.reservation_token = decision.reservation_token;
@@ -9049,7 +9058,20 @@ static int load_from(const patch_t *src, int whole)
 
 static void song_project_u32_text(uint32_t v, char *b);
 
-/* Map the saved source patch style into the Planner's structural bias. */
+/* Independent style-to-activity default; deliberately separate from Planner profile. */
+static uint8_t song_director_activity_for_style(uint8_t style)
+{
+    if (style == STYLE_AMBIENT || style == STYLE_COSMIC)
+        return SONG_PROJECT_ACTIVITY_SPARSE;
+    if (style == STYLE_GAMELAN ||
+        (style >= STYLE_GAMELAN_GONG_CYCLES && style <= STYLE_GAMELAN_DANCE_PROCESSION) ||
+        style == STYLE_IQA || (style >= STYLE_IQA_4_4 && style <= STYLE_IQA_GNAWA) ||
+        style == STYLE_MINIMAL || style == STYLE_HIPHOP ||
+        (style >= STYLE_BOOM_BAP && style <= STYLE_SOUTHERN))
+        return SONG_PROJECT_ACTIVITY_MODERATE;
+    return SONG_PROJECT_ACTIVITY_BUSY;
+}
+
 static uint8_t song_project_style_profile(uint8_t style)
 {
     if (style == STYLE_AMBIENT || style == STYLE_COSMIC)
@@ -9136,6 +9158,9 @@ static void song_editor_enter(void)
         app_say("Blueprint failed", "project unchanged");
         return;
     }
+    song_project_work.muted_families = 0u;
+    song_project_work.mute_all = 0u;
+    song_project_work.activity_level = song_director_activity_for_style(pbuf.style);
 
     selected_project = -1;
     song_editor_source_slot = (uint8_t)source;
@@ -9214,8 +9239,13 @@ static void song_project_create(int destination)
         app_say("Project busy", "generation refused"); return;
     }
     selected_project = -1;
-    if (!song_planner_generate(&brief, &song_project_work) ||
-        !song_project_validate(&song_project_work) ||
+    if (!song_planner_generate(&brief, &song_project_work)) {
+        app_say("Project invalid", "creation refused"); return;
+    }
+    song_project_work.muted_families = 0u;
+    song_project_work.mute_all = 0u;
+    song_project_work.activity_level = song_director_activity_for_style(pbuf.style);
+    if (!song_project_validate(&song_project_work) ||
         !song_project_encode(&song_project_work, (uint8_t *)&pbuf,
                              sizeof pbuf, &written) ||
         written == 0u || written > SONG_PROJECT_STORAGE_MAX ||
@@ -9277,6 +9307,43 @@ static int song_project_stored_identity_matches(const uint8_t *wire, size_t leng
             return 0;
         offset += SONG_PROJECT_SECTION_SIZE;
     }
+    return 1;
+}
+
+/* Update only the three settings bytes in the stored wire image. The working
+ * Blueprint is never encoded or written by this path. */
+static int song_project_save_director_settings(void)
+{
+    int n, got;
+    uint8_t *wire = (uint8_t *)&pbuf;
+    uint32_t expected_crc;
+    if (selected_project < 0 || selected_project >= (int)N_PATCH ||
+        backup_hold || pbuf_busy) return 0;
+    n = plat_store_size(patch_obj((int)selected_project));
+    if (plat_store_status(patch_obj((int)selected_project)) != PLAT_STORE_PRESENT ||
+        n < (int)SONG_PROJECT_HEADER_SIZE || n > (int)SONG_PROJECT_MAX_SIZE ||
+        n > (int)sizeof pbuf) return 0;
+    got = plat_store_load(patch_obj((int)selected_project), &pbuf, (uint32_t)sizeof pbuf);
+    if (got != n || !song_project_wire_valid(wire, (size_t)n) ||
+        !song_project_stored_identity_matches(wire, (size_t)n, &song_project_work))
+        return 0;
+    if (!song_project_wire_update_director_settings(
+            wire, (size_t)n, song_project_work.muted_families,
+            song_project_work.mute_all, song_project_work.activity_level))
+        return 0;
+    expected_crc = song_project_get_u32(wire + 28u);
+    if (backup_hold || plat_store_status(patch_obj((int)selected_project)) != PLAT_STORE_PRESENT ||
+        plat_store_size(patch_obj((int)selected_project)) != n ||
+        plat_store_save(patch_obj((int)selected_project), &pbuf, (uint32_t)n) != 0)
+        return 0;
+    got = plat_store_load(patch_obj((int)selected_project), &pbuf, (uint32_t)sizeof pbuf);
+    if (got != n || !song_project_wire_valid(wire, (size_t)n) ||
+        song_project_get_u32(wire + 28u) != expected_crc ||
+        wire[56] != song_project_work.muted_families ||
+        wire[57] != song_project_work.mute_all ||
+        wire[58] != song_project_work.activity_level ||
+        !song_project_stored_identity_matches(wire, (size_t)n, &song_project_work))
+        return 0;
     return 1;
 }
 
@@ -9354,6 +9421,7 @@ static int song_project_save(int slot)
     }
 
     slot_inventory_set(slot, SLOT_SONG_PROJECT);
+    song_director_settings_pending = 0u;
     slot_name(slot, name);
     title[0] = 0;
     text_cat(title, "Project ");
@@ -9426,6 +9494,14 @@ static void song_editor_go_page(uint8_t page)
 
 static void song_editor_exit(void)
 {
+    if (song_director_settings_pending) {
+        if (!song_project_save_director_settings()) {
+            app_say("Settings pending", "save failed; remain in editor");
+            ui.redraw = 1u;
+            return;
+        }
+        song_director_settings_pending = 0u;
+    }
     /* A running page preview already owns the runtime; otherwise re-arm the
      * selected project so the next PLAY starts from the complete Blueprint. */
     if (selected_project >= 0 &&
@@ -9434,6 +9510,8 @@ static void song_editor_exit(void)
         app_say("Project busy", "runtime not armed");
     }
     song_editor_active = 0u;
+    song_director_settings_active = 0u;
+    song_director_settings_open_pending = 0u;
     song_editor_structural_mode = 0u;
     song_editor_blueprint_dirty = 0u;
     song_editor_split_pending = 0u;
@@ -10180,6 +10258,34 @@ static int lfo_overlay_shown(void)
            (uint32_t)(plat_ms() - ui.lfo_t) >= 450u;
 }
 
+static const uint8_t song_director_family_bits[7] = {
+    SONG_PROJECT_FAMILY_FX, SONG_PROJECT_FAMILY_RHYTHM,
+    SONG_PROJECT_FAMILY_DRUMS, SONG_PROJECT_FAMILY_GENERATORS,
+    SONG_PROJECT_FAMILY_LFOS, SONG_PROJECT_FAMILY_VOICE1,
+    SONG_PROJECT_FAMILY_VOICE2
+};
+
+static void song_director_settings_changed(void)
+{
+    song_director_settings_pending = (uint8_t)!song_project_save_director_settings();
+    if (song_director_settings_pending)
+        app_say("Settings pending", "project save failed");
+    else
+        app_say("Director settings", "saved to project");
+    ui.redraw = 1u;
+}
+
+static void song_director_settings_key(uint32_t key)
+{
+    unsigned i;
+    for (i = 0u; i < 8u; ++i)
+        if (WK[i] == key) break;
+    if (i >= 8u) return;
+    if (i == 0u) song_project_work.mute_all ^= 1u;
+    else song_project_work.muted_families ^= song_director_family_bits[i - 1u];
+    song_director_settings_changed();
+}
+
 /* Stage 11D-5: white keys toggle existing events on the visible editor page. */
 static void song_editor_toggle_key(uint32_t key)
 {
@@ -10220,6 +10326,10 @@ static void keys_in(uint32_t keys)
     for (k = 0; k < NKEYS; k++) {
         uint32_t bit = 1u << k;
         if ((keys & bit) && !(ui.keys & bit)) {
+            if (song_editor_active && song_director_settings_active) {
+                song_director_settings_key(k);
+                continue;
+            }
             if (mod_play) {                         /* PLAY held: performance keys on every page */
                 int pk = perf_key_of(k);
                 ui.play_used = 1;
@@ -10472,6 +10582,14 @@ static void buttons_in(uint32_t btn)
     uint32_t down = btn & ~ui.btn, up = ui.btn & ~btn;
     uint32_t oct_mask = (1u << B_OCTDN) | (1u << B_OCTUP);
 
+    /* Director Settings admits only transport and its GLO close gesture. */
+    if (song_editor_active && song_director_settings_active) {
+        uint32_t allowed = (1u << B_GLO) | (1u << B_PLAY);
+        btn &= allowed;
+        down = btn & ~ui.btn;
+        up = ui.btn & ~btn;
+    }
+
     /* The editor owns REC: suppress tap, double-tap, hold, and REC combos. */
     if (song_editor_active) {
         uint32_t rec_mask = 1u << B_REC;
@@ -10540,6 +10658,17 @@ static void buttons_in(uint32_t btn)
         default:
             /* FX is EDIT inside the Song Editor: toggle the structural mode
              * without leaving the current page or changing the selection. */
+            if (song_editor_active && b == B_GLO) {
+                if (!song_editor_structural_mode && selected_project >= 0 &&
+                    !song_director_settings_active) {
+                    song_director_settings_open_pending = 1u;
+                    app_say("Director settings", "White keys / K1 activity");
+                    ui.redraw = 1u;
+                }
+                break;
+            }
+            if (song_editor_active && song_director_settings_active)
+                break;
             if (song_editor_active && b == B_EDIT) {
                 if (song_editor_prompt)
                     break;
@@ -10700,7 +10829,16 @@ static void buttons_in(uint32_t btn)
         ui.home_t = 0;
     }
     if (up >> B_GLO & 1u) {
-        if (ui.glo_pending) {
+        if (song_editor_active && song_director_settings_open_pending) {
+            song_director_settings_open_pending = 0u;
+            song_director_settings_active = 1u;
+            ui.redraw = 1u;
+            app_say("Director settings", "White keys / K1 activity");
+        } else if (song_editor_active && song_director_settings_active) {
+            song_director_settings_active = 0u;
+            ui.redraw = 1u;
+            app_say("Song Editor", "Director settings closed");
+        } else if (ui.glo_pending) {
             if (ui.seed_count) {
                 char t[12] = "#";
                 undo_snapshot();
@@ -11286,6 +11424,16 @@ static void encoders_in(void)
         e[k] = plat_enc((int)k);
     if (song_editor_active) {
         int next;
+        if (song_director_settings_active) {
+            if (e[EN_K1]) {
+                int level = (int)song_project_work.activity_level + e[EN_K1];
+                while (level < 0) level += 4;
+                level %= 4;
+                song_project_work.activity_level = (uint8_t)level;
+                song_director_settings_changed();
+            }
+            return;
+        }
         if (song_editor_prompt) return;
         /* SELECT browses slots vertically, then advances to the next column. */
         if (e[EN_SELECT]) {
@@ -11953,9 +12101,13 @@ static void draw_header(void)
         }
         x = cv_text(6, 7, &FONT_B, source_name, C_WHITE);
         x = cv_text(x + 7, 7, &FONT_B, project_name, C_HI);
-        clip_text(x + 8, 7, 78, &FONT_T, STYLE_N[S.style % NUM_STYLES], C_GRAY);
+        if (song_director_settings_active)
+            clip_text(x + 8, 7, 90, &FONT_XS, "DIRECTOR SETTINGS", C_HI);
+        else
+            clip_text(x + 8, 7, 78, &FONT_T, STYLE_N[S.style % NUM_STYLES], C_GRAY);
         rtext(234, 7, &FONT_B, page_text, C_WHITE);
-        draw_song_editor_timeline();
+        if (!song_director_settings_active)
+            draw_song_editor_timeline();
         value_text(P_TEMPO, norm_of(P_TEMPO), t, sizeof t);
         t[3] = 0;
         if (t[2] == ' ') t[2] = 0;
@@ -13009,6 +13161,17 @@ static void draw_footer(void)
         cv_blit(0, 180);
         return;
     }
+    if (song_editor_active && song_director_settings_active) {
+        static const char *const activity_names[4] = {"Sparse", "Moderate", "Busy", "Dense"};
+        cv_text(4, 3, &FONT_B, "DIRECTOR ACTIVITY", C_WHITE);
+        cv_text(4, 20, &FONT_XS, "K1", C_DIM);
+        clip_text(28, 18, 180, &FONT_S,
+                  activity_names[song_project_work.activity_level], C_HI);
+        cv_text(4, 38, &FONT_XS, song_director_settings_pending ? "Settings not saved" : "Saved per project",
+                song_director_settings_pending ? C_AMB : C_GRAY);
+        cv_blit(0, 180);
+        return;
+    }
     if (song_editor_active && song_editor_structural_mode) {
         int section_index = song_editor_selected_section();
         char value[40], number[8];
@@ -13356,11 +13519,42 @@ static void draw_song_editor_structure_main(void)
     }
 }
 
+static void draw_song_director_settings_main(void)
+{
+    static const char *const labels[8] = {
+        "MUTE ALL", "FX", "RHYTHM", "DRUMS", "GENERATORS", "LFOs", "VOICE 1", "VOICE 2"
+    };
+    int32_t band_;
+    for (band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        unsigned i;
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+        for (i = 0u; i < 8u; ++i) {
+            int col = (int)(i & 3u), row = (int)(i >> 2);
+            int x = col * 60, y = row * 72;
+            int muted = i == 0u ? song_project_work.mute_all :
+                ((song_project_work.muted_families & song_director_family_bits[i - 1u]) != 0u);
+            int active = !song_project_work.mute_all && !muted;
+            uint16_t colour = active ? C_HI : C_GRAY;
+            if (y + 72 <= (int)band_ || y >= (int)band_ + SMALL_BAND) continue;
+            cv_rect(x + 2, y + 3, 56, 66, colour);
+            cv_text(x + 5, y + 24, &FONT_XS, labels[i], C_BLACK);
+            cv_text(x + 5, y + 43, &FONT_XS, active ? "ACTIVE" : "MUTED", C_BLACK);
+        }
+        for (i = 1u; i < 4u; ++i)
+            cv_rect((int)i * 60 - 1, (int)band_, 2, SMALL_BAND, C_BLACK);
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
+    }
+}
+
 static void draw_song_editor_main(void)
 {
     int col, row;
     int32_t band_;
 
+    if (song_director_settings_active) {
+        draw_song_director_settings_main();
+        return;
+    }
     if (song_editor_structural_mode) {
         draw_song_editor_structure_main();
         return;
@@ -13492,7 +13686,15 @@ static void lights(void)
         b |= 1u << B_REC;
     if (set_dirty)
         b |= 1u << B_SAVE;
-    if (song_editor_active) {
+    if (song_editor_active && song_director_settings_active) {
+        keys = 0u;
+        for (k = 0u; k < 8u; ++k) {
+            int active = k == 0u ? !song_project_work.mute_all :
+                (!song_project_work.mute_all &&
+                 !(song_project_work.muted_families & song_director_family_bits[k - 1u]));
+            if (active) keys |= 1u << WK[k];
+        }
+    } else if (song_editor_active) {
         /* Ignore physically held-key bits; only enabled events drive editor LEDs. */
         keys = 0u;
         for (k = 0u; k < 16u; ++k) {

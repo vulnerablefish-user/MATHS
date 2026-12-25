@@ -1,8 +1,9 @@
-/* Host tests for the MSP1 v2 Song Project container. */
+/* Host tests for the MSP1 v3 Song Project container. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include "../song_project.h"
+#include "../song_director_settings.h"
 
 static void fill_section(song_project_section_t *s, unsigned start, unsigned length,
                          unsigned scene, unsigned role)
@@ -32,6 +33,9 @@ static void fill_project(song_project_t *p, unsigned pages)
     p->structural_stream_seed = 0x33334444u;
     p->gesture_stream_seed = 0x55556666u;
     p->blueprint_revision = 9u;
+    p->muted_families = SONG_PROJECT_FAMILY_FX | SONG_PROJECT_FAMILY_VOICE2;
+    p->mute_all = 0u;
+    p->activity_level = SONG_PROJECT_ACTIVITY_MODERATE;
     p->generated_section_count = 2u;
     p->section_count = 3u;
     fill_section(&p->generated_sections[0], 0u, 8u, 0u, 1u);
@@ -104,11 +108,63 @@ int main(void)
     assert(b.generation_stream_seed == a.generation_stream_seed);
     assert(b.gesture_stream_seed == a.gesture_stream_seed);
     assert(b.blueprint_revision == a.blueprint_revision);
+    assert(b.muted_families == a.muted_families);
+    assert(b.mute_all == a.mute_all);
+    assert(b.activity_level == a.activity_level);
     assert(b.generated_section_count == a.generated_section_count);
     assert(b.section_count == a.section_count);
     assert(b.sections[1].flags == SONG_PROJECT_SECTION_LOCKED);
     assert(b.events[0].duration == a.events[0].duration);
     assert(b.events[1].flags == a.events[1].flags);
+
+    /* Settings-only persistence must leave the stored Blueprint untouched,
+       even when the working project contains unsaved Blueprint B. */
+    {
+        uint8_t before[SONG_PROJECT_STORAGE_MAX];
+        uint8_t updated[SONG_PROJECT_STORAGE_MAX];
+        song_project_t working, stored_after;
+        size_t length;
+        fill_project(&a, 1u);                 /* persisted Blueprint A */
+        assert(song_project_encode(&a, before, sizeof before, &length));
+        memcpy(updated, before, length);
+        working = a;                          /* unsaved Blueprint B */
+        working.sections[0].scene = 3u;
+        working.pages[0].scene = 3u;
+        working.events[0].param_a = 99u;
+        working.revision++;
+        working.blueprint_revision++;
+        working.muted_families = SONG_PROJECT_FAMILY_DRUMS;
+        working.mute_all = 1u;
+        working.activity_level = SONG_PROJECT_ACTIVITY_DENSE;
+        assert(song_project_wire_update_director_settings(
+            updated, length, working.muted_families,
+            working.mute_all, working.activity_level));
+        memcpy(updated, before, length);
+        assert(!song_project_wire_update_director_settings(
+            updated, length, 0x80u, 0u, SONG_PROJECT_ACTIVITY_SPARSE));
+        memcpy(updated, before, length);
+        assert(!song_project_wire_update_director_settings(
+            updated, length, 0u, 2u, SONG_PROJECT_ACTIVITY_SPARSE));
+        memcpy(updated, before, length);
+        assert(!song_project_wire_update_director_settings(
+            updated, length, 0u, 0u, 4u));
+        memcpy(updated, before, length);
+        assert(song_project_wire_update_director_settings(
+            updated, length, working.muted_families,
+            working.mute_all, working.activity_level));
+        assert(song_project_decode(updated, length, &stored_after));
+        assert(stored_after.sections[0].scene == a.sections[0].scene);
+        assert(stored_after.pages[0].scene == a.pages[0].scene);
+        assert(stored_after.events[0].param_a == a.events[0].param_a);
+        assert(stored_after.revision == a.revision);
+        assert(stored_after.blueprint_revision == a.blueprint_revision);
+        assert(stored_after.muted_families == working.muted_families);
+        assert(stored_after.mute_all == working.mute_all);
+        assert(stored_after.activity_level == working.activity_level);
+        for (i = 0u; i < length; ++i)
+            if (!((i >= 28u && i < 32u) || (i >= 56u && i <= 58u)))
+                assert(updated[i] == before[i]);
+    }
 
     fill_project(&a, SONG_PROJECT_MAX_PAGES);
     a.generated_section_count = SONG_PROJECT_MAX_SECTIONS;
@@ -140,14 +196,29 @@ int main(void)
     bytes[100] ^= 1u;
     assert(!song_project_wire_valid(bytes, written));
     assert(song_project_encode(&a, bytes, sizeof bytes, &written));
-    bytes[4] = 3u;
+    bytes[4] = 4u;
+    assert(!song_project_wire_valid(bytes, written));
+    assert(song_project_encode(&a, bytes, sizeof bytes, &written));
+    bytes[4] = 2u; /* v2 is intentionally not accepted by this v3-only format. */
     assert(!song_project_wire_valid(bytes, written));
     assert(song_project_encode(&a, bytes, sizeof bytes, &written));
     bytes[64u + 1u] = 0u;
     fix_crc(bytes, written);
     assert(!song_project_wire_valid(bytes, written));
     assert(song_project_encode(&a, bytes, sizeof bytes, &written));
-    bytes[56] = 1u;
+    bytes[59] = 1u;
+    fix_crc(bytes, written);
+    assert(!song_project_wire_valid(bytes, written));
+    assert(song_project_encode(&a, bytes, sizeof bytes, &written));
+    bytes[56] = 0x80u;
+    fix_crc(bytes, written);
+    assert(!song_project_wire_valid(bytes, written));
+    assert(song_project_encode(&a, bytes, sizeof bytes, &written));
+    bytes[57] = 2u;
+    fix_crc(bytes, written);
+    assert(!song_project_wire_valid(bytes, written));
+    assert(song_project_encode(&a, bytes, sizeof bytes, &written));
+    bytes[58] = 4u;
     fix_crc(bytes, written);
     assert(!song_project_wire_valid(bytes, written));
 
@@ -174,6 +245,31 @@ int main(void)
     a.archetype = 5u;
     assert(!song_project_validate(&a));
 
-    puts("MSP1 v2 Song Project tests: PASS");
+    /* Every candidate belongs to exactly one family; unknown IDs fail closed. */
+    {
+        unsigned id;
+        unsigned counts[8] = {0u};
+        for (id = 1u; id <= 90u; ++id) {
+            uint8_t family = song_director_candidate_family((uint8_t)id);
+            unsigned bit, found = 0u;
+            for (bit = 0u; bit < 7u; ++bit)
+                if (family == (uint8_t)(1u << bit)) { ++counts[bit]; ++found; }
+            assert(found == 1u);
+        }
+        assert(song_director_candidate_family(0u) == 0u);
+        assert(song_director_candidate_family(91u) == 0u);
+        assert(counts[0] == 22u && counts[1] == 6u && counts[2] == 10u);
+        assert(counts[3] == 9u && counts[4] == 15u && counts[5] == 14u && counts[6] == 14u);
+        fill_project(&a, 1u);
+        assert(song_director_candidate_muted(&a, 1u));
+        assert(!song_director_candidate_muted(&a, 29u));
+        a.mute_all = 1u;
+        assert(song_director_candidate_muted(&a, 29u));
+        a.mute_all = 0u;
+        assert(song_director_candidate_muted(&a, 65u) == 1);
+        assert(song_director_candidate_muted(&a, 90u) == 0);
+        assert(song_director_candidate_muted(&a, 91u) == 1);
+    }
+    puts("MSP1 v3 Song Project / Director settings tests: PASS");
     return 0;
 }

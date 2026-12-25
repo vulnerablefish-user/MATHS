@@ -1,11 +1,23 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* MSP1 v2 Song Project persistent byte format. */
+/* MSP1 v3 Song Project persistent byte format. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 
 #define SONG_PROJECT_MAGIC "MSP1"
-#define SONG_PROJECT_VERSION 2u
+#define SONG_PROJECT_VERSION 3u
+#define SONG_PROJECT_ACTIVITY_SPARSE 0u
+#define SONG_PROJECT_ACTIVITY_MODERATE 1u
+#define SONG_PROJECT_ACTIVITY_BUSY 2u
+#define SONG_PROJECT_ACTIVITY_DENSE 3u
+#define SONG_PROJECT_FAMILY_FX       0x01u
+#define SONG_PROJECT_FAMILY_LFOS     0x02u
+#define SONG_PROJECT_FAMILY_RHYTHM   0x04u
+#define SONG_PROJECT_FAMILY_DRUMS    0x08u
+#define SONG_PROJECT_FAMILY_GENERATORS 0x10u
+#define SONG_PROJECT_FAMILY_VOICE1   0x20u
+#define SONG_PROJECT_FAMILY_VOICE2   0x40u
+#define SONG_PROJECT_FAMILY_MASK     0x7Fu
 #define SONG_PROJECT_HEADER_SIZE 64u
 #define SONG_PROJECT_PAGE_SIZE 4u
 #define SONG_PROJECT_EVENT_SIZE 7u
@@ -73,6 +85,9 @@ typedef struct {
     uint32_t structural_stream_seed;
     uint32_t gesture_stream_seed;
     uint32_t blueprint_revision;
+    uint8_t muted_families;
+    uint8_t mute_all;
+    uint8_t activity_level;
 
     song_project_section_t generated_sections[SONG_PROJECT_MAX_SECTIONS];
     song_project_section_t sections[SONG_PROJECT_MAX_SECTIONS];
@@ -204,7 +219,9 @@ static inline int song_project_validate(const song_project_t *p)
 {
     size_t i, n, event_count;
     if (!p || p->source_slot >= 64u || p->flags != 0u ||
-        p->archetype > SONG_PROJECT_ARCHETYPE_MAX || p->generation_flags != 0u)
+        p->archetype > SONG_PROJECT_ARCHETYPE_MAX || p->generation_flags != 0u ||
+        (p->muted_families & (uint8_t)~SONG_PROJECT_FAMILY_MASK) != 0u ||
+        p->mute_all > 1u || p->activity_level > SONG_PROJECT_ACTIVITY_DENSE)
         return 0;
     n = song_project_encoded_size(p->page_count, p->generated_section_count, p->section_count);
     if (!n || n > SONG_PROJECT_STORAGE_MAX ||
@@ -272,7 +289,10 @@ static inline int song_project_encode(const song_project_t *p, uint8_t *out,
     song_project_put_u32(out + 44u, p->structural_stream_seed);
     song_project_put_u32(out + 48u, p->gesture_stream_seed);
     song_project_put_u32(out + 52u, p->blueprint_revision);
-    /* 56..63 reserved zero; 28..31 CRC. */
+    out[56] = p->muted_families;
+    out[57] = p->mute_all;
+    out[58] = p->activity_level;
+    /* 59..63 reserved zero; 28..31 CRC. */
     offset = SONG_PROJECT_HEADER_SIZE;
     for (i = 0; i < p->generated_section_count; ++i, offset += SONG_PROJECT_SECTION_SIZE)
         song_project_write_section(out + offset, &p->generated_sections[i]);
@@ -317,7 +337,9 @@ static inline int song_project_wire_valid(const uint8_t *data, size_t length)
         song_project_get_u16(data + 22u) != expected ||
         song_project_get_u32(data + 28u) != song_project_crc32(data, length))
         return 0;
-    for (i = 56u; i < SONG_PROJECT_HEADER_SIZE; ++i) if (data[i] != 0u) return 0;
+    if ((data[56] & (uint8_t)~SONG_PROJECT_FAMILY_MASK) != 0u ||
+        data[57] > 1u || data[58] > SONG_PROJECT_ACTIVITY_DENSE) return 0;
+    for (i = 59u; i < SONG_PROJECT_HEADER_SIZE; ++i) if (data[i] != 0u) return 0;
     offset = SONG_PROJECT_HEADER_SIZE;
     for (i = 0; i < (size_t)generated + sections; ++i, offset += SONG_PROJECT_SECTION_SIZE) {
         unsigned end = (unsigned)data[offset] + (unsigned)data[offset + 1u];
@@ -344,6 +366,24 @@ static inline int song_project_wire_valid(const uint8_t *data, size_t length)
     return 1;
 }
 
+/* Settings-only wire update: preserve every project byte except the three
+ * settings fields and the CRC. Caller must perform persistent identity checks. */
+static inline int song_project_wire_update_director_settings(
+    uint8_t *data, size_t length, uint8_t muted_families,
+    uint8_t mute_all, uint8_t activity_level)
+{
+    if (!data || !song_project_wire_valid(data, length) ||
+        (muted_families & (uint8_t)~SONG_PROJECT_FAMILY_MASK) != 0u ||
+        mute_all > 1u || activity_level > SONG_PROJECT_ACTIVITY_DENSE)
+        return 0;
+    data[56] = muted_families;
+    data[57] = mute_all;
+    data[58] = activity_level;
+    data[28] = data[29] = data[30] = data[31] = 0u;
+    song_project_put_u32(data + 28u, song_project_crc32(data, length));
+    return song_project_wire_valid(data, length);
+}
+
 static inline int song_project_decode(const uint8_t *data, size_t length,
                                       song_project_t *p)
 {
@@ -363,6 +403,9 @@ static inline int song_project_decode(const uint8_t *data, size_t length,
     p->structural_stream_seed = song_project_get_u32(data + 44u);
     p->gesture_stream_seed = song_project_get_u32(data + 48u);
     p->blueprint_revision = song_project_get_u32(data + 52u);
+    p->muted_families = data[56];
+    p->mute_all = data[57];
+    p->activity_level = data[58];
     offset = SONG_PROJECT_HEADER_SIZE;
     for (i = 0; i < generated; ++i, offset += SONG_PROJECT_SECTION_SIZE)
         song_project_read_section(&p->generated_sections[i], data + offset);
