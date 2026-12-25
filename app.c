@@ -10720,7 +10720,23 @@ static void buttons_in(uint32_t btn)
             }
             if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
                 !(btn & (1u << B_SAVE)) && b == B_FX) {
-                song_editor_enter();
+                /* FX returns to an already loaded Song Project.  This is a
+                 * view change only: preserve the in-memory project, editor
+                 * page/cursor, and any running project transport. */
+                if (selected_project >= 0 && selected_project < (int)N_PATCH &&
+                    slot_inventory_get((int)selected_project) == SLOT_SONG_PROJECT) {
+                    song_editor_active = 1u;
+                    song_editor_prompt = SONG_EDITOR_PROMPT_NONE;
+                    song_editor_structural_mode = 0u;
+                    song_director_settings_active = 0u;
+                    song_director_settings_open_pending = 0u;
+                    ui.map_view = 0u;
+                    ui.perf_mode = 0u;
+                    ui.redraw = 1u;
+                    app_say("Song Project", "Editor");
+                } else {
+                    song_editor_enter();
+                }
                 break;
             }
             if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
