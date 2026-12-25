@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Stage 12E-A: static musical profiles for the Song Gesture Director. */
+#pragma once
+#include <stdint.h>
+#include "song_opportunity_detector.h"
+
+#define SONG_GESTURE_PROFILE_OBJECTIVE_COUNT 4u
+#define SONG_GESTURE_PROFILE_ROLE_COUNT 8u
+#define SONG_GESTURE_PROFILE_PILOT_COUNT 8u
+
+enum {
+    SONG_GESTURE_OBJECTIVE_ENERGY = 0u,
+    SONG_GESTURE_OBJECTIVE_TENSION = 1u,
+    SONG_GESTURE_OBJECTIVE_DENSITY = 2u,
+    SONG_GESTURE_OBJECTIVE_MOTION = 3u
+};
+
+/* Stable catalogue IDs. These are catalogue identities, not provider indices. */
+enum {
+    SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF = 1u,
+    SONG_GESTURE_PROFILE_ID_REVERB_SEND = 5u,
+    SONG_GESTURE_PROFILE_ID_LFO1_RATE = 24u,
+    SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY = 30u,
+    SONG_GESTURE_PROFILE_ID_DRUM2_SNAP = 37u,
+    SONG_GESTURE_PROFILE_ID_GEN1_ENERGY = 48u,
+    SONG_GESTURE_PROFILE_ID_VOICE1_BLOOM = 62u,
+    SONG_GESTURE_PROFILE_ID_RHYTHM_EVOLVE = 86u
+};
+
+typedef enum {
+    SONG_GESTURE_EFFECT_NONE = 0u,    /* no mapped relationship asserted */
+    SONG_GESTURE_EFFECT_NEUTRAL = 1u, /* explicitly not expected to change */
+    SONG_GESTURE_EFFECT_INCREASE = 2u,
+    SONG_GESTURE_EFFECT_DECREASE = 3u,
+    SONG_GESTURE_EFFECT_VARIABLE = 4u /* context-dependent / non-monotonic */
+} song_gesture_effect_direction_t;
+
+typedef enum {
+    SONG_GESTURE_STRENGTH_NONE = 0u,
+    SONG_GESTURE_STRENGTH_SUBTLE = 1u,
+    SONG_GESTURE_STRENGTH_MODERATE = 2u,
+    SONG_GESTURE_STRENGTH_STRONG = 3u
+} song_gesture_effect_strength_t;
+
+typedef struct {
+    uint8_t direction; /* effect of moving the gesture control in its positive direction */
+    uint8_t strength;  /* qualitative expected effect, not a parameter delta */
+} song_gesture_objective_effect_t;
+
+typedef enum {
+    SONG_GESTURE_CONTEXT_LOW = 0u,
+    SONG_GESTURE_CONTEXT_MEDIUM = 1u,
+    SONG_GESTURE_CONTEXT_HIGH = 2u
+} song_gesture_context_sensitivity_t;
+
+enum {
+    SONG_GESTURE_CHARACTER_GRADUAL       = 1u << 0,
+    SONG_GESTURE_CHARACTER_ABRUPT        = 1u << 1,
+    SONG_GESTURE_CHARACTER_ACCUMULATIVE  = 1u << 2,
+    SONG_GESTURE_CHARACTER_RECEDING      = 1u << 3,
+    SONG_GESTURE_CHARACTER_PUNCTUATING   = 1u << 4,
+    SONG_GESTURE_CHARACTER_SUSTAINING    = 1u << 5,
+    SONG_GESTURE_CHARACTER_TRANSFORMATIVE= 1u << 6,
+    SONG_GESTURE_CHARACTER_CYCLICAL      = 1u << 7
+};
+
+typedef enum {
+    SONG_GESTURE_TRANSITION_UNSET = 0u,
+    SONG_GESTURE_TRANSITION_INSTANT = 1u,
+    SONG_GESTURE_TRANSITION_GRADUAL = 2u
+} song_gesture_transition_t;
+
+typedef enum {
+    SONG_GESTURE_DURATION_UNSET = 0u,
+    SONG_GESTURE_DURATION_FIXED = 1u,
+    SONG_GESTURE_DURATION_PHRASE = 2u,
+    SONG_GESTURE_DURATION_SECTION = 3u,
+    SONG_GESTURE_DURATION_CONDITION = 4u
+} song_gesture_duration_mode_t;
+
+typedef enum {
+    SONG_GESTURE_COMPLETION_UNSET = 0u,
+    SONG_GESTURE_COMPLETION_HOLD = 1u,
+    SONG_GESTURE_COMPLETION_RESTORE = 2u,
+    SONG_GESTURE_COMPLETION_SETTLE = 3u
+} song_gesture_completion_t;
+
+typedef enum {
+    SONG_GESTURE_INTERACTION_UNSET = 0u,
+    SONG_GESTURE_INTERACTION_COMPATIBLE = 1u,
+    SONG_GESTURE_INTERACTION_EXCLUSIVE = 2u,
+    SONG_GESTURE_INTERACTION_DEPENDENT = 3u,
+    SONG_GESTURE_INTERACTION_COMPLEMENTARY = 4u
+} song_gesture_interaction_t;
+
+typedef struct {
+    uint8_t id;
+    char name[24];
+    uint16_t role_mask;          /* provisional; bit N corresponds to Section role N */
+    uint32_t start_opportunity_mask; /* broad pilot eligibility, not a final timing policy */
+    song_gesture_objective_effect_t effects[SONG_GESTURE_PROFILE_OBJECTIVE_COUNT];
+    uint8_t context_sensitivity;
+    uint8_t character_mask;
+    uint8_t transition;          /* deliberately UNSET until Stage B/C timing design */
+    uint8_t duration_mode;       /* deliberately UNSET until Stage C */
+    uint8_t duration_bars;       /* used only for FIXED duration */
+    uint8_t completion;          /* deliberately UNSET until Stage C */
+    uint8_t interaction;         /* deliberately UNSET; pilot globally serializes gestures */
+    uint8_t minimum_spacing_bars;/* zero delegates spacing to existing repeat policy */
+} song_gesture_profile_t;
+
+/* Profiles are immutable firmware knowledge; lookup is on-demand and allocates
+ * no catalogue array or runtime storage. Effect direction describes positive
+ * movement of the gesture's own control; Stage B will invert monotonic effects
+ * when planning a negative movement. */
+const song_gesture_profile_t *song_gesture_profile_get(uint8_t id);
+unsigned song_gesture_profile_count(void);
+const song_gesture_profile_t *song_gesture_profile_at(unsigned index);
+int song_gesture_profile_validate(const song_gesture_profile_t *profile);
+int song_gesture_profile_catalogue_validate(void);
