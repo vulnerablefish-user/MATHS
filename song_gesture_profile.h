@@ -101,11 +101,11 @@ typedef struct {
     song_gesture_objective_effect_t effects[SONG_GESTURE_PROFILE_OBJECTIVE_COUNT];
     uint8_t context_sensitivity;
     uint8_t character_mask;
-    uint8_t transition;          /* deliberately UNSET until Stage B/C timing design */
-    uint8_t duration_mode;       /* deliberately UNSET until Stage C */
+    uint8_t transition;          /* pilot scaffold: INSTANT; revisit per profile */
+    uint8_t duration_mode;       /* pilot scaffold: FIXED; revisit per profile */
     uint8_t duration_bars;       /* used only for FIXED duration */
-    uint8_t completion;          /* deliberately UNSET until Stage C */
-    uint8_t interaction;         /* deliberately UNSET; pilot globally serializes gestures */
+    uint8_t completion;          /* pilot scaffold: RESTORE; revisit per profile */
+    uint8_t interaction;         /* pilot scaffold: EXCLUSIVE; revisit per profile */
     uint8_t minimum_spacing_bars;/* zero delegates spacing to existing repeat policy */
 } song_gesture_profile_t;
 

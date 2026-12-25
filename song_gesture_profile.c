@@ -11,6 +11,11 @@
 #define NO_EFFECT EFFECT(SONG_GESTURE_EFFECT_NONE, SONG_GESTURE_STRENGTH_NONE)
 #define NEUTRAL_EFFECT EFFECT(SONG_GESTURE_EFFECT_NEUTRAL, SONG_GESTURE_STRENGTH_NONE)
 
+/* Stage 12E-C pilot scaffold only. Revisit each profile after hardware testing. */
+#define PILOT_LIFECYCLE \
+    SONG_GESTURE_TRANSITION_INSTANT, SONG_GESTURE_DURATION_FIXED, 4u, \
+    SONG_GESTURE_COMPLETION_RESTORE, SONG_GESTURE_INTERACTION_EXCLUSIVE, 0u
+
 /* Objective order matches song_section_context_t: Energy, Tension, Density, Motion.
  * Role/opportunity masks are intentionally permissive for the first pilot. */
 static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
@@ -25,8 +30,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         SONG_GESTURE_CONTEXT_HIGH,
         SONG_GESTURE_CHARACTER_TRANSFORMATIVE | SONG_GESTURE_CHARACTER_GRADUAL |
             SONG_GESTURE_CHARACTER_ABRUPT,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     },
     {
         SONG_GESTURE_PROFILE_ID_REVERB_SEND, "Reverb Send",
@@ -39,8 +43,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         },
         SONG_GESTURE_CONTEXT_HIGH,
         SONG_GESTURE_CHARACTER_SUSTAINING | SONG_GESTURE_CHARACTER_TRANSFORMATIVE,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     },
     {
         SONG_GESTURE_PROFILE_ID_LFO1_RATE, "LFO 1 Rate",
@@ -54,8 +57,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         SONG_GESTURE_CONTEXT_HIGH,
         SONG_GESTURE_CHARACTER_TRANSFORMATIVE | SONG_GESTURE_CHARACTER_GRADUAL |
             SONG_GESTURE_CHARACTER_ABRUPT,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     },
     {
         SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY, "Rhythm Density",
@@ -69,8 +71,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         SONG_GESTURE_CONTEXT_MEDIUM,
         SONG_GESTURE_CHARACTER_ACCUMULATIVE | SONG_GESTURE_CHARACTER_RECEDING |
             SONG_GESTURE_CHARACTER_PUNCTUATING,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     },
     {
         SONG_GESTURE_PROFILE_ID_DRUM2_SNAP, "Drum 2 Snap",
@@ -83,8 +84,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         SONG_GESTURE_CONTEXT_MEDIUM,
         SONG_GESTURE_CHARACTER_PUNCTUATING | SONG_GESTURE_CHARACTER_TRANSFORMATIVE |
             SONG_GESTURE_CHARACTER_ABRUPT,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     },
     {
         SONG_GESTURE_PROFILE_ID_GEN1_ENERGY, "Generator 1 Energy",
@@ -98,8 +98,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         SONG_GESTURE_CONTEXT_HIGH,
         SONG_GESTURE_CHARACTER_ACCUMULATIVE | SONG_GESTURE_CHARACTER_TRANSFORMATIVE |
             SONG_GESTURE_CHARACTER_GRADUAL | SONG_GESTURE_CHARACTER_ABRUPT,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     },
     {
         SONG_GESTURE_PROFILE_ID_VOICE1_BLOOM, "Voice 1 Bloom",
@@ -113,8 +112,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         SONG_GESTURE_CONTEXT_HIGH,
         SONG_GESTURE_CHARACTER_TRANSFORMATIVE | SONG_GESTURE_CHARACTER_SUSTAINING |
             SONG_GESTURE_CHARACTER_GRADUAL,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     },
     {
         SONG_GESTURE_PROFILE_ID_RHYTHM_EVOLVE, "Rhythm Evolve",
@@ -128,8 +126,7 @@ static const song_gesture_profile_t song_gesture_pilot_profiles[] = {
         SONG_GESTURE_CONTEXT_HIGH,
         SONG_GESTURE_CHARACTER_CYCLICAL | SONG_GESTURE_CHARACTER_ACCUMULATIVE |
             SONG_GESTURE_CHARACTER_TRANSFORMATIVE,
-        SONG_GESTURE_TRANSITION_UNSET, SONG_GESTURE_DURATION_UNSET, 0u,
-        SONG_GESTURE_COMPLETION_UNSET, SONG_GESTURE_INTERACTION_UNSET, 0u
+        PILOT_LIFECYCLE
     }
 };
 
@@ -180,6 +177,8 @@ int song_gesture_profile_validate(const song_gesture_profile_t *profile)
         (profile->start_opportunity_mask & ~valid_opportunities) ||
         profile->context_sensitivity > SONG_GESTURE_CONTEXT_HIGH ||
         !profile->character_mask || (profile->character_mask & (uint8_t)~valid_characters) ||
+        !profile->transition || !profile->duration_mode ||
+        !profile->completion || !profile->interaction ||
         profile->transition > SONG_GESTURE_TRANSITION_GRADUAL ||
         profile->duration_mode > SONG_GESTURE_DURATION_CONDITION ||
         profile->completion > SONG_GESTURE_COMPLETION_SETTLE ||

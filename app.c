@@ -6326,13 +6326,22 @@ static int song_runtime_param_target_valid(
 static int song_runtime_execute_ready(const song_scheduler_result_t *result)
 {
     song_gesture_pending_decision_t pending;
+    const song_gesture_profile_t *profile = 0;
     uint32_t token, ack_id;
     int accepted = 0;
 
     if (!result || !result->start_ready)
         return 1;
     token = result->start_token;
-    if (token && result->candidate_id &&
+    /* Stage 12E-C pilot runtime: unsupported lifecycle modes fail closed. */
+    if (result->candidate_id)
+        profile = song_gesture_profile_get(result->candidate_id);
+    if (token && result->candidate_id && profile &&
+        song_gesture_profile_validate(profile) &&
+        profile->transition == SONG_GESTURE_TRANSITION_INSTANT &&
+        profile->duration_mode == SONG_GESTURE_DURATION_FIXED &&
+        profile->completion == SONG_GESTURE_COMPLETION_RESTORE &&
+        profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
@@ -6353,7 +6362,7 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_runtime_gesture.candidate_id = pending.candidate_id;
         song_runtime_gesture.target_param_id = pending.target_param_id;
         song_runtime_gesture.section_index = song_runtime_scheduler.section_index;
-        song_runtime_gesture.duration_bars = 4u;
+        song_runtime_gesture.duration_bars = profile->duration_bars;
         song_runtime_gesture.return_value = S.target[pending.target_param_id];
         song_runtime_gesture.target_value = pending.target_value;
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_QUEUED;
@@ -6379,8 +6388,8 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
     return 1;
 }
 
-/* Stage 10F-C: the temporary gesture ends at the same musical position four
- * bars after the audio thread applied it. A transport discontinuity is left to
+/* Stage 12E-C: the temporary gesture ends at its profile-defined fixed
+ * duration after the audio thread applied it. A transport discontinuity is left to
  * the cancellation lifecycle (Stage 10F-D), not mistaken for elapsed duration. */
 static int song_runtime_gesture_duration_elapsed(const song_clock_snapshot_t *clock)
 {

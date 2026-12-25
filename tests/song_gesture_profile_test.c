@@ -72,16 +72,16 @@ static void test_profiles_preserve_contextual_effects(void)
     assert(evolve->effects[2].direction == SONG_GESTURE_EFFECT_VARIABLE);
 }
 
-static void test_stage_a_does_not_invent_lifecycle_policy(void)
+static void test_pilot_lifecycle_scaffold_contract(void)
 {
     unsigned i;
     for (i = 0u; i < song_gesture_profile_count(); ++i) {
         const song_gesture_profile_t *profile = song_gesture_profile_at(i);
-        assert(profile->transition == SONG_GESTURE_TRANSITION_UNSET);
-        assert(profile->duration_mode == SONG_GESTURE_DURATION_UNSET);
-        assert(profile->duration_bars == 0u);
-        assert(profile->completion == SONG_GESTURE_COMPLETION_UNSET);
-        assert(profile->interaction == SONG_GESTURE_INTERACTION_UNSET);
+        assert(profile->transition == SONG_GESTURE_TRANSITION_INSTANT);
+        assert(profile->duration_mode == SONG_GESTURE_DURATION_FIXED);
+        assert(profile->duration_bars == 4u);
+        assert(profile->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
         assert(profile->minimum_spacing_bars == 0u);
         assert(profile->role_mask == 0x00FFu);
         assert(profile->start_opportunity_mask != 0u);
@@ -105,6 +105,19 @@ static void test_validation_rejects_malformed_profiles(void)
     bad.duration_bars = 0u;
     assert(!song_gesture_profile_validate(&bad));
     bad = *valid;
+    bad.transition = SONG_GESTURE_TRANSITION_UNSET;
+    assert(!song_gesture_profile_validate(&bad));
+    bad = *valid;
+    bad.duration_mode = SONG_GESTURE_DURATION_UNSET;
+    bad.duration_bars = 0u;
+    assert(!song_gesture_profile_validate(&bad));
+    bad = *valid;
+    bad.completion = SONG_GESTURE_COMPLETION_UNSET;
+    assert(!song_gesture_profile_validate(&bad));
+    bad = *valid;
+    bad.interaction = SONG_GESTURE_INTERACTION_UNSET;
+    assert(!song_gesture_profile_validate(&bad));
+    bad = *valid;
     bad.start_opportunity_mask = 0x80000000u;
     assert(!song_gesture_profile_validate(&bad));
     bad = *valid;
@@ -116,8 +129,8 @@ int main(void)
 {
     test_catalogue_shape_and_lookup();
     test_profiles_preserve_contextual_effects();
-    test_stage_a_does_not_invent_lifecycle_policy();
+    test_pilot_lifecycle_scaffold_contract();
     test_validation_rejects_malformed_profiles();
-    puts("Song Gesture Profile 12E-A tests passed");
+    puts("Song Gesture Profile 12E-C tests passed");
     return 0;
 }
