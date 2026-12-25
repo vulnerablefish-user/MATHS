@@ -6864,7 +6864,11 @@ static void song_runtime_director_tick(void)
 
     song_clock_read(&clock);
     if (!song_runtime_playback) {
-        /* A user stop clears playback before the next Director tick. */
+        /* A user stop can race the audio acknowledgement for a queued gesture.
+           Never leave an acknowledged gesture ACTIVE while playback is stopped;
+           the next Director tick will run its normal acknowledged restoration. */
+        if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+            song_runtime_cancel_active_gesture();
         song_runtime_authored_function_chain_update((const song_event_player_result_t *)0, &clock, 0u);
         song_runtime_authored_temporary_drums_update((const song_event_player_result_t *)0,
             &clock, 0u, 0u);
@@ -10926,6 +10930,11 @@ static void buttons_in(uint32_t btn)
                 if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
                     song_runtime_cancel_active_gesture();
                 (void)song_runtime_cancel_pending();
+                /* Processing the pending audio acknowledgement above can turn
+                   QUEUED into ACTIVE after the first check. Catch that race
+                   before leaving the stopped runtime for the Director tick. */
+                if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+                    song_runtime_cancel_active_gesture();
                 (void)cmd(C_TRANSPORT, 0u, 0u, 0.0f, 0);
                 app_say("Sequencer", "Stopped");
             } else if (playback_mode == PLAY_MODE_SONG) {
