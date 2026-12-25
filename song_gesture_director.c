@@ -9,6 +9,7 @@ typedef struct {
     uint8_t action_type;
     uint8_t target_param_id;
     float target_value;
+    float target_step;
 } song_gesture_candidate_selection_t;
 
 static void director_clear(void *memory, unsigned size)
@@ -306,6 +307,7 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
             selected_candidate.action_type = candidate.action_type;
             selected_candidate.target_param_id = candidate.target_param_id;
             selected_candidate.target_value = candidate.target_value;
+            selected_candidate.target_step = candidate.target_step;
             have_selected = 1;
         }
     }
@@ -315,6 +317,18 @@ int song_gesture_director_evaluate(song_gesture_director_t *d,
     out->evaluated_count = evaluator_out.evaluated_count;
     if (!evaluator_out.has_candidate || !have_selected)
         return 1;
+
+    if (selected_candidate.target_step > 0.0f &&
+        evaluator_out.control_direction != SONG_GESTURE_CONTROL_NONE) {
+        if (evaluator_out.control_direction == SONG_GESTURE_CONTROL_POSITIVE)
+            selected_candidate.target_value += selected_candidate.target_step;
+        else
+            selected_candidate.target_value -= selected_candidate.target_step;
+        if (selected_candidate.target_value < 0.0f)
+            selected_candidate.target_value = 0.0f;
+        if (selected_candidate.target_value > 1.0f)
+            selected_candidate.target_value = 1.0f;
+    }
 
     {
         int slot = pending_free(d);

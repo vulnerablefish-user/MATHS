@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include <assert.h>
 #include <stdint.h>
+#include <string.h>
 #include "song_gesture_director.h"
 
 static void make_project(song_project_t *p)
@@ -410,9 +411,81 @@ static void test_prepare_defers_section_exit_until_scheduler_cancel(void)
     assert(director.memory.section_count == 1u);
 }
 
+static void test_profile_direction_sets_execution_target(void)
+{
+    song_project_t project;
+    song_gesture_director_t director;
+    song_gesture_director_input_t in;
+    song_gesture_director_result_t out;
+    song_gesture_pending_decision_t pending;
+    song_gesture_candidate_t candidate;
+    song_gesture_profile_t profile;
+    const uint8_t limits[SONG_BUDGET_CLASS_COUNT] = { 2u, 2u, 2u };
+
+    make_project(&project);
+    memset(&profile, 0, sizeof profile);
+    profile.id = 91u;
+    profile.effects[0].direction = SONG_GESTURE_EFFECT_INCREASE;
+    profile.effects[0].strength = SONG_GESTURE_STRENGTH_STRONG;
+
+    song_project_bytes_zero((uint8_t *)&candidate, sizeof candidate);
+    candidate.id = profile.id;
+    candidate.role_mask = (uint16_t)(1u << 1);
+    candidate.opportunity_mask = SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY;
+    candidate.budget_cost[SONG_BUDGET_DETAIL] = 1u;
+    candidate.action_type = SONG_GESTURE_ACTION_PARAM;
+    candidate.target_param_id = 10u;
+    candidate.target_value = 0.50f;
+    candidate.target_step = 0.06f;
+    candidate.profile = &profile;
+
+    song_gesture_director_init(&director);
+    song_project_bytes_zero((uint8_t *)&in, sizeof in);
+    in.project = &project;
+    in.new_project = 1u;
+    in.transport_running = 1u;
+    in.blueprint_bar = 0u;
+    in.absolute_bar = 0u;
+    in.phrase_index = 0;
+    in.section_budget_limits = limits;
+    in.candidates = &candidate;
+    in.candidate_count = 1u;
+    in.minimum_score = 0u;
+    assert(song_gesture_director_update(&director, &in, &out));
+    assert(out.has_decision);
+    assert(song_gesture_director_get_pending(&director, out.reservation_token,
+                                             &pending));
+    /* Energy objective zero prefers a decrease. Since positive control movement
+     * increases Energy, the Director must execute the negative control direction. */
+    assert(pending.target_value > 0.439f && pending.target_value < 0.441f);
+
+    /* The final normalized range is the full 0..1 interval, not a prototype
+     * 0.05..0.95 safety band. Verify the negative edge clamps at zero. */
+    song_gesture_director_init(&director);
+    candidate.target_value = 0.02f;
+    in.new_project = 1u;
+    assert(song_gesture_director_update(&director, &in, &out));
+    assert(out.has_decision);
+    assert(song_gesture_director_get_pending(&director, out.reservation_token,
+                                             &pending));
+    assert(pending.target_value == 0.0f);
+
+    /* At Energy level three, the same positive control movement is preferred. */
+    project.sections[0].objectives = 0x03u;
+    song_gesture_director_init(&director);
+    candidate.target_value = 0.98f;
+    in.new_project = 1u;
+    assert(song_gesture_director_update(&director, &in, &out));
+    assert(out.has_decision);
+    assert(song_gesture_director_get_pending(&director, out.reservation_token,
+                                             &pending));
+    assert(pending.target_value == 1.0f);
+}
+
 int main(void)
 {
     test_affordability_before_scoring();
+    test_profile_direction_sets_execution_target();
     test_transport_restart_preserves_section_state();
     test_section_entry_resets_budget_once();
     test_candidate_repeat_spacing();

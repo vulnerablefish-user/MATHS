@@ -43,8 +43,9 @@ static uint32_t gesture_rng_bounded(song_gesture_rng_t *rng, uint32_t bound)
     return value % bound;
 }
 
-static uint8_t gesture_candidate_score(const song_section_context_t *section,
-                                       const song_gesture_candidate_t *candidate)
+static uint8_t gesture_legacy_candidate_score(
+    const song_section_context_t *section,
+    const song_gesture_candidate_t *candidate)
 {
     unsigned i;
     unsigned distance = 0u;
@@ -54,6 +55,90 @@ static uint8_t gesture_candidate_score(const song_section_context_t *section,
         distance += a > b ? a - b : b - a;
     }
     return (uint8_t)(SONG_GESTURE_MAX_SCORE - distance);
+}
+
+static uint8_t gesture_profile_fit_points(uint8_t strength,
+                                          uint8_t objective_level)
+{
+    unsigned preference_weight =
+        (objective_level == 0u || objective_level == 3u) ? 3u : 2u;
+    return (uint8_t)(((unsigned)strength * preference_weight + 1u) / 3u);
+}
+
+static int gesture_profile_candidate_score(
+    const song_section_context_t *section,
+    const song_gesture_candidate_t *candidate,
+    uint8_t *score_out, uint8_t *direction_out)
+{
+    unsigned i;
+    unsigned positive_score = 0u;
+    unsigned negative_score = 0u;
+
+    if (!candidate->profile || candidate->profile->id != candidate->id)
+        return 0;
+
+    for (i = 0u; i < SONG_GESTURE_OBJECTIVE_COUNT; ++i) {
+        const song_gesture_objective_effect_t *effect =
+            &candidate->profile->effects[i];
+        uint8_t objective = section->objectives[i];
+        uint8_t desired = objective <= 1u ?
+            SONG_GESTURE_EFFECT_DECREASE : SONG_GESTURE_EFFECT_INCREASE;
+        uint8_t direction = effect->direction;
+        uint8_t strength = effect->strength;
+        unsigned fit;
+
+        if (objective > 3u || direction > SONG_GESTURE_EFFECT_VARIABLE ||
+            strength > SONG_GESTURE_STRENGTH_STRONG)
+            return 0;
+        if ((direction == SONG_GESTURE_EFFECT_NONE ||
+             direction == SONG_GESTURE_EFFECT_NEUTRAL) !=
+            (strength == SONG_GESTURE_STRENGTH_NONE))
+            return 0;
+
+        if (direction == SONG_GESTURE_EFFECT_VARIABLE) {
+            /* Variable effects are relevant but cannot steer the control sign.
+             * Give them one modest point, independent of movement direction. */
+            positive_score += 1u;
+            negative_score += 1u;
+            continue;
+        }
+        if (direction == SONG_GESTURE_EFFECT_NONE ||
+            direction == SONG_GESTURE_EFFECT_NEUTRAL)
+            continue;
+
+        fit = gesture_profile_fit_points(strength, objective);
+        if (direction == desired)
+            positive_score += fit;
+        else
+            negative_score += fit;
+    }
+
+    if (positive_score >= negative_score) {
+        *score_out = (uint8_t)positive_score;
+        *direction_out = SONG_GESTURE_CONTROL_POSITIVE;
+    } else {
+        *score_out = (uint8_t)negative_score;
+        *direction_out = SONG_GESTURE_CONTROL_NEGATIVE;
+    }
+    return 1;
+}
+
+static int gesture_candidate_score(const song_section_context_t *section,
+                                   const song_gesture_candidate_t *candidate,
+                                   uint8_t *score_out,
+                                   uint8_t *direction_out)
+{
+    unsigned i;
+    if (candidate->profile)
+        return gesture_profile_candidate_score(section, candidate,
+                                               score_out, direction_out);
+
+    for (i = 0u; i < SONG_GESTURE_OBJECTIVE_COUNT; ++i)
+        if (candidate->objective_level[i] > 3u)
+            return 0;
+    *score_out = gesture_legacy_candidate_score(section, candidate);
+    *direction_out = SONG_GESTURE_CONTROL_NONE;
+    return 1;
 }
 
 int song_gesture_evaluator_stream_begin(
@@ -89,6 +174,7 @@ int song_gesture_evaluator_stream_consider(
 {
     uint16_t role_bit;
     uint8_t score;
+    uint8_t control_direction;
     unsigned j;
 
     if (!stream || !stream->section || !candidate)
@@ -101,14 +187,14 @@ int song_gesture_evaluator_stream_consider(
     if (!(candidate->role_mask & role_bit))
         return 1;
 
-    for (j = 0u; j < SONG_GESTURE_OBJECTIVE_COUNT; ++j) {
-        if (stream->section->objectives[j] > 3u ||
-            candidate->objective_level[j] > 3u)
+    for (j = 0u; j < SONG_GESTURE_OBJECTIVE_COUNT; ++j)
+        if (stream->section->objectives[j] > 3u)
             return 1;
-    }
 
+    if (!gesture_candidate_score(stream->section, candidate, &score,
+                                 &control_direction))
+        return 1;
     ++stream->result.evaluated_count;
-    score = gesture_candidate_score(stream->section, candidate);
     if (score < stream->minimum_score)
         return 1;
 
@@ -120,6 +206,7 @@ int song_gesture_evaluator_stream_consider(
         stream->result.candidate_id = candidate->id;
         stream->result.candidate_index = candidate_index;
         stream->result.score = score;
+        stream->result.control_direction = control_direction;
     } else if (score == stream->best_score) {
         ++stream->best_tie_count;
         /* Preserve the original reservoir sampling and RNG consumption. */
@@ -128,6 +215,7 @@ int song_gesture_evaluator_stream_consider(
                                 (uint32_t)stream->best_tie_count) == 0u) {
             stream->result.candidate_id = candidate->id;
             stream->result.candidate_index = candidate_index;
+            stream->result.control_direction = control_direction;
         }
     }
     return 1;

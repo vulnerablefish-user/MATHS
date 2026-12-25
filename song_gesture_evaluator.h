@@ -5,10 +5,17 @@
 #include "song_section_director.h"
 #include "song_opportunity_detector.h"
 #include "song_budget.h"
+#include "song_gesture_profile.h"
 
 #define SONG_GESTURE_OBJECTIVE_COUNT 4u
 #define SONG_GESTURE_MAX_ROLE 15u
 #define SONG_GESTURE_MAX_SCORE 12u
+
+typedef enum {
+    SONG_GESTURE_CONTROL_NONE = 0u,
+    SONG_GESTURE_CONTROL_POSITIVE = 1u,
+    SONG_GESTURE_CONTROL_NEGATIVE = 2u
+} song_gesture_control_direction_t;
 
 /* Target footprint uses the same granularity as Stage 10D player ownership.
  * Eight parameter words cover the uint8_t parameter-ID space; one route word
@@ -46,7 +53,9 @@ typedef struct {
      * validates this descriptor against the target footprint and firmware metadata. */
     uint8_t action_type;
     uint8_t target_param_id;
-    float target_value;         /* normalized parameter target, 0..1 */
+    float target_value;         /* normalized parameter base/target, 0..1 */
+    const song_gesture_profile_t *profile; /* NULL retains legacy abstract scoring */
+    float target_step;          /* signed by evaluator direction; zero disables */
 } song_gesture_candidate_t;
 
 /* Independent deterministic gesture stream. Initialise from the project's
@@ -73,6 +82,7 @@ typedef struct {
     uint8_t candidate_index;
     uint8_t score;
     uint8_t evaluated_count;
+    uint8_t control_direction; /* POSITIVE or NEGATIVE for profiled candidates */
 } song_gesture_evaluator_result_t;
 
 /* Incremental form used when candidates are generated one at a time. The

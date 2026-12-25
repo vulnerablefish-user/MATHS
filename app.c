@@ -23,6 +23,7 @@
 #include "song_section_director.h"
 #include "song_opportunity_detector.h"
 #include "song_gesture_evaluator.h"
+#include "song_gesture_profile.h"
 #include "song_budget.h"
 /* SONG_BUDGET_9DA: production accounting in firmware unity build. */
 #include "song_budget.c"
@@ -33,6 +34,7 @@
 #include "song_section_director.c"
 #include "song_opportunity_detector.c"
 #include "song_gesture_evaluator.c"
+#include "song_gesture_profile.c"
 #include "song_planner.h"
 /* SONG_PROJECT_CREATION_8D1: firmware unity implementation. */
 #include "song_planner.c"
@@ -6515,6 +6517,7 @@ static int song_runtime_candidate_provider(
 {
     const song_section_context_t *section =
         (const song_section_context_t *)context;
+    const song_gesture_profile_t *profile;
     unsigned param_id;
 
     if (!section || !candidate)
@@ -6795,13 +6798,15 @@ static int song_runtime_candidate_provider(
     default:
         return 0;
     }
-    if (!song_runtime_candidate_param_for_id(candidate->id, &param_id) ||
+    profile = song_gesture_profile_get(candidate->id);
+    if (!profile ||
+        !song_runtime_candidate_param_for_id(candidate->id, &param_id) ||
         song_runtime_authored_executor_has_param(param_id))
         return 0;
 
-    candidate->role_mask = 0xFFFFu;
-    candidate->opportunity_mask =
-        SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    candidate->profile = profile;
+    candidate->role_mask = profile->role_mask;
+    candidate->opportunity_mask = profile->start_opportunity_mask;
     candidate->budget_cost[SONG_BUDGET_DETAIL] = 1u;
     candidate->repeat_window_bars = 4u;
     candidate->repeat_max_count = 1u;
@@ -6810,12 +6815,8 @@ static int song_runtime_candidate_provider(
         (uint32_t)1u << (param_id & 31u);
     candidate->action_type = SONG_GESTURE_ACTION_PARAM;
     candidate->target_param_id = (uint8_t)param_id;
-    candidate->target_value = S.target[param_id] < 0.90f ?
-        S.target[param_id] + 0.06f : S.target[param_id] - 0.06f;
-    if (candidate->target_value < 0.05f) candidate->target_value = 0.05f;
-    if (candidate->target_value > 0.95f) candidate->target_value = 0.95f;
-    memcpy(candidate->objective_level, section->objectives,
-           sizeof candidate->objective_level);
+    candidate->target_value = S.target[param_id];
+    candidate->target_step = 0.06f;
     return 1;
 }
 

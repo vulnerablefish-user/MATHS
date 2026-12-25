@@ -27,9 +27,9 @@ static void test_best_objective_match_wins(void)
 {
     song_section_context_t s = make_section(2u, 3u, 1u, 2u, 0u);
     song_gesture_candidate_t c[3] = {
-        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {0u, 1u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u},
-        {2u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 1u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u},
-        {3u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 3u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u}
+        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {0u, 1u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f},
+        {2u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 1u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f},
+        {3u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {3u, 3u, 2u, 0u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
@@ -49,9 +49,9 @@ static void test_role_and_opportunity_filtering(void)
 {
     song_section_context_t s = make_section(1u, 1u, 1u, 1u, 1u);
     song_gesture_candidate_t c[3] = {
-        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u},
-        {2u, (uint16_t)(1u << 1), SONG_OPP_SECTION_ENTERED, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u},
-        {3u, (uint16_t)(1u << 1), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u}
+        {1u, (uint16_t)(1u << 2), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f},
+        {2u, (uint16_t)(1u << 1), SONG_OPP_SECTION_ENTERED, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f},
+        {3u, (uint16_t)(1u << 1), SONG_OPP_BAR_BOUNDARY, {1u,1u,1u,1u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
@@ -69,7 +69,7 @@ static void test_no_action_is_valid(void)
 {
     song_section_context_t s = make_section(0u, 3u, 3u, 3u, 3u);
     song_gesture_candidate_t c = {
-        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,0u}, {0u, 0u, 0u}, 0u, 0u, 0u};
+        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,0u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f};
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
     memset(&in, 0, sizeof in);
@@ -88,8 +88,8 @@ static void test_ties_preserve_catalogue_order(void)
 {
     song_section_context_t s = make_section(0u, 2u, 2u, 2u, 2u);
     song_gesture_candidate_t c[2] = {
-        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u},
-        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u}
+        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f},
+        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
@@ -106,8 +106,8 @@ static void test_seeded_tie_breaking(void)
 {
     song_section_context_t s = make_section(0u, 2u, 2u, 2u, 2u);
     song_gesture_candidate_t c[2] = {
-        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u},
-        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u}
+        {7u, 1u, SONG_OPP_BAR_BOUNDARY, {1u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f},
+        {8u, 1u, SONG_OPP_BAR_BOUNDARY, {3u,2u,2u,2u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f}
     };
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t a, b, different;
@@ -147,7 +147,7 @@ static void test_invalid_inputs_and_objectives(void)
 {
     song_section_context_t s = make_section(0u, 0u, 0u, 0u, 0u);
     song_gesture_candidate_t c = {
-        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,4u}, {0u, 0u, 0u}, 0u, 0u, 0u};
+        1u, 1u, SONG_OPP_BAR_BOUNDARY, {0u,0u,0u,4u}, {0u, 0u, 0u}, 0u, 0u, 0u, {{0u}, 0u, 0u, {0u, 0u}, {0u}, 0u, 0u, 0u}, SONG_GESTURE_ACTION_NONE, 0u, 0.0f, 0, 0.0f};
     song_gesture_evaluator_input_t in;
     song_gesture_evaluator_result_t out;
     memset(&in, 0, sizeof in);
@@ -162,6 +162,110 @@ static void test_invalid_inputs_and_objectives(void)
     assert(!out.has_candidate);
 }
 
+static void test_profile_direction_tracks_objective(void)
+{
+    song_gesture_profile_t profile;
+    song_section_context_t s = make_section(0u, 3u, 0u, 0u, 0u);
+    song_gesture_candidate_t c;
+    song_gesture_evaluator_input_t in;
+    song_gesture_evaluator_result_t out;
+
+    memset(&profile, 0, sizeof profile);
+    profile.id = 91u;
+    profile.effects[0].direction = SONG_GESTURE_EFFECT_INCREASE;
+    profile.effects[0].strength = SONG_GESTURE_STRENGTH_STRONG;
+    memset(&c, 0, sizeof c);
+    c.id = profile.id;
+    c.role_mask = 1u;
+    c.opportunity_mask = SONG_OPP_BAR_BOUNDARY;
+    c.budget_cost[SONG_BUDGET_DETAIL] = 1u;
+    c.profile = &profile;
+
+    memset(&in, 0, sizeof in);
+    in.section = &s;
+    in.opportunities = SONG_OPP_BAR_BOUNDARY;
+    in.candidates = &c;
+    in.candidate_count = 1u;
+    assert(song_gesture_evaluate(&in, &out));
+    assert(out.has_candidate);
+    assert(out.score == 3u);
+    assert(out.control_direction == SONG_GESTURE_CONTROL_POSITIVE);
+
+    s.objectives[0] = 0u;
+    assert(song_gesture_evaluate(&in, &out));
+    assert(out.has_candidate);
+    assert(out.score == 3u);
+    assert(out.control_direction == SONG_GESTURE_CONTROL_NEGATIVE);
+}
+
+static void test_profile_strength_and_variable_effect_scoring(void)
+{
+    song_gesture_profile_t profile;
+    song_section_context_t s = make_section(0u, 1u, 0u, 0u, 0u);
+    song_gesture_candidate_t c;
+    song_gesture_evaluator_input_t in;
+    song_gesture_evaluator_result_t out;
+
+    memset(&profile, 0, sizeof profile);
+    profile.id = 92u;
+    profile.effects[0].direction = SONG_GESTURE_EFFECT_DECREASE;
+    profile.effects[0].strength = SONG_GESTURE_STRENGTH_STRONG;
+    profile.effects[1].direction = SONG_GESTURE_EFFECT_VARIABLE;
+    profile.effects[1].strength = SONG_GESTURE_STRENGTH_SUBTLE;
+    memset(&c, 0, sizeof c);
+    c.id = profile.id;
+    c.role_mask = 1u;
+    c.opportunity_mask = SONG_OPP_BAR_BOUNDARY;
+    c.budget_cost[SONG_BUDGET_DETAIL] = 1u;
+    c.profile = &profile;
+
+    memset(&in, 0, sizeof in);
+    in.section = &s;
+    in.opportunities = SONG_OPP_BAR_BOUNDARY;
+    in.candidates = &c;
+    in.candidate_count = 1u;
+    assert(song_gesture_evaluate(&in, &out));
+    /* Level 1 is a mild decrease preference; strong effect scores 2.
+     * VARIABLE contributes one context-independent point, not a direction. */
+    assert(out.has_candidate);
+    assert(out.score == 3u);
+    assert(out.control_direction == SONG_GESTURE_CONTROL_POSITIVE);
+
+    profile.effects[0].direction = SONG_GESTURE_EFFECT_NONE;
+    profile.effects[0].strength = SONG_GESTURE_STRENGTH_NONE;
+    profile.effects[1].direction = SONG_GESTURE_EFFECT_NONE;
+    profile.effects[1].strength = SONG_GESTURE_STRENGTH_NONE;
+    in.minimum_score = 1u;
+    assert(song_gesture_evaluate(&in, &out));
+    assert(!out.has_candidate);
+    assert(out.evaluated_count == 1u);
+}
+
+static void test_profile_id_mismatch_is_rejected(void)
+{
+    song_gesture_profile_t profile;
+    song_section_context_t s = make_section(0u, 3u, 0u, 0u, 0u);
+    song_gesture_candidate_t c;
+    song_gesture_evaluator_input_t in;
+    song_gesture_evaluator_result_t out;
+
+    memset(&profile, 0, sizeof profile);
+    profile.id = 93u;
+    memset(&c, 0, sizeof c);
+    c.id = 94u;
+    c.role_mask = 1u;
+    c.opportunity_mask = SONG_OPP_BAR_BOUNDARY;
+    c.profile = &profile;
+    memset(&in, 0, sizeof in);
+    in.section = &s;
+    in.opportunities = SONG_OPP_BAR_BOUNDARY;
+    in.candidates = &c;
+    in.candidate_count = 1u;
+    assert(song_gesture_evaluate(&in, &out));
+    assert(!out.has_candidate);
+    assert(out.evaluated_count == 0u);
+}
+
 int main(void)
 {
     test_best_objective_match_wins();
@@ -171,6 +275,9 @@ int main(void)
     test_seeded_tie_breaking();
     test_rng_zero_seed_is_valid();
     test_invalid_inputs_and_objectives();
-    puts("Song Gesture Evaluator 9C-1 tests passed");
+    test_profile_direction_tracks_objective();
+    test_profile_strength_and_variable_effect_scoring();
+    test_profile_id_mismatch_is_rejected();
+    puts("Song Gesture Evaluator 12E-B tests passed");
     return 0;
 }
