@@ -1,0 +1,89 @@
+name: MATHS Song Gesture Tests
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  song-gesture-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out MATHS
+        uses: actions/checkout@v4
+
+      - name: Prepare build directory
+        run: mkdir -p build
+
+      - name: Run Song Section Director tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_section_director.c tests/song_section_director_test.c \
+            -o build/song_section_director_test
+          build/song_section_director_test
+
+      - name: Run Song Opportunity Detector tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_opportunity_detector.c tests/song_opportunity_detector_test.c \
+            -o build/song_opportunity_detector_test
+          build/song_opportunity_detector_test
+
+      - name: Run Song Gesture Profile 12E-C tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_gesture_profile.c tests/song_gesture_profile_test.c \
+            -o build/song_gesture_profile_test
+          build/song_gesture_profile_test
+
+      - name: Run Song Gesture Evaluator 12E-B tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_gesture_evaluator.c tests/song_gesture_evaluator_test.c \
+            -o build/song_gesture_evaluator_test
+          build/song_gesture_evaluator_test
+
+      - name: Run Song Budget tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_budget.c tests/song_budget_test.c \
+            -o build/song_budget_test
+          build/song_budget_test
+
+      - name: Run Song Arrangement Memory tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_arrangement_memory.c tests/song_arrangement_memory_test.c \
+            -o build/song_arrangement_memory_test
+          build/song_arrangement_memory_test
+
+      - name: Run Song Gesture Director 12E-B tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_section_director.c \
+            song_opportunity_detector.c \
+            song_gesture_evaluator.c \
+            song_budget.c \
+            song_arrangement_memory.c \
+            song_gesture_director.c \
+            tests/song_gesture_director_test.c \
+            -o build/song_gesture_director_test
+          build/song_gesture_director_test
+
+      - name: Run Song 16th-note Grid tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_grid.c tests/song_grid_test.c \
+            -o build/song_grid_test
+          build/song_grid_test
+
+      - name: Run Song Decision Scheduler tests
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. \
+            song_scheduler.c tests/song_scheduler_test.c \
+            -o build/song_scheduler_test
+          build/song_scheduler_test
