@@ -842,6 +842,12 @@ static void drain(void)                  /* audio interrupt, start of a block */
             for (i = 0; i < NUM_PARAMS; i++) {
                 if (g_param_meta[i].structural)
                     continue;
+                /* Automatic scene morphs preserve a generated gesture's
+                 * owned target until its lifecycle releases that target. */
+                if (song_runtime_gesture.owns_target &&
+                    song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE &&
+                    song_runtime_gesture.target_param_id == (uint8_t)i)
+                    continue;
                 S.target[i] = scene_buf[i];
                 if (g_param_meta[i].curve == CURVE_DISC)
                     S.base[i] = scene_buf[i];
@@ -1662,6 +1668,7 @@ static int song_runtime_process_audio_ack(void)
     song_runtime_gesture.ramp_start_bar = applied_bar;
     song_runtime_gesture.ramp_start_tau = applied_tau;
     song_runtime_gesture.ramp_start_value = song_runtime_gesture.return_value;
+    BARRIER(); /* publish target ownership before the audio-side scene guard */
     song_runtime_gesture.state = SONG_GESTURE_RUNTIME_ACTIVE;
     return 1;
 }
@@ -1791,6 +1798,8 @@ static inline int song_runtime_ownership_has(const uint32_t *bits, unsigned coun
  * arpeggiator=2 (with layer supplied only for the arpeggiator). */
 static inline void song_runtime_claim_param(unsigned id)
 {
+    /* Resolve an audio application that may have raced this manual edit. */
+    (void)song_runtime_process_audio_ack();
     song_runtime_ownership_claim(song_runtime_ownership.param, NUM_PARAMS, id);
     /* A successful manual edit takes over from an authored automation too.
      * The queued manual C_PARAM follows any earlier event command in FIFO order. */
@@ -1838,6 +1847,14 @@ static inline void song_runtime_claim_param(unsigned id)
         }
     }
     song_runtime_cancel_conflicting_pending();
+    /* invalidate_queued() may have discovered an acknowledgement after
+     * the first ownership check. The already-queued manual C_PARAM is
+     * later in FIFO order, so relinquish the generated target now. */
+    if (id == song_runtime_gesture.target_param_id &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE) {
+        song_runtime_gesture.owns_target = 0u;
+        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    }
 }
 
 static inline int song_runtime_has_param(unsigned id)
@@ -7025,7 +7042,8 @@ static void song_runtime_director_tick(void)
     }
     /* Retry a player scene choice once the previous morph/queue has cleared.
        The request remains the latest performer choice until it is accepted. */
-    if (song_runtime_manual_scene_request_pending && !scene_busy) {
+    if (song_runtime_manual_scene_request_pending && !scene_busy &&
+        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE) {
         int scene_result = song_runtime_scene_recall_apply(
             (int)song_runtime_manual_scene_request, 1u, 1u);
         if (scene_result != 0)
@@ -10116,6 +10134,17 @@ static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t
         return -1;
     if (scene_busy)
         return 0;
+    if (manual && song_runtime_playback && playback_mode == PLAY_MODE_SONG) {
+        /* A manual scene is an explicit performer takeover. Cancel any
+         * pending/active generated gesture and wait for its restore ack. */
+        if (!song_runtime_cancel_pending()) {
+            if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE)
+                song_runtime_cancel_active_gesture();
+            return 0;
+        }
+        if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE)
+            return 0;
+    }
     for (i = 0; i < NUM_PARAMS; i++)
         scene_buf[i] = song_runtime_has_param((unsigned)i) ? S.target[i] :
                         (float)scene[scene_id][i] * (1.0f / 65535.0f);
