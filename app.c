@@ -577,43 +577,36 @@ typedef struct {
     float ramp_start_value;
 } song_gesture_runtime_t;
 
-/* Stage 12E-I-A1: bounded runtime-record pool. The first pool slice retains
- * the existing EXCLUSIVE / single-live-gesture policy, but allocates each new
- * lifecycle from a distinct reusable record. Concurrent records are enabled
- * only by a later interaction-policy slice. */
+/* Stage 12E-I: bounded runtime records. Every lifecycle operation identifies
+ * its record by pointer or reservation token; no rotating singleton alias. */
 #define SONG_GESTURE_RUNTIME_CAPACITY 8u
 static song_gesture_runtime_t song_runtime_gestures[SONG_GESTURE_RUNTIME_CAPACITY]
     __attribute__((section(".pool")));
-static uint8_t song_runtime_gesture_slot;
-static uint8_t song_runtime_gesture_next_slot;
-#define song_runtime_gesture (song_runtime_gestures[song_runtime_gesture_slot])
 
-/* The scheduler still admits only one generated gesture at a time in this
- * conservative slice. Refuse allocation if any record is live, then rotate
- * through the bounded pool so lifecycle code no longer aliases slot zero. */
-static int song_runtime_gesture_pool_allocate(void)
+static song_gesture_runtime_t *song_runtime_gesture_pool_allocate(void)
 {
-    unsigned offset;
-    for (offset = 0u; offset < SONG_GESTURE_RUNTIME_CAPACITY; ++offset) {
-        unsigned index = (unsigned)(song_runtime_gesture_next_slot + offset) %
-                         SONG_GESTURE_RUNTIME_CAPACITY;
-        if (song_runtime_gestures[index].state != SONG_GESTURE_RUNTIME_IDLE)
+    unsigned i;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i)
+        if (song_runtime_gestures[i].state == SONG_GESTURE_RUNTIME_IDLE)
+            return &song_runtime_gestures[i];
+    return (song_gesture_runtime_t *)0;
+}
+
+static int song_runtime_gesture_pool_all_idle(void)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i)
+        if (song_runtime_gestures[i].state != SONG_GESTURE_RUNTIME_IDLE)
             return 0;
-    }
-    song_runtime_gesture_slot = song_runtime_gesture_next_slot;
-    song_runtime_gesture_next_slot = (uint8_t)(
-        (song_runtime_gesture_slot + 1u) % SONG_GESTURE_RUNTIME_CAPACITY);
     return 1;
 }
 
 static void song_runtime_gesture_pool_reset(void)
 {
     memset(song_runtime_gestures, 0, sizeof song_runtime_gestures);
-    song_runtime_gesture_slot = 0u;
-    song_runtime_gesture_next_slot = 0u;
 }
-/* Pool-wide ownership queries. These are deliberately independent of the
- * rotating allocation cursor: a target remains owned by its actual record. */
+/* Pool-wide ownership queries always inspect the records themselves; no
+ * allocation cursor participates in target ownership. */
 static song_gesture_runtime_t *
 song_runtime_gesture_pool_find_target(unsigned param_id)
 {
@@ -1824,6 +1817,7 @@ static int song_runtime_cancel_restoration(void)
 static int song_runtime_cancel_pending(void)
 {
     song_scheduler_result_t result;
+    song_gesture_runtime_t *gesture;
     (void)song_runtime_process_audio_ack();
     if (song_runtime_gesture_pool_find_state(
             SONG_GESTURE_RUNTIME_RESTORING) != (song_gesture_runtime_t *)0 &&
@@ -1834,7 +1828,9 @@ static int song_runtime_cancel_pending(void)
         return 0;
     if (!song_runtime_scheduler.pending)
         return 1;
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_QUEUED &&
+    gesture = song_runtime_gesture_pool_find_token(
+        song_runtime_scheduler.reservation_token);
+    if (gesture && gesture->state == SONG_GESTURE_RUNTIME_QUEUED &&
         !song_runtime_invalidate_queued(song_runtime_scheduler.reservation_token))
         return !song_runtime_scheduler.pending;
     if (!song_scheduler_cancel(&song_runtime_scheduler, &result) || !result.cancelled)
@@ -1849,13 +1845,15 @@ static int song_runtime_cancel_pending(void)
 static void song_runtime_cancel_conflicting_pending(void)
 {
     song_scheduler_result_t result;
+    song_gesture_runtime_t *gesture;
     uint32_t token;
 
     (void)song_runtime_process_audio_ack();
     if (!song_gesture_director_find_conflicting_pending(
             &song_runtime_director, &song_runtime_ownership, &token))
         return;
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_QUEUED &&
+    gesture = song_runtime_gesture_pool_find_token(token);
+    if (gesture && gesture->state == SONG_GESTURE_RUNTIME_QUEUED &&
         !song_runtime_invalidate_queued(token))
         return;
     if (!song_scheduler_cancel(&song_runtime_scheduler, &result) ||
@@ -2144,7 +2142,7 @@ static void song_runtime_authored_function_chain_update(
      * replace the previous chain owner even if the previous event completes on
      * this same Director tick. */
     if (can_start && event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         unsigned count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -2315,7 +2313,7 @@ static void song_runtime_authored_filter_update(
     /* Admit every eligible Filter start reported by the player, subject to the
      * shared eight-slot capacity and the existing target-arbitration rules. */
     if (allow_start && event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending && !song_runtime_has_param(P_FLT_CUT) &&
         !g_param_meta[P_FLT_CUT].structural &&
         g_param_meta[P_FLT_CUT].curve != CURVE_DISC) {
@@ -2467,7 +2465,7 @@ static void song_runtime_authored_delay_update(
     /* Admit eligible starts independently. Conflicting parameter ownership is
      * skipped; a full pool refuses new work without evicting active slots. */
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -2629,7 +2627,7 @@ static void song_runtime_authored_reverb_update(
     /* Admit eligible starts independently. Conflicting parameter ownership is
      * skipped; a full pool refuses new work without evicting active slots. */
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -2785,7 +2783,7 @@ static void song_runtime_authored_freeze_update(
 
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback ||
         !event_result || !event_result->started ||
-        song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+        !song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending)
         return;
 
@@ -2943,7 +2941,7 @@ static void song_runtime_authored_evolve_update(
     }
 
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending && !song_runtime_has_param(P_EVOLVE) &&
         !song_runtime_authored_executor_has_param(P_EVOLVE) &&
         !g_param_meta[P_EVOLVE].structural &&
@@ -3091,7 +3089,7 @@ static void song_runtime_authored_spread_update(
     }
 
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -3510,7 +3508,7 @@ static void song_runtime_authored_noise_route_update(
         }
     }
 
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -3649,7 +3647,7 @@ static void song_runtime_authored_drum_voicing_update(
         }
     }
 
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
 
@@ -3811,7 +3809,7 @@ static void song_runtime_authored_fill_ghost_update(
         }
     }
 
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -4010,7 +4008,7 @@ static void song_runtime_authored_16_18_26_update(
         }
     }
 
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
 
@@ -4161,7 +4159,7 @@ static void song_runtime_authored_prominence_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -4202,7 +4200,7 @@ static void song_runtime_authored_distribution_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -4257,7 +4255,7 @@ static void song_runtime_authored_layer_fade_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -4349,7 +4347,7 @@ static void song_runtime_authored_register_update(
         if (state == SONG_EVENT_PLAYER_COMPLETE && slot->value[2] == destination)
             song_runtime_authored_executor_release(slot);
     }
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -4472,7 +4470,7 @@ static void song_runtime_authored_timbre_update(
             destination - slot->value[2] < 0.0015f)
             song_runtime_authored_executor_release(slot);
     }
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -4607,7 +4605,7 @@ static void song_runtime_authored_modulation_controls_update(
         }
     }
 
-    if (!can_start || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!can_start || !song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -4774,7 +4772,7 @@ static void song_runtime_authored_random_route_update(
         }
     }
 
-    if (!can_start || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!can_start || !song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -4883,7 +4881,7 @@ static void song_runtime_authored_harmonic_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -4993,7 +4991,7 @@ static void song_runtime_authored_density_update(
             destination - slot->value[2] < 0.0015f)
             song_runtime_authored_executor_release(slot);
     }
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -5078,7 +5076,7 @@ static void song_runtime_authored_fuzz_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5118,7 +5116,7 @@ static void song_runtime_authored_rhythm_motion_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5156,7 +5154,7 @@ static void song_runtime_authored_rate_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5197,7 +5195,7 @@ static void song_runtime_authored_energy_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5235,7 +5233,7 @@ static void song_runtime_authored_reach_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5273,7 +5271,7 @@ static void song_runtime_authored_contour_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5403,7 +5401,7 @@ static void song_runtime_authored_temporary_drums_update(
     }
 
     /* allow_start gates admission only; it must never discard an active slot. */
-    if (!can_start || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!can_start || !song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
 
@@ -5557,7 +5555,7 @@ static void song_runtime_authored_points_update(
     }
 
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5694,7 +5692,7 @@ static void song_runtime_authored_discrete_pair_update(
             return;
     }
     if (!runtime->active && event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -5802,7 +5800,7 @@ static void song_runtime_authored_motion_update(
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback)
         return;
     if (event_result && event_result->started &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_all_idle() &&
         !song_runtime_scheduler.pending) {
         count = event_result->started;
         if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
@@ -6489,6 +6487,7 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
 {
     song_gesture_pending_decision_t pending;
     const song_gesture_profile_t *profile = 0;
+    song_gesture_runtime_t *gesture = (song_gesture_runtime_t *)0;
     uint32_t token, ack_id;
     int accepted = 0;
 
@@ -6507,7 +6506,7 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
          profile->duration_mode == SONG_GESTURE_DURATION_SECTION) &&
         profile->completion == SONG_GESTURE_COMPLETION_RESTORE &&
         profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE &&
-        song_runtime_gesture_pool_allocate() &&
+        (gesture = song_runtime_gesture_pool_allocate()) != (song_gesture_runtime_t *)0 &&
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
         song_runtime_param_target_valid(&pending) &&
@@ -6519,42 +6518,42 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         if (!ack_id) ack_id = ++song_audio_ack_next_id;
         song_audio_ack_applied_id = 0u;
         song_audio_ack_skipped_id = 0u;
-        memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-        song_runtime_gesture.token = token;
-        song_runtime_gesture.audio_ack_id = ack_id;
-        song_runtime_gesture.project_generation = song_runtime_generation;
-        song_runtime_gesture.phrase_serial = song_runtime_scheduler.phrase_serial;
-        song_runtime_gesture.candidate_id = pending.candidate_id;
-        song_runtime_gesture.target_param_id = pending.target_param_id;
-        song_runtime_gesture.section_index = song_runtime_scheduler.section_index;
-        song_runtime_gesture.duration_mode = profile->duration_mode;
-        song_runtime_gesture.duration_bars = profile->duration_bars;
+        memset(gesture, 0, sizeof *gesture);
+        gesture->token = token;
+        gesture->audio_ack_id = ack_id;
+        gesture->project_generation = song_runtime_generation;
+        gesture->phrase_serial = song_runtime_scheduler.phrase_serial;
+        gesture->candidate_id = pending.candidate_id;
+        gesture->target_param_id = pending.target_param_id;
+        gesture->section_index = song_runtime_scheduler.section_index;
+        gesture->duration_mode = profile->duration_mode;
+        gesture->duration_bars = profile->duration_bars;
         if (profile->duration_mode == SONG_GESTURE_DURATION_PHRASE)
-            song_runtime_gesture.duration_bars =
+            gesture->duration_bars =
                 song_phrase_length(pint(&S, P_RH_PHRASE));
         else if (profile->duration_mode == SONG_GESTURE_DURATION_SECTION) {
             if (song_runtime_scheduler.section_index >= song_project_work.section_count ||
                 !song_project_work.sections[song_runtime_scheduler.section_index].length_bars) {
-                memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-                song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+                memset(gesture, 0, sizeof *gesture);
+                gesture->state = SONG_GESTURE_RUNTIME_IDLE;
                 goto song_runtime_gesture_reject;
             }
-            song_runtime_gesture.duration_bars =
+            gesture->duration_bars =
                 song_project_work.sections[song_runtime_scheduler.section_index].length_bars;
         }
-        song_runtime_gesture.transition = profile->transition;
-        song_runtime_gesture.return_value = S.target[pending.target_param_id];
-        song_runtime_gesture.target_value = pending.target_value;
-        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_QUEUED;
+        gesture->transition = profile->transition;
+        gesture->return_value = S.target[pending.target_param_id];
+        gesture->target_value = pending.target_value;
+        gesture->state = SONG_GESTURE_RUNTIME_QUEUED;
         /* A gradual gesture is first acknowledged at its captured start value.
          * The main loop then advances it; the audio ISR never interpolates. */
         accepted = cmd(C_PARAM, 0u, pending.target_param_id,
                        profile->transition == SONG_GESTURE_TRANSITION_GRADUAL ?
-                           song_runtime_gesture.return_value : pending.target_value,
+                           gesture->return_value : pending.target_value,
                        ack_id);
         if (!accepted) {
-            memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-            song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+            memset(gesture, 0, sizeof *gesture);
+            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
         }
     }
 
@@ -7165,7 +7164,7 @@ static void song_runtime_director_tick(void)
     /* Retry a player scene choice once the previous morph/queue has cleared.
        The request remains the latest performer choice until it is accepted. */
     if (song_runtime_manual_scene_request_pending && !scene_busy &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE) {
+        song_runtime_gesture_pool_all_idle()) {
         int scene_result = song_runtime_scene_recall_apply(
             (int)song_runtime_manual_scene_request, 1u, 1u);
         if (scene_result != 0)
@@ -7414,7 +7413,7 @@ static void song_runtime_director_tick(void)
        is clear. A busy morph or full command queue leaves it pending for retry. */
     if (song_runtime_scene_pending &&
         !song_runtime_authored_freeze_release_pending() && !scene_busy &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE) {
+        song_runtime_gesture_pool_all_idle()) {
         int scene_result = song_runtime_scene_recall_apply(
             (int)song_runtime_pending_scene, 0u, 0u);
         if (scene_result != 0)
@@ -7435,10 +7434,13 @@ static void song_runtime_director_tick(void)
                                &grid, &scheduler_result))
         return;
     if (scheduler_result.cancelled) {
+        song_gesture_runtime_t *gesture;
         (void)song_runtime_process_audio_ack();
         if (!song_runtime_scheduler.pending)
             return;
-        if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_QUEUED &&
+        gesture = song_runtime_gesture_pool_find_token(
+            scheduler_result.cancel_token);
+        if (gesture && gesture->state == SONG_GESTURE_RUNTIME_QUEUED &&
             !song_runtime_invalidate_queued(scheduler_result.cancel_token))
             return;
         if (!song_gesture_director_cancel(&song_runtime_director,
@@ -8512,7 +8514,7 @@ static void song_runtime_authored_presence_update(
         }
     }
 
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+    if (!song_runtime_gesture_pool_all_idle() ||
         song_runtime_scheduler.pending || !event_result || !event_result->started)
         return;
     count = event_result->started;
@@ -10282,7 +10284,7 @@ static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t
                 song_runtime_cancel_active_gestures();
             return 0;
         }
-        if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE)
+        if (!song_runtime_gesture_pool_all_idle())
             return 0;
     }
     for (i = 0; i < NUM_PARAMS; i++)
@@ -14318,7 +14320,7 @@ void app_frame(void)
 int app_backup_playing(void)
 {
     return S.transport != 0 || pbuf_busy != 0 ||
-           song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE ||
+           !song_runtime_gesture_pool_all_idle() ||
            song_runtime_scheduler.pending;
 }
 
