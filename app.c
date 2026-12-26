@@ -554,7 +554,8 @@ typedef enum {
     SONG_GESTURE_RUNTIME_READY,
     SONG_GESTURE_RUNTIME_QUEUED,
     SONG_GESTURE_RUNTIME_ACTIVE,
-    SONG_GESTURE_RUNTIME_RESTORING
+    SONG_GESTURE_RUNTIME_RESTORING,
+    SONG_GESTURE_RUNTIME_HELD
 } song_gesture_runtime_state_t;
 
 typedef struct {
@@ -571,6 +572,8 @@ typedef struct {
     uint8_t duration_mode;
     uint8_t duration_bars;
     uint8_t transition;
+    uint8_t completion;
+    uint8_t release_after_completion;
     uint8_t ramp_step;
     uint8_t state;
     uint8_t owns_target;
@@ -1690,9 +1693,13 @@ static int song_runtime_process_audio_ack(void)
         uint32_t restore_token = gesture->token;
         uint32_t restore_generation = gesture->project_generation;
         if (skipped == restore_id) {
-            /* The skipped acknowledgement is the terminal confirmation for
-             * this restore command; never clear a different/reused pool slot. */
+            /* A skipped finalisation command is safe to discard only after
+             * its matching acknowledgement is consumed. A manual takeover
+             * has already relinquished ownership; otherwise retry next tick. */
             gesture->audio_ack_id = 0u;
+            if (gesture->completion != SONG_GESTURE_COMPLETION_RESTORE &&
+                gesture->owns_target)
+                return 0;
             if (!song_runtime_terminate_gesture(restore_token,
                                                 restore_generation)) {
                 song_runtime_commit_fault = 1u;
@@ -1706,11 +1713,18 @@ static int song_runtime_process_audio_ack(void)
         if (song_audio_ack_applied_id == restore_id)
             song_audio_ack_applied_id = 0u;
         plat_irq_unlock();
-        if (gesture->owns_target)
+        if (gesture->owns_target && gesture->target_param_id < NUM_PARAMS) {
             S.target[gesture->target_param_id] =
-                gesture->return_value;
+                gesture->completion == SONG_GESTURE_COMPLETION_RESTORE ?
+                    gesture->return_value : gesture->target_value;
+        }
         /* Clear this command's ID only after its acknowledgement was consumed. */
         gesture->audio_ack_id = 0u;
+        if (gesture->completion == SONG_GESTURE_COMPLETION_HOLD &&
+            !gesture->release_after_completion && gesture->owns_target) {
+            gesture->state = SONG_GESTURE_RUNTIME_HELD;
+            return 1;
+        }
         if (!song_runtime_terminate_gesture(restore_token,
                                             restore_generation)) {
             song_runtime_commit_fault = 1u;
@@ -1864,6 +1878,9 @@ static int song_runtime_cancel_restoration(void)
     return 1;
 }
 
+/* The project-transition path may need to release a latched Hold. */
+static void song_runtime_cancel_active_gestures(void);
+
 /* Cancel every scheduler reservation before changing project identity.
  * Each slot is cleared only after the Director confirms that token's cancellation. */
 static int song_runtime_cancel_pending(void)
@@ -1876,8 +1893,13 @@ static int song_runtime_cancel_pending(void)
         !song_runtime_cancel_restoration())
         return 0;
     if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+            SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0) {
+        song_runtime_cancel_active_gestures();
         return 0;
+    }
+    if (song_runtime_gesture_pool_find_state(
+            SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0)
+        song_runtime_cancel_active_gestures();
     {
         unsigned i;
         for (i = 0u; i < SONG_SCHEDULER_POOL_CAPACITY; ++i) {
@@ -1993,7 +2015,8 @@ static inline void song_runtime_claim_param(unsigned id)
     {
         song_gesture_runtime_t *gesture =
             song_runtime_gesture_pool_find_target(id);
-        if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+        if (gesture && (gesture->state == SONG_GESTURE_RUNTIME_ACTIVE ||
+                        gesture->state == SONG_GESTURE_RUNTIME_HELD)) {
             uint32_t token = gesture->token;
             uint32_t generation = gesture->project_generation;
             gesture->owns_target = 0u;
@@ -2018,7 +2041,8 @@ static inline void song_runtime_claim_param(unsigned id)
     {
         song_gesture_runtime_t *gesture =
             song_runtime_gesture_pool_find_target(id);
-        if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+        if (gesture && (gesture->state == SONG_GESTURE_RUNTIME_ACTIVE ||
+                        gesture->state == SONG_GESTURE_RUNTIME_HELD)) {
             uint32_t token = gesture->token;
             uint32_t generation = gesture->project_generation;
             gesture->owns_target = 0u;
@@ -6728,7 +6752,9 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         (profile->duration_mode == SONG_GESTURE_DURATION_FIXED ||
          profile->duration_mode == SONG_GESTURE_DURATION_PHRASE ||
          profile->duration_mode == SONG_GESTURE_DURATION_SECTION) &&
-        profile->completion == SONG_GESTURE_COMPLETION_RESTORE &&
+        (profile->completion == SONG_GESTURE_COMPLETION_RESTORE ||
+         profile->completion == SONG_GESTURE_COMPLETION_HOLD ||
+         profile->completion == SONG_GESTURE_COMPLETION_SETTLE) &&
         (gesture = song_runtime_gesture_pool_allocate()) != (song_gesture_runtime_t *)0 &&
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
@@ -6759,6 +6785,8 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
                 song_project_work.sections[scheduler->section_index].length_bars;
         }
         gesture->transition = profile->transition;
+        gesture->completion = profile->completion;
+        gesture->release_after_completion = 0u;
         gesture->return_value = S.target[pending.target_param_id];
         gesture->target_value = pending.target_value;
         gesture->state = SONG_GESTURE_RUNTIME_READY;
@@ -6863,6 +6891,19 @@ static int song_runtime_cancel_dependents_without_prerequisite(void)
         token = gesture->token;
         if (gesture->state == SONG_GESTURE_RUNTIME_RESTORING)
             continue;
+        if (gesture->state == SONG_GESTURE_RUNTIME_HELD) {
+            uint32_t generation = gesture->project_generation;
+            /* Hold has already applied and acknowledged its target. When its
+             * exact prerequisite ends, release autonomous ownership without
+             * restoring the captured value or disturbing the settled target. */
+            gesture->owns_target = 0u;
+            gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
+            if (!song_runtime_terminate_gesture(token, generation)) {
+                song_runtime_commit_fault = 1u;
+                return 0;
+            }
+            continue;
+        }
         if (gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
             gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
             continue;
@@ -6992,8 +7033,30 @@ static int song_runtime_gesture_record_duration_elapsed(
 static void song_runtime_cancel_active_gesture_record(
     song_gesture_runtime_t *gesture)
 {
-    if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE)
+    if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+        /* Explicit cancellation releases a Hold latch after its final target
+         * command is acknowledged; Restore keeps its captured return value. */
+        gesture->release_after_completion = 1u;
         gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
+    } else if (gesture && gesture->state == SONG_GESTURE_RUNTIME_HELD) {
+        uint32_t token = gesture->token;
+        uint32_t generation = gesture->project_generation;
+        gesture->owns_target = 0u;
+        gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
+        if (!song_runtime_terminate_gesture(token, generation))
+            song_runtime_commit_fault = 1u;
+    }
+}
+
+/* Natural duration completion differs from explicit cancellation: Hold must
+ * remain latched after its target is acknowledged. */
+static void song_runtime_complete_active_gesture_record(
+    song_gesture_runtime_t *gesture)
+{
+    if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+        gesture->release_after_completion = 0u;
+        gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
+    }
 }
 
 /* Preserve the existing all-active cancellation semantics, but apply them to
@@ -7046,7 +7109,10 @@ static int song_runtime_restore_gesture_record(song_gesture_runtime_t *gesture)
     BARRIER();
     plat_irq_unlock();
 
-    if (!cmd(C_PARAM, 0u, id, gesture->return_value, ack_id)) {
+    if (!cmd(C_PARAM, 0u, id,
+             gesture->completion == SONG_GESTURE_COMPLETION_RESTORE ?
+                 gesture->return_value : gesture->target_value,
+             ack_id)) {
         gesture->audio_ack_id = 0u;
         return 0;
     }
@@ -7528,8 +7594,10 @@ static void song_runtime_director_tick(void)
         /* A user stop can race the audio acknowledgement for a queued gesture.
            Never leave an acknowledged gesture ACTIVE while playback is stopped;
            the next Director tick will run its normal acknowledged restoration. */
-        if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+        if ((song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
+             song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
             song_runtime_cancel_active_gestures();
         song_runtime_authored_function_chain_update((const song_event_player_result_t *)0, &clock, 0u);
         song_runtime_authored_temporary_drums_update((const song_event_player_result_t *)0,
@@ -7588,8 +7656,10 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_temporary_drums_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_modulation_controls_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_random_route_update(&event_result, &clock, 0u);
-        if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+        if ((song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
+             song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
             song_runtime_cancel_active_gestures();
         return;
     }
@@ -7635,8 +7705,10 @@ static void song_runtime_director_tick(void)
             song_runtime_authored_modulation_controls_update(&event_result, &clock, 0u, 0u);
             song_runtime_authored_random_route_update(&event_result, &clock, 0u);
             song_runtime_playback = 0u;
-            if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+            if ((song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
+             song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
                 song_runtime_cancel_active_gestures();
             (void)cmd(C_TRANSPORT, 0u, 0u, 0.0f, 0);
             return;
@@ -7729,8 +7801,10 @@ static void song_runtime_director_tick(void)
 
     if (!song_gesture_director_prepare(&song_runtime_director, &input,
                                        &prepared)) {
-        if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+        if ((song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
+             song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
             song_runtime_cancel_active_gestures();
         return;
     }
@@ -7781,7 +7855,7 @@ static void song_runtime_director_tick(void)
                  gesture->duration_mode == SONG_GESTURE_DURATION_FIXED) ||
                 song_runtime_gesture_record_duration_elapsed(
                     gesture, &clock, &prepared)) {
-                song_runtime_cancel_active_gesture_record(gesture);
+                song_runtime_complete_active_gesture_record(gesture);
                 cancelled = 1u;
             }
         }
@@ -10678,8 +10752,10 @@ static int song_runtime_scene_recall_apply(int scene_id, uint8_t manual, uint8_t
         /* A manual scene is an explicit performer takeover. Cancel any
          * pending/active generated gesture and wait for its restore ack. */
         if (!song_runtime_cancel_pending()) {
-            if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+            if ((song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
+             song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
                 song_runtime_cancel_active_gestures();
             return 0;
         }
@@ -11645,15 +11721,19 @@ static void buttons_in(uint32_t btn)
             song_clock_read(&play_clock);
             if (play_clock.transport) {
                 song_runtime_playback = 0u;
-                if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+                if ((song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
+             song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
                     song_runtime_cancel_active_gestures();
                 (void)song_runtime_cancel_pending();
                 /* Processing the pending audio acknowledgement above can turn
                    QUEUED into ACTIVE after the first check. Catch that race
                    before leaving the stopped runtime for the Director tick. */
-                if (song_runtime_gesture_pool_find_state(
-                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0)
+                if ((song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
+             song_runtime_gesture_pool_find_state(
+                SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
                     song_runtime_cancel_active_gestures();
                 (void)cmd(C_TRANSPORT, 0u, 0u, 0.0f, 0);
                 app_say("Sequencer", "Stopped");
