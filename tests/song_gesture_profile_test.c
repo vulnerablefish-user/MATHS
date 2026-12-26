@@ -125,12 +125,54 @@ static void test_validation_rejects_malformed_profiles(void)
     assert(!song_gesture_profile_validate(&bad));
 }
 
+static void test_interaction_prerequisite_metadata_contract(void)
+{
+    song_gesture_profile_t profile;
+    const song_gesture_profile_t *valid =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF);
+
+    assert(valid != 0);
+
+    /* A nonzero prerequisite identifier is sufficient at profile level.
+     * Catalogue validation separately checks that the referenced profile
+     * exists, is distinct, valid, and is not itself dependent. */
+    profile = *valid;
+    profile.interaction = SONG_GESTURE_INTERACTION_DEPENDENT;
+    profile.prerequisite_profile_id = SONG_GESTURE_PROFILE_ID_REVERB_SEND;
+    assert(song_gesture_profile_validate(&profile));
+
+    profile.prerequisite_profile_id = 0u;
+    assert(!song_gesture_profile_validate(&profile));
+
+    /* Non-dependent policies must not carry prerequisite metadata. */
+    profile = *valid;
+    profile.interaction = SONG_GESTURE_INTERACTION_COMPATIBLE;
+    profile.prerequisite_profile_id = SONG_GESTURE_PROFILE_ID_REVERB_SEND;
+    assert(!song_gesture_profile_validate(&profile));
+    profile.prerequisite_profile_id = 0u;
+    assert(song_gesture_profile_validate(&profile));
+
+    profile = *valid;
+    profile.interaction = SONG_GESTURE_INTERACTION_EXCLUSIVE;
+    profile.prerequisite_profile_id = SONG_GESTURE_PROFILE_ID_REVERB_SEND;
+    assert(!song_gesture_profile_validate(&profile));
+    profile.prerequisite_profile_id = 0u;
+    assert(song_gesture_profile_validate(&profile));
+
+    /* Values beyond the remaining policy catalogue are rejected. */
+    profile = *valid;
+    profile.interaction =
+        (uint8_t)(SONG_GESTURE_INTERACTION_DEPENDENT + 1u);
+    assert(!song_gesture_profile_validate(&profile));
+}
+
 int main(void)
 {
     test_catalogue_shape_and_lookup();
     test_profiles_preserve_contextual_effects();
     test_pilot_lifecycle_scaffold_contract();
     test_validation_rejects_malformed_profiles();
+    test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C tests passed");
     return 0;
 }
