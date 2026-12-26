@@ -60,6 +60,17 @@ int song_scheduler_pool_accept(song_scheduler_pool_t *pool,
                                const song_scheduler_context_t *context,
                                const song_grid_result_t *grid,
                                song_scheduler_result_t *result);
+/* Update one slot at a time. This avoids an eight-result stack allocation in
+ * the firmware audio/control path and lets the caller retain each notification. */
+int song_scheduler_pool_update_slot(song_scheduler_pool_t *pool, unsigned slot,
+                                    const song_scheduler_context_t *context,
+                                    const song_grid_result_t *grid,
+                                    song_scheduler_result_t *result);
+
+/* Token lookup associates runtime records with their exact scheduler owner. */
+song_scheduler_t *song_scheduler_pool_find_token(song_scheduler_pool_t *pool,
+                                                 uint32_t token);
+
 int song_scheduler_pool_update(song_scheduler_pool_t *pool,
                                const song_scheduler_context_t *context,
                                const song_grid_result_t *grid,
