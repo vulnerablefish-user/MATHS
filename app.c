@@ -6573,50 +6573,49 @@ song_runtime_gesture_reject:
     return 1;
 }
 
-/* Stage 12E-G: Fixed ends after its captured bar duration. Phrase and
- * Section wait at least their captured lengths, then finish at the next
- * corresponding structural boundary. Condition remains fail-closed. */
-static int song_runtime_gesture_duration_elapsed(
+/* Stage 12E-I-A5: evaluate one explicit pool record's captured lifetime. */
+static int song_runtime_gesture_record_duration_elapsed(
+    song_gesture_runtime_t *gesture,
     const song_clock_snapshot_t *clock,
     const song_gesture_director_prepared_t *prepared)
 {
     uint32_t bars_elapsed;
     int minimum_elapsed;
-    if (!clock || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_ACTIVE ||
+
+    if (!gesture || !clock ||
+        gesture->state != SONG_GESTURE_RUNTIME_ACTIVE ||
         !clock->transport ||
-        song_runtime_gesture.project_generation != song_runtime_generation ||
-        clock->discontinuity != song_runtime_gesture.discontinuity)
+        gesture->project_generation != song_runtime_generation ||
+        clock->discontinuity != gesture->discontinuity)
         return 0;
-    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_SECTION &&
-        (!song_runtime_gesture.duration_bars ||
-         song_runtime_gesture.section_index >= song_project_work.section_count))
-        return 1; /* invalid acknowledgement-time section: restore immediately */
-    bars_elapsed = clock->bar - song_runtime_gesture.start_bar;
-    if (bars_elapsed > (uint32_t)song_runtime_gesture.duration_bars)
+    if (gesture->duration_mode == SONG_GESTURE_DURATION_SECTION &&
+        (!gesture->duration_bars ||
+         gesture->section_index >= song_project_work.section_count))
+        return 1;
+    bars_elapsed = clock->bar - gesture->start_bar;
+    if (bars_elapsed > (uint32_t)gesture->duration_bars)
         minimum_elapsed = 1;
-    else if (bars_elapsed < (uint32_t)song_runtime_gesture.duration_bars)
+    else if (bars_elapsed < (uint32_t)gesture->duration_bars)
         minimum_elapsed = 0;
     else
-        minimum_elapsed = clock->tau >= song_runtime_gesture.start_tau;
-    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_FIXED)
+        minimum_elapsed = clock->tau >= gesture->start_tau;
+    if (gesture->duration_mode == SONG_GESTURE_DURATION_FIXED)
         return minimum_elapsed;
     if (!prepared)
         return 0;
-    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_PHRASE) {
-        if (prepared->phrase_serial != song_runtime_gesture.phrase_serial) {
-            /* Remember early boundaries too: if the minimum has not elapsed,
-             * wait for the following phrase boundary, not the middle of it. */
-            song_runtime_gesture.phrase_serial = prepared->phrase_serial;
+    if (gesture->duration_mode == SONG_GESTURE_DURATION_PHRASE) {
+        if (prepared->phrase_serial != gesture->phrase_serial) {
+            gesture->phrase_serial = prepared->phrase_serial;
             return minimum_elapsed;
         }
         return 0;
     }
     if (!minimum_elapsed)
         return 0;
-    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_SECTION)
+    if (gesture->duration_mode == SONG_GESTURE_DURATION_SECTION)
         return prepared->section_valid &&
                prepared->section.entered &&
-               prepared->section.section_index != song_runtime_gesture.section_index;
+               prepared->section.section_index != gesture->section_index;
     return 0;
 }
 
@@ -6692,25 +6691,26 @@ static int song_runtime_restore_next_gesture(void)
     return song_runtime_restore_gesture_record(gesture);
 }
 
-/* Stage 12E-F: bounded main-loop interpolation for gradual profiles.
- * One bar is divided into at most 50 normalized steps. If the command queue is
- * full, the step is retried on a later loop; missed intermediate steps are
- * skipped rather than queued as a backlog. */
-static void song_runtime_gesture_ramp_update(const song_clock_snapshot_t *clock)
+/* Stage 12E-F / 12E-I-A5: bounded main-loop interpolation per pool record.
+ * The audio ISR never interpolates; tagged lifecycle commands remain serialized. */
+static void song_runtime_gesture_record_ramp_update(
+    song_gesture_runtime_t *gesture,
+    const song_clock_snapshot_t *clock)
 {
     uint32_t bars;
     float elapsed, progress, value;
     unsigned step;
 
-    if (!clock || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_ACTIVE ||
-        song_runtime_gesture.transition != SONG_GESTURE_TRANSITION_GRADUAL ||
+    if (!gesture || !clock ||
+        gesture->state != SONG_GESTURE_RUNTIME_ACTIVE ||
+        gesture->transition != SONG_GESTURE_TRANSITION_GRADUAL ||
         !clock->transport ||
-        clock->discontinuity != song_runtime_gesture.discontinuity ||
-        song_runtime_gesture.project_generation != song_runtime_generation)
+        clock->discontinuity != gesture->discontinuity ||
+        gesture->project_generation != song_runtime_generation)
         return;
 
-    bars = clock->bar - song_runtime_gesture.ramp_start_bar;
-    elapsed = (float)bars + clock->tau - song_runtime_gesture.ramp_start_tau;
+    bars = clock->bar - gesture->ramp_start_bar;
+    elapsed = (float)bars + clock->tau - gesture->ramp_start_tau;
     if (elapsed <= 0.0f)
         return;
     progress = elapsed;
@@ -6719,15 +6719,23 @@ static void song_runtime_gesture_ramp_update(const song_clock_snapshot_t *clock)
     else
         step = (unsigned)(progress * 50.0f);
     if (step > 50u) step = 50u;
-    if (step <= song_runtime_gesture.ramp_step)
+    if (step <= gesture->ramp_step)
         return;
 
-    value = song_runtime_gesture.ramp_start_value +
-        (song_runtime_gesture.target_value - song_runtime_gesture.ramp_start_value) *
+    value = gesture->ramp_start_value +
+        (gesture->target_value - gesture->ramp_start_value) *
         ((float)step / 50.0f);
-    if (!cmd(C_PARAM, 0u, song_runtime_gesture.target_param_id, value, 0u))
+    if (!cmd(C_PARAM, 0u, gesture->target_param_id, value, 0u))
         return;
-    song_runtime_gesture.ramp_step = (uint8_t)step;
+    gesture->ramp_step = (uint8_t)step;
+}
+
+static void song_runtime_gesture_ramp_update_all(
+    const song_clock_snapshot_t *clock)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i)
+        song_runtime_gesture_record_ramp_update(&song_runtime_gestures[i], clock);
 }
 
 /* Return the Blueprint's defined extent in bars (not the 96-bar storage capacity). */
@@ -7256,13 +7264,19 @@ static void song_runtime_director_tick(void)
             return;
         }
     }
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE &&
-        (!clock.transport ||
-         clock.discontinuity != song_runtime_gesture.discontinuity)) {
-        song_runtime_cancel_active_gestures();
-        return;
+    {
+        unsigned i;
+        for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+            const song_gesture_runtime_t *gesture = &song_runtime_gestures[i];
+            if (gesture->state == SONG_GESTURE_RUNTIME_ACTIVE &&
+                (!clock.transport ||
+                 clock.discontinuity != gesture->discontinuity)) {
+                song_runtime_cancel_active_gestures();
+                return;
+            }
+        }
     }
-    song_runtime_gesture_ramp_update(&clock);
+    song_runtime_gesture_ramp_update_all(&clock);
     /* Continue lifecycle/restoration above, but do not make new Director
      * decisions after an acknowledged start could not be accounted for. */
     if (song_runtime_commit_fault)
@@ -7377,16 +7391,24 @@ static void song_runtime_director_tick(void)
     /* Section changes remain interruption boundaries for Fixed gestures.
      * Phrase and Section durations intentionally span them and terminate at
      * their own captured-duration boundary instead. */
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE &&
-        (!prepared.section_valid ||
-         (prepared.section.section_index != song_runtime_gesture.section_index &&
-          song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_FIXED))) {
-        song_runtime_cancel_active_gestures();
-        return;
-    }
-    if (song_runtime_gesture_duration_elapsed(&clock, &prepared)) {
-        song_runtime_cancel_active_gestures();
-        return;
+    {
+        unsigned i;
+        uint8_t cancelled = 0u;
+        for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+            song_gesture_runtime_t *gesture = &song_runtime_gestures[i];
+            if (gesture->state != SONG_GESTURE_RUNTIME_ACTIVE)
+                continue;
+            if (!prepared.section_valid ||
+                (prepared.section.section_index != gesture->section_index &&
+                 gesture->duration_mode == SONG_GESTURE_DURATION_FIXED) ||
+                song_runtime_gesture_record_duration_elapsed(
+                    gesture, &clock, &prepared)) {
+                song_runtime_cancel_active_gesture_record(gesture);
+                cancelled = 1u;
+            }
+        }
+        if (cancelled)
+            return;
     }
     /* Apply the latest pending Blueprint scene only after gesture restoration
        is clear. A busy morph or full command queue leaves it pending for retry. */
