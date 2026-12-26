@@ -1630,6 +1630,29 @@ song_runtime_gesture_pool_find_token(uint32_t token)
     return (song_gesture_runtime_t *)0;
 }
 
+/* Stage 12E-K: terminate only the committed runtime record named by token.
+ * Director budget/history were finalized at start acknowledgement and are not
+ * released here. A terminal record is reusable only after its own restore ack
+ * (or a confirmed no-restore terminal path) has been consumed. */
+static int song_runtime_terminate_gesture(uint32_t token,
+                                          uint32_t project_generation)
+{
+    song_gesture_runtime_t *gesture;
+
+    if (!token)
+        return 0;
+    gesture = song_runtime_gesture_pool_find_token(token);
+    if (!gesture || gesture->token != token ||
+        gesture->project_generation != project_generation ||
+        gesture->state != SONG_GESTURE_RUNTIME_RESTORING ||
+        gesture->audio_ack_id)
+        return 0;
+
+    memset(gesture, 0, sizeof *gesture);
+    gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+    return 1;
+}
+
 /* Resolve the audio-thread acknowledgement on the main loop. A queued command
  * becomes ACTIVE only after synth_set_param() has returned in drain(). If the
  * scheduler has already requested cancellation, the applied decision is committed
@@ -1664,9 +1687,17 @@ static int song_runtime_process_audio_ack(void)
     if (gesture && gesture->state == SONG_GESTURE_RUNTIME_RESTORING &&
         gesture->audio_ack_id) {
         uint32_t restore_id = gesture->audio_ack_id;
+        uint32_t restore_token = gesture->token;
+        uint32_t restore_generation = gesture->project_generation;
         if (skipped == restore_id) {
-            memset(gesture, 0, sizeof *gesture);
-            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+            /* The skipped acknowledgement is the terminal confirmation for
+             * this restore command; never clear a different/reused pool slot. */
+            gesture->audio_ack_id = 0u;
+            if (!song_runtime_terminate_gesture(restore_token,
+                                                restore_generation)) {
+                song_runtime_commit_fault = 1u;
+                return 0;
+            }
             return 1;
         }
         if (applied != restore_id)
@@ -1678,8 +1709,13 @@ static int song_runtime_process_audio_ack(void)
         if (gesture->owns_target)
             S.target[gesture->target_param_id] =
                 gesture->return_value;
-        memset(gesture, 0, sizeof *gesture);
-        gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+        /* Clear this command's ID only after its acknowledgement was consumed. */
+        gesture->audio_ack_id = 0u;
+        if (!song_runtime_terminate_gesture(restore_token,
+                                            restore_generation)) {
+            song_runtime_commit_fault = 1u;
+            return 0;
+        }
         return 1;
     }
 
@@ -6980,8 +7016,13 @@ static int song_runtime_restore_gesture_record(song_gesture_runtime_t *gesture)
         gesture->project_generation != song_runtime_generation ||
         !gesture->owns_target ||
         gesture->target_param_id >= NUM_PARAMS) {
-        memset(gesture, 0, sizeof *gesture);
-        gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+        /* No restore command is outstanding here. End only this exact runtime
+         * token; committed Director history and budget remain untouched. */
+        if (!song_runtime_terminate_gesture(
+                gesture->token, gesture->project_generation)) {
+            song_runtime_commit_fault = 1u;
+            return 0;
+        }
         return 1;
     }
 
