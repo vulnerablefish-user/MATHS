@@ -612,6 +612,30 @@ static void song_runtime_gesture_pool_reset(void)
     song_runtime_gesture_slot = 0u;
     song_runtime_gesture_next_slot = 0u;
 }
+/* Pool-wide ownership queries. These are deliberately independent of the
+ * rotating allocation cursor: a target remains owned by its actual record. */
+static song_gesture_runtime_t *
+song_runtime_gesture_pool_find_target(unsigned param_id)
+{
+    unsigned i;
+    if (param_id >= NUM_PARAMS)
+        return (song_gesture_runtime_t *)0;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+        song_gesture_runtime_t *gesture = &song_runtime_gestures[i];
+        if (gesture->state != SONG_GESTURE_RUNTIME_IDLE &&
+            gesture->owns_target &&
+            gesture->target_param_id == (uint8_t)param_id)
+            return gesture;
+    }
+    return (song_gesture_runtime_t *)0;
+}
+
+static int song_runtime_gesture_pool_has_owned_param(unsigned param_id)
+{
+    return song_runtime_gesture_pool_find_target(param_id) !=
+           (song_gesture_runtime_t *)0;
+}
+
 /* A post-application accounting failure is fail-closed: retain the Director
  * reservation and suppress further generated gestures until project reset. */
 static uint8_t song_runtime_commit_fault;
@@ -872,9 +896,7 @@ static void drain(void)                  /* audio interrupt, start of a block */
                     continue;
                 /* Automatic scene morphs preserve a generated gesture's
                  * owned target until its lifecycle releases that target. */
-                if (song_runtime_gesture.owns_target &&
-                    song_runtime_gesture.state != SONG_GESTURE_RUNTIME_IDLE &&
-                    song_runtime_gesture.target_param_id == (uint8_t)i)
+                if (song_runtime_gesture_pool_has_owned_param((unsigned)i))
                     continue;
                 S.target[i] = scene_buf[i];
                 if (g_param_meta[i].curve == CURVE_DISC)
@@ -1882,30 +1904,34 @@ static inline void song_runtime_claim_param(unsigned id)
         song_runtime_authored_erate.active = 0u;
     /* A successful player edit is authoritative immediately, including while a
      * temporary Song Mode gesture is waiting for its restoration path. */
-    if (id == song_runtime_gesture.target_param_id &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE) {
-        song_runtime_gesture.owns_target = 0u;
-        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
-    } else if (id == song_runtime_gesture.target_param_id &&
-               song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING) {
-        /* If restore is already queued, retain its ID until audio acknowledges
-         * it (or project cancellation invalidates it). FIFO then lets this
-         * accepted player edit take precedence without losing stale-command
-         * tracking. If no restore was queued yet, the player simply wins. */
-        song_runtime_gesture.owns_target = 0u;
-        if (!song_runtime_gesture.audio_ack_id) {
-            memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-            song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    {
+        song_gesture_runtime_t *gesture =
+            song_runtime_gesture_pool_find_target(id);
+        if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+            gesture->owns_target = 0u;
+            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+        } else if (gesture &&
+                   gesture->state == SONG_GESTURE_RUNTIME_RESTORING) {
+            /* If restore is already queued, retain its ID until audio
+             * acknowledges it. FIFO then lets this manual edit win. */
+            gesture->owns_target = 0u;
+            if (!gesture->audio_ack_id) {
+                memset(gesture, 0, sizeof *gesture);
+                gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+            }
         }
     }
     song_runtime_cancel_conflicting_pending();
     /* invalidate_queued() may have discovered an acknowledgement after
      * the first ownership check. The already-queued manual C_PARAM is
      * later in FIFO order, so relinquish the generated target now. */
-    if (id == song_runtime_gesture.target_param_id &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE) {
-        song_runtime_gesture.owns_target = 0u;
-        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    {
+        song_gesture_runtime_t *gesture =
+            song_runtime_gesture_pool_find_target(id);
+        if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+            gesture->owns_target = 0u;
+            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+        }
     }
 }
 
