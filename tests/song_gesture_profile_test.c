@@ -72,31 +72,73 @@ static void test_profiles_preserve_contextual_effects(void)
     assert(evolve->effects[2].direction == SONG_GESTURE_EFFECT_VARIABLE);
 }
 
-static void test_profile_lifecycle_settings(void)
+static void test_profile_lifecycle_and_role_settings(void)
 {
     unsigned i;
     const song_gesture_profile_t *filter =
         song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF);
+    const song_gesture_profile_t *reverb =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_REVERB_SEND);
+    const song_gesture_profile_t *lfo =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_LFO1_RATE);
+    const song_gesture_profile_t *density =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY);
 
-    assert(filter != 0);
+    assert(filter && reverb && lfo && density);
     assert(filter->transition == SONG_GESTURE_TRANSITION_GRADUAL);
     assert(filter->duration_mode == SONG_GESTURE_DURATION_FIXED);
     assert(filter->duration_bars == 4u);
     assert(filter->completion == SONG_GESTURE_COMPLETION_RESTORE);
-    assert(filter->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+
+    assert(reverb->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(reverb->duration_mode == SONG_GESTURE_DURATION_FIXED);
+    assert(reverb->duration_bars == 4u);
+    assert(reverb->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(reverb->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+    assert(reverb->role_mask == 0x00FFu);
+    assert(reverb->start_opportunity_mask ==
+        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY |
+         SONG_OPP_PHRASE_COMPLETED | SONG_OPP_SECTION_END_APPROACHING));
+
+    assert(lfo->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(lfo->duration_mode == SONG_GESTURE_DURATION_FIXED);
+    assert(lfo->duration_bars == 4u);
+    assert(lfo->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(lfo->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+    assert(lfo->role_mask == 0x00FFu);
+    assert(lfo->start_opportunity_mask ==
+        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY |
+         SONG_OPP_PHRASE_COMPLETED));
+
+    assert(density->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(density->duration_mode == SONG_GESTURE_DURATION_FIXED);
+    assert(density->duration_bars == 4u);
+    assert(density->completion == SONG_GESTURE_COMPLETION_SETTLE);
+    assert(density->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+    /* Roles: Establishment, Development, Build, Peak, Resolution.
+     * Intro, Breakdown and Outro are excluded as sparse-role contexts. */
+    assert(density->role_mask == 0x005Eu);
+    assert(density->start_opportunity_mask ==
+        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY |
+         SONG_OPP_PHRASE_COMPLETED));
 
     for (i = 0u; i < song_gesture_profile_count(); ++i) {
         const song_gesture_profile_t *profile = song_gesture_profile_at(i);
         assert(profile != 0);
-        if (profile->id != SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF)
-            assert(profile->transition == SONG_GESTURE_TRANSITION_INSTANT);
-        assert(profile->duration_mode == SONG_GESTURE_DURATION_FIXED);
-        assert(profile->duration_bars == 4u);
-        assert(profile->completion == SONG_GESTURE_COMPLETION_RESTORE);
-        assert(profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
         assert(profile->minimum_spacing_bars == 0u);
-        assert(profile->role_mask == 0x00FFu);
+        assert(profile->role_mask != 0u);
         assert(profile->start_opportunity_mask != 0u);
+        if (profile->id != SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF &&
+            profile->id != SONG_GESTURE_PROFILE_ID_REVERB_SEND &&
+            profile->id != SONG_GESTURE_PROFILE_ID_LFO1_RATE &&
+            profile->id != SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY) {
+            assert(profile->transition == SONG_GESTURE_TRANSITION_INSTANT);
+            assert(profile->duration_mode == SONG_GESTURE_DURATION_FIXED);
+            assert(profile->duration_bars == 4u);
+            assert(profile->completion == SONG_GESTURE_COMPLETION_RESTORE);
+            assert(profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+            assert(profile->role_mask == 0x00FFu);
+        }
     }
 }
 
@@ -182,7 +224,7 @@ int main(void)
 {
     test_catalogue_shape_and_lookup();
     test_profiles_preserve_contextual_effects();
-    test_profile_lifecycle_settings();
+    test_profile_lifecycle_and_role_settings();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
