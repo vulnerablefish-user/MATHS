@@ -103,3 +103,90 @@ int song_scheduler_finish(song_scheduler_t *s, uint32_t token)
     scheduler_clear(s, (unsigned)sizeof *s);
     return 1;
 }
+
+/* Stage 12E-I-A6: pool operations are token-addressed. A result is returned
+ * per slot by update so simultaneous opportunities cannot overwrite each
+ * other's start/cancel notification. */
+static song_scheduler_t *pool_find_token(song_scheduler_pool_t *pool,
+                                         uint32_t token)
+{
+    unsigned i;
+    if (!pool || !token) return (song_scheduler_t *)0;
+    for (i = 0u; i < SONG_SCHEDULER_POOL_CAPACITY; ++i) {
+        song_scheduler_t *s = &pool->slots[i];
+        if (s->pending && s->reservation_token == token)
+            return s;
+    }
+    return (song_scheduler_t *)0;
+}
+
+void song_scheduler_pool_init(song_scheduler_pool_t *pool)
+{
+    unsigned i;
+    if (!pool) return;
+    for (i = 0u; i < SONG_SCHEDULER_POOL_CAPACITY; ++i)
+        song_scheduler_init(&pool->slots[i]);
+}
+
+unsigned song_scheduler_pool_pending_count(const song_scheduler_pool_t *pool)
+{
+    unsigned i, count = 0u;
+    if (!pool) return 0u;
+    for (i = 0u; i < SONG_SCHEDULER_POOL_CAPACITY; ++i)
+        if (pool->slots[i].pending) ++count;
+    return count;
+}
+
+int song_scheduler_pool_accept(song_scheduler_pool_t *pool,
+                               const song_scheduler_decision_t *decision,
+                               const song_scheduler_context_t *context,
+                               const song_grid_result_t *grid,
+                               song_scheduler_result_t *result)
+{
+    unsigned i;
+    if (result) result_clear(result);
+    if (!pool || !decision || !decision->reservation_token ||
+        pool_find_token(pool, decision->reservation_token))
+        return 0;
+    for (i = 0u; i < SONG_SCHEDULER_POOL_CAPACITY; ++i) {
+        if (!pool->slots[i].pending)
+            return song_scheduler_accept(&pool->slots[i], decision,
+                                         context, grid, result);
+    }
+    if (result) result_clear(result);
+    return 0;
+}
+
+int song_scheduler_pool_update(song_scheduler_pool_t *pool,
+                               const song_scheduler_context_t *context,
+                               const song_grid_result_t *grid,
+                               song_scheduler_result_t results[SONG_SCHEDULER_POOL_CAPACITY])
+{
+    unsigned i;
+    if (!pool || !context || !results) return 0;
+    for (i = 0u; i < SONG_SCHEDULER_POOL_CAPACITY; ++i)
+        if (!song_scheduler_update(&pool->slots[i], context, grid, &results[i]))
+            return 0;
+    return 1;
+}
+
+int song_scheduler_pool_cancel(song_scheduler_pool_t *pool, uint32_t token,
+                               song_scheduler_result_t *result)
+{
+    song_scheduler_t *s;
+    if (result) result_clear(result);
+    s = pool_find_token(pool, token);
+    return s ? song_scheduler_cancel(s, result) : 0;
+}
+
+int song_scheduler_pool_cancel_confirm(song_scheduler_pool_t *pool, uint32_t token)
+{
+    song_scheduler_t *s = pool_find_token(pool, token);
+    return s ? song_scheduler_cancel_confirm(s, token) : 0;
+}
+
+int song_scheduler_pool_finish(song_scheduler_pool_t *pool, uint32_t token)
+{
+    song_scheduler_t *s = pool_find_token(pool, token);
+    return s ? song_scheduler_finish(s, token) : 0;
+}
