@@ -1994,17 +1994,21 @@ static inline void song_runtime_claim_param(unsigned id)
         song_gesture_runtime_t *gesture =
             song_runtime_gesture_pool_find_target(id);
         if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+            uint32_t token = gesture->token;
+            uint32_t generation = gesture->project_generation;
             gesture->owns_target = 0u;
-            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+            gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
+            if (!song_runtime_terminate_gesture(token, generation))
+                song_runtime_commit_fault = 1u;
         } else if (gesture &&
                    gesture->state == SONG_GESTURE_RUNTIME_RESTORING) {
             /* If restore is already queued, retain its ID until audio
              * acknowledges it. FIFO then lets this manual edit win. */
             gesture->owns_target = 0u;
-            if (!gesture->audio_ack_id) {
-                memset(gesture, 0, sizeof *gesture);
-                gesture->state = SONG_GESTURE_RUNTIME_IDLE;
-            }
+            if (!gesture->audio_ack_id &&
+                !song_runtime_terminate_gesture(
+                    gesture->token, gesture->project_generation))
+                song_runtime_commit_fault = 1u;
         }
     }
     song_runtime_cancel_conflicting_pending();
@@ -2015,8 +2019,12 @@ static inline void song_runtime_claim_param(unsigned id)
         song_gesture_runtime_t *gesture =
             song_runtime_gesture_pool_find_target(id);
         if (gesture && gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+            uint32_t token = gesture->token;
+            uint32_t generation = gesture->project_generation;
             gesture->owns_target = 0u;
-            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+            gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
+            if (!song_runtime_terminate_gesture(token, generation))
+                song_runtime_commit_fault = 1u;
         }
     }
 }
