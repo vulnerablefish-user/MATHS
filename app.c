@@ -1566,6 +1566,38 @@ static uint8_t slot_inventory_classify(int slot)
     return SLOT_INVALID;
 }
 
+/* Pool lookup by the command's unique audio acknowledgement ID. */
+static song_gesture_runtime_t *
+song_runtime_gesture_pool_find_ack(uint32_t ack_id)
+{
+    unsigned i;
+    if (!ack_id)
+        return (song_gesture_runtime_t *)0;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+        song_gesture_runtime_t *gesture = &song_runtime_gestures[i];
+        if (gesture->state != SONG_GESTURE_RUNTIME_IDLE &&
+            gesture->audio_ack_id == ack_id)
+            return gesture;
+    }
+    return (song_gesture_runtime_t *)0;
+}
+
+/* Reservation tokens identify queued work before its audio command is applied. */
+static song_gesture_runtime_t *
+song_runtime_gesture_pool_find_token(uint32_t token)
+{
+    unsigned i;
+    if (!token)
+        return (song_gesture_runtime_t *)0;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+        song_gesture_runtime_t *gesture = &song_runtime_gestures[i];
+        if (gesture->state != SONG_GESTURE_RUNTIME_IDLE &&
+            gesture->token == token)
+            return gesture;
+    }
+    return (song_gesture_runtime_t *)0;
+}
+
 /* Resolve the audio-thread acknowledgement on the main loop. A queued command
  * becomes ACTIVE only after synth_set_param() has returned in drain(). If the
  * scheduler has already requested cancellation, the applied decision is committed
@@ -1575,6 +1607,7 @@ static int song_runtime_process_audio_ack(void)
     uint32_t applied, token, applied_bar, applied_discontinuity;
     float applied_tau;
     int completed;
+    song_gesture_runtime_t *gesture;
 
     uint32_t skipped;
     plat_irq_lock();
@@ -1590,14 +1623,18 @@ static int song_runtime_process_audio_ack(void)
     }
     plat_irq_unlock();
 
+    gesture = song_runtime_gesture_pool_find_ack(skipped);
+    if (!gesture)
+        gesture = song_runtime_gesture_pool_find_ack(applied);
+
     /* A cancelled restoration is acknowledged separately from a gesture start:
      * it owns no Director or scheduler reservation and must never become ACTIVE. */
-    if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_RESTORING &&
-        song_runtime_gesture.audio_ack_id) {
-        uint32_t restore_id = song_runtime_gesture.audio_ack_id;
+    if (gesture && gesture->state == SONG_GESTURE_RUNTIME_RESTORING &&
+        gesture->audio_ack_id) {
+        uint32_t restore_id = gesture->audio_ack_id;
         if (skipped == restore_id) {
-            memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-            song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+            memset(gesture, 0, sizeof *gesture);
+            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
             return 1;
         }
         if (applied != restore_id)
@@ -1606,21 +1643,21 @@ static int song_runtime_process_audio_ack(void)
         if (song_audio_ack_applied_id == restore_id)
             song_audio_ack_applied_id = 0u;
         plat_irq_unlock();
-        if (song_runtime_gesture.owns_target)
-            S.target[song_runtime_gesture.target_param_id] =
-                song_runtime_gesture.return_value;
-        memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-        song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+        if (gesture->owns_target)
+            S.target[gesture->target_param_id] =
+                gesture->return_value;
+        memset(gesture, 0, sizeof *gesture);
+        gesture->state = SONG_GESTURE_RUNTIME_IDLE;
         return 1;
     }
 
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_QUEUED ||
-        !song_runtime_gesture.audio_ack_id)
+    if (!gesture || gesture->state != SONG_GESTURE_RUNTIME_QUEUED ||
+        !gesture->audio_ack_id)
         return 0;
-    if (applied != song_runtime_gesture.audio_ack_id)
+    if (applied != gesture->audio_ack_id)
         return 0;
 
-    token = song_runtime_gesture.token;
+    token = gesture->token;
     if (!token)
         return 0;
 
@@ -1650,20 +1687,20 @@ static int song_runtime_process_audio_ack(void)
     plat_irq_unlock();
     /* The start acknowledgement has been consumed. Clear its ID so a later
      * RESTORING transition can queue and track a distinct restore command. */
-    song_runtime_gesture.audio_ack_id = 0u;
+    gesture->audio_ack_id = 0u;
     /* The lifetime begins at the audio-thread application boundary, not when
      * the main loop reserved or queued the command. */
-    song_runtime_gesture.start_bar = applied_bar;
-    song_runtime_gesture.start_tau = applied_tau;
-    song_runtime_gesture.discontinuity = applied_discontinuity;
+    gesture->start_bar = applied_bar;
+    gesture->start_tau = applied_tau;
+    gesture->discontinuity = applied_discontinuity;
     /* Anchor Phrase duration to the phrase instance containing the actual
      * audio-application bar, not the earlier scheduler reservation. */
-    song_runtime_gesture.phrase_serial =
+    gesture->phrase_serial =
         song_runtime_director.opportunity_detector.phrase_serial;
-    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_PHRASE) {
-        song_runtime_gesture.duration_bars =
+    if (gesture->duration_mode == SONG_GESTURE_DURATION_PHRASE) {
+        gesture->duration_bars =
             song_phrase_length(pint(&S, P_RH_PHRASE));
-    } else if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_SECTION) {
+    } else if (gesture->duration_mode == SONG_GESTURE_DURATION_SECTION) {
         /* The queued scheduler section may no longer contain the bar at which
          * the audio thread actually applied the gesture. Resolve the section
          * from the acknowledged bar in the project's local timeline. */
@@ -1678,8 +1715,8 @@ static int song_runtime_process_audio_ack(void)
             if (candidate->length_bars &&
                 local_bar >= (uint32_t)candidate->start_bar &&
                 local_bar < section_end) {
-                song_runtime_gesture.section_index = (uint8_t)section;
-                song_runtime_gesture.duration_bars = candidate->length_bars;
+                gesture->section_index = (uint8_t)section;
+                gesture->duration_bars = candidate->length_bars;
                 found = 1u;
                 break;
             }
@@ -1687,17 +1724,17 @@ static int song_runtime_process_audio_ack(void)
         if (!found) {
             /* Fail closed: the duration check will request restoration rather
              * than leave a Section gesture active with an unknown lifetime. */
-            song_runtime_gesture.section_index = 0xFFu;
-            song_runtime_gesture.duration_bars = 0u;
+            gesture->section_index = 0xFFu;
+            gesture->duration_bars = 0u;
         }
     }
-    song_runtime_gesture.owns_target = 1u;
-    song_runtime_gesture.ramp_step = 0u;
-    song_runtime_gesture.ramp_start_bar = applied_bar;
-    song_runtime_gesture.ramp_start_tau = applied_tau;
-    song_runtime_gesture.ramp_start_value = song_runtime_gesture.return_value;
+    gesture->owns_target = 1u;
+    gesture->ramp_step = 0u;
+    gesture->ramp_start_bar = applied_bar;
+    gesture->ramp_start_tau = applied_tau;
+    gesture->ramp_start_value = gesture->return_value;
     BARRIER(); /* publish target ownership before the audio-side scene guard */
-    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_ACTIVE;
+    gesture->state = SONG_GESTURE_RUNTIME_ACTIVE;
     return 1;
 }
 
@@ -1706,15 +1743,17 @@ static int song_runtime_process_audio_ack(void)
 static int song_runtime_invalidate_queued(uint32_t token)
 {
     uint32_t applied, ack_id;
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_QUEUED ||
-        song_runtime_gesture.token != token)
+    song_gesture_runtime_t *gesture =
+        song_runtime_gesture_pool_find_token(token);
+    if (!gesture || gesture->state != SONG_GESTURE_RUNTIME_QUEUED)
         return 1;
 
     (void)song_runtime_process_audio_ack();
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_QUEUED)
+    gesture = song_runtime_gesture_pool_find_token(token);
+    if (!gesture || gesture->state != SONG_GESTURE_RUNTIME_QUEUED)
         return 0; /* It was applied; acknowledgement processing owns the commit. */
 
-    ack_id = song_runtime_gesture.audio_ack_id;
+    ack_id = gesture->audio_ack_id;
     plat_irq_lock();
     applied = song_audio_ack_applied_id;
     if (applied != ack_id) {
@@ -1726,8 +1765,8 @@ static int song_runtime_invalidate_queued(uint32_t token)
         (void)song_runtime_process_audio_ack();
         return 0;
     }
-    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
-    song_runtime_gesture.audio_ack_id = 0u;
+    gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+    gesture->audio_ack_id = 0u;
     return 1;
 }
 
@@ -1736,29 +1775,14 @@ static int song_runtime_invalidate_queued(uint32_t token)
  * tick can queue it. If queued, let drain() apply it and wait for its ack. */
 static int song_runtime_cancel_restoration(void)
 {
-    uint32_t ack_id, applied;
-
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING)
-        return 1;
+    unsigned i;
     (void)song_runtime_process_audio_ack();
-    if (song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING)
-        return 1;
-
-    ack_id = song_runtime_gesture.audio_ack_id;
-    if (!ack_id)
-        return 0;
-
-    plat_irq_lock();
-    applied = song_audio_ack_applied_id;
-    plat_irq_unlock();
-    if (applied == ack_id) {
-        (void)song_runtime_process_audio_ack();
-        return song_runtime_gesture.state != SONG_GESTURE_RUNTIME_RESTORING;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+        const song_gesture_runtime_t *gesture = &song_runtime_gestures[i];
+        if (gesture->state == SONG_GESTURE_RUNTIME_RESTORING)
+            return 0;
     }
-
-    /* Do not invalidate the command or clear RESTORING. Project activation or
-       disarm will be retried after the audio thread acknowledges this restore. */
-    return 0;
+    return 1;
 }
 
 /* Cancel the single outstanding scheduler reservation before changing project identity.
