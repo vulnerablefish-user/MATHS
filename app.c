@@ -560,6 +560,7 @@ typedef enum {
 typedef struct {
     uint32_t token;             /* Director/scheduler reservation token */
     uint32_t audio_ack_id;      /* independent audio-command correlation ID */
+    uint32_t prerequisite_token;/* ACTIVE reservation required by DEPENDENT */
     uint32_t project_generation;
     uint32_t start_bar;
     uint32_t discontinuity;
@@ -6529,6 +6530,14 @@ static int song_runtime_interaction_pair_allowed(
         right_param >= (unsigned)NUM_PARAMS || left_param == right_param)
         return 0;
 
+    /* Dependent relationships are admitted separately against one exact,
+     * acknowledged prerequisite token. They are never generic pairings. */
+    if (left->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
+        right->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
+        left->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY ||
+        right->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY)
+        return 0;
+
     /* Exclusive reserves the whole autonomous gesture domain. */
     if (left->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE ||
         right->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE)
@@ -6537,14 +6546,27 @@ static int song_runtime_interaction_pair_allowed(
     /* The current executor applies one validated, non-structural C_PARAM
      * target per gesture. Distinct exact targets are its complete operational
      * footprint; shared-target composition is deliberately not supported. */
-    if (left->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE &&
-        right->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE)
-        return 1;
+    return left->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE &&
+           right->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE;
+}
 
-    /* Dependent needs an explicit prerequisite identity; Complementary
-     * needs an explicit coordinated-pair identity. Neither exists in the
-     * current profile/runtime payload, so both remain safely disabled. */
-    return 0;
+static uint32_t song_runtime_find_active_prerequisite(
+    const song_gesture_profile_t *profile)
+{
+    unsigned i;
+    if (!profile ||
+        profile->interaction != SONG_GESTURE_INTERACTION_DEPENDENT ||
+        !profile->prerequisite_profile_id)
+        return 0u;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+        const song_gesture_runtime_t *other = &song_runtime_gestures[i];
+        if (other->state == SONG_GESTURE_RUNTIME_ACTIVE &&
+            other->candidate_id == profile->prerequisite_profile_id &&
+            other->project_generation == song_runtime_generation &&
+            other->owns_target)
+            return other->token;
+    }
+    return 0u;
 }
 
 static int song_runtime_interaction_admit(
@@ -6552,6 +6574,8 @@ static int song_runtime_interaction_admit(
     int check_authored)
 {
     const song_gesture_profile_t *profile;
+    uint32_t prerequisite_token = 0u;
+    song_gesture_runtime_t *own_record;
     unsigned i;
 
     if (!token || !pending || pending->token != token ||
@@ -6559,16 +6583,27 @@ static int song_runtime_interaction_admit(
         return 0;
     profile = song_gesture_profile_get(pending->candidate_id);
     if (!profile || !song_gesture_profile_validate(profile) ||
-        (profile->interaction != SONG_GESTURE_INTERACTION_EXCLUSIVE &&
-         profile->interaction != SONG_GESTURE_INTERACTION_COMPATIBLE) ||
+        profile->interaction == SONG_GESTURE_INTERACTION_UNSET ||
+        profile->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY ||
         song_runtime_has_param((unsigned)pending->target_param_id))
         return 0;
     if (check_authored && song_runtime_authored_executor_has_param(
             (unsigned)pending->target_param_id))
         return 0;
 
+    own_record = song_runtime_gesture_pool_find_token(token);
+    if (profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT) {
+        prerequisite_token = song_runtime_find_active_prerequisite(profile);
+        if (!prerequisite_token)
+            return 0;
+        if (own_record && own_record->prerequisite_token &&
+            own_record->prerequisite_token != prerequisite_token)
+            return 0;
+    }
+
     /* Active, queued, READY and restoring records all retain their policy
-     * footprint. A restoring record blocks admission until its ack clears. */
+     * footprint. A restoring record blocks admission until its ack clears.
+     * A dependent may coexist with exactly its acknowledged prerequisite. */
     for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
         const song_gesture_runtime_t *other = &song_runtime_gestures[i];
         const song_gesture_profile_t *other_profile;
@@ -6577,14 +6612,26 @@ static int song_runtime_interaction_admit(
         if (other->state == SONG_GESTURE_RUNTIME_RESTORING ||
             other->target_param_id >= NUM_PARAMS)
             return 0;
+        if (profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT) {
+            if (other->token != prerequisite_token ||
+                other->state != SONG_GESTURE_RUNTIME_ACTIVE ||
+                other->candidate_id != profile->prerequisite_profile_id ||
+                other->target_param_id == pending->target_param_id)
+                return 0;
+            continue;
+        }
+        /* Once a dependent is present, it owns the relationship exclusively:
+         * no unrelated generated gesture may enter alongside it. */
         other_profile = song_gesture_profile_get(other->candidate_id);
-        if (!song_runtime_interaction_pair_allowed(
+        if (!other_profile ||
+            other_profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
+            !song_runtime_interaction_pair_allowed(
                 profile, (unsigned)pending->target_param_id,
                 other_profile, (unsigned)other->target_param_id))
             return 0;
     }
 
-    /* Also inspect reservations that have not reached scheduler READY yet. */
+    /* A dependent cannot be paired with another unstarted reservation. */
     for (i = 0u; i < SONG_BUDGET_MAX_RESERVATIONS; ++i) {
         const song_gesture_pending_decision_t *other =
             &song_runtime_director.pending[i];
@@ -6594,7 +6641,10 @@ static int song_runtime_interaction_admit(
         if (!song_runtime_param_target_valid(other))
             return 0;
         other_profile = song_gesture_profile_get(other->candidate_id);
-        if (!song_runtime_interaction_pair_allowed(
+        if (profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
+            !other_profile ||
+            other_profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
+            !song_runtime_interaction_pair_allowed(
                 profile, (unsigned)pending->target_param_id,
                 other_profile, (unsigned)other->target_param_id))
             return 0;
@@ -6644,6 +6694,12 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_runtime_interaction_admit(token, &pending, 1)) {
         memset(gesture, 0, sizeof *gesture);
         gesture->token = token;
+        gesture->prerequisite_token =
+            profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ?
+                song_runtime_find_active_prerequisite(profile) : 0u;
+        if (profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT &&
+            !gesture->prerequisite_token)
+            goto song_runtime_gesture_reject;
         gesture->project_generation = song_runtime_generation;
         gesture->phrase_serial = scheduler->phrase_serial;
         gesture->candidate_id = pending.candidate_id;
@@ -6731,6 +6787,66 @@ static int song_runtime_cancel_ready_gesture(uint32_t token)
 
     memset(gesture, 0, sizeof *gesture);
     gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+    return 1;
+}
+
+
+/* A dependent's prerequisite is valid only while that exact reservation
+ * remains ACTIVE. Loss of the prerequisite cancels pending work or begins the
+ * dependent's ordinary acknowledged restoration; it never substitutes a
+ * later activation of the same catalogue profile. */
+static int song_runtime_cancel_dependents_without_prerequisite(void)
+{
+    unsigned i;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+        song_gesture_runtime_t *gesture = &song_runtime_gestures[i];
+        const song_gesture_profile_t *profile;
+        song_gesture_runtime_t *prerequisite;
+        uint32_t token;
+        song_scheduler_result_t result;
+
+        if (gesture->state == SONG_GESTURE_RUNTIME_IDLE)
+            continue;
+        profile = song_gesture_profile_get(gesture->candidate_id);
+        if (!profile ||
+            profile->interaction != SONG_GESTURE_INTERACTION_DEPENDENT)
+            continue;
+        prerequisite = song_runtime_gesture_pool_find_token(
+            gesture->prerequisite_token);
+        if (gesture->prerequisite_token && prerequisite &&
+            prerequisite->state == SONG_GESTURE_RUNTIME_ACTIVE &&
+            prerequisite->candidate_id == profile->prerequisite_profile_id &&
+            prerequisite->project_generation == gesture->project_generation)
+            continue;
+
+        token = gesture->token;
+        if (gesture->state == SONG_GESTURE_RUNTIME_RESTORING)
+            continue;
+        if (gesture->state == SONG_GESTURE_RUNTIME_ACTIVE) {
+            gesture->state = SONG_GESTURE_RUNTIME_RESTORING;
+            continue;
+        }
+        if (gesture->state == SONG_GESTURE_RUNTIME_READY) {
+            if (!song_runtime_cancel_ready_gesture(token))
+                return 0;
+            continue;
+        }
+        if (gesture->state == SONG_GESTURE_RUNTIME_QUEUED) {
+            /* Match the established cancellation order: first invalidate a
+             * command that has not reached audio, then release both owners. */
+            if (!song_runtime_invalidate_queued(token))
+                return 0; /* Audio applied it; retry as ACTIVE on the next tick. */
+            if (!song_scheduler_pool_cancel(&song_runtime_scheduler_pool,
+                    token, &result) || !result.cancelled ||
+                result.cancel_token != token)
+                return 0;
+            if (!song_gesture_director_cancel(&song_runtime_director, token))
+                return 0;
+            if (!song_scheduler_pool_cancel_confirm(
+                    &song_runtime_scheduler_pool, token))
+                return 0;
+        }
+    }
     return 1;
 }
 
@@ -7340,6 +7456,8 @@ static void song_runtime_director_tick(void)
      * the ordinary armed-project guard, so cancellation cannot strand it. */
     if (song_runtime_gesture_pool_find_state(
             SONG_GESTURE_RUNTIME_RESTORING) != (song_gesture_runtime_t *)0) {
+        if (!song_runtime_cancel_dependents_without_prerequisite())
+            return;
         (void)song_runtime_restore_next_gesture();
         return;
     }
@@ -7348,6 +7466,8 @@ static void song_runtime_director_tick(void)
         return;
 
     (void)song_runtime_process_audio_ack();
+    if (!song_runtime_cancel_dependents_without_prerequisite())
+        return;
     memset(&grid, 0, sizeof grid);
     memset(&input, 0, sizeof input);
     memset(&prepared, 0, sizeof prepared);
@@ -7619,8 +7739,11 @@ static void song_runtime_director_tick(void)
                 cancelled = 1u;
             }
         }
-        if (cancelled)
+        if (cancelled) {
+            if (!song_runtime_cancel_dependents_without_prerequisite())
+                return;
             return;
+        }
     }
     /* Apply the latest pending Blueprint scene only after gesture restoration
        is clear. A busy morph or full command queue leaves it pending for retry. */
