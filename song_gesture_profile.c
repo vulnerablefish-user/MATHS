@@ -185,6 +185,21 @@ int song_gesture_profile_validate(const song_gesture_profile_t *profile)
         profile->interaction > SONG_GESTURE_INTERACTION_COMPLEMENTARY)
         return 0;
 
+    /* Relationship metadata is explicit and policy-specific. Zero means that
+     * the profile does not declare that relationship. */
+    if (profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT) {
+        if (!profile->prerequisite_profile_id ||
+            profile->complementary_group_id)
+            return 0;
+    } else if (profile->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY) {
+        if (!profile->complementary_group_id ||
+            profile->prerequisite_profile_id)
+            return 0;
+    } else if (profile->prerequisite_profile_id ||
+               profile->complementary_group_id) {
+        return 0;
+    }
+
     if (profile->duration_mode == SONG_GESTURE_DURATION_FIXED) {
         if (!profile->duration_bars)
             return 0;
@@ -215,6 +230,26 @@ int song_gesture_profile_catalogue_validate(void)
             return 0;
         for (j = i + 1u; j < song_gesture_profile_array_count(); ++j) {
             if (profile->id == song_gesture_pilot_profiles[j].id)
+                return 0;
+        }
+        if (profile->interaction == SONG_GESTURE_INTERACTION_DEPENDENT) {
+            const song_gesture_profile_t *prerequisite =
+                song_gesture_profile_get(profile->prerequisite_profile_id);
+            if (!prerequisite || prerequisite->id == profile->id ||
+                !song_gesture_profile_validate(prerequisite) ||
+                prerequisite->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
+                prerequisite->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY)
+                return 0;
+        } else if (profile->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY) {
+            unsigned members = 0u;
+            for (j = 0u; j < song_gesture_profile_array_count(); ++j) {
+                if (song_gesture_pilot_profiles[j].interaction ==
+                        SONG_GESTURE_INTERACTION_COMPLEMENTARY &&
+                    song_gesture_pilot_profiles[j].complementary_group_id ==
+                        profile->complementary_group_id)
+                    ++members;
+            }
+            if (members < 2u)
                 return 0;
         }
     }

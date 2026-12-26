@@ -107,6 +107,8 @@ typedef struct {
     uint8_t completion;          /* pilot scaffold: RESTORE; revisit per profile */
     uint8_t interaction;         /* pilot scaffold: EXCLUSIVE; revisit per profile */
     uint8_t minimum_spacing_bars;/* zero delegates spacing to existing repeat policy */
+    uint8_t prerequisite_profile_id; /* required only by DEPENDENT */
+    uint8_t complementary_group_id;  /* required only by COMPLEMENTARY */
 } song_gesture_profile_t;
 
 /* Profiles are immutable firmware knowledge; lookup is on-demand and allocates
