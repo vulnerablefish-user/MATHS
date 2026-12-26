@@ -6517,6 +6517,99 @@ static int song_runtime_param_target_valid(
            !pending->targets.pulse_seed;
 }
 
+/* Stage 12E-J1: interaction-policy arbitration for the currently supported
+ * single-parameter gesture executor. Unknown relationship policies fail closed. */
+static int song_runtime_interaction_pair_allowed(
+    const song_gesture_profile_t *left, unsigned left_param,
+    const song_gesture_profile_t *right, unsigned right_param)
+{
+    if (!left || !right || !song_gesture_profile_validate(left) ||
+        !song_gesture_profile_validate(right) ||
+        left_param >= (unsigned)NUM_PARAMS ||
+        right_param >= (unsigned)NUM_PARAMS || left_param == right_param)
+        return 0;
+
+    /* Exclusive reserves the whole autonomous gesture domain. */
+    if (left->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE ||
+        right->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE)
+        return 0;
+
+    /* The current executor applies one validated, non-structural C_PARAM
+     * target per gesture. Distinct exact targets are its complete operational
+     * footprint; shared-target composition is deliberately not supported. */
+    if (left->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE &&
+        right->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE)
+        return 1;
+
+    /* Dependent needs an explicit prerequisite identity; Complementary
+     * needs an explicit coordinated-pair identity. Neither exists in the
+     * current profile/runtime payload, so both remain safely disabled. */
+    return 0;
+}
+
+static int song_runtime_interaction_admit(
+    uint32_t token, const song_gesture_pending_decision_t *pending,
+    int check_authored)
+{
+    const song_gesture_profile_t *profile;
+    unsigned i;
+
+    if (!token || !pending || pending->token != token ||
+        !song_runtime_param_target_valid(pending))
+        return 0;
+    profile = song_gesture_profile_get(pending->candidate_id);
+    if (!profile || !song_gesture_profile_validate(profile) ||
+        (profile->interaction != SONG_GESTURE_INTERACTION_EXCLUSIVE &&
+         profile->interaction != SONG_GESTURE_INTERACTION_COMPATIBLE) ||
+        song_runtime_has_param((unsigned)pending->target_param_id))
+        return 0;
+    if (check_authored && song_runtime_authored_executor_has_param(
+            (unsigned)pending->target_param_id))
+        return 0;
+
+    /* Active, queued, READY and restoring records all retain their policy
+     * footprint. A restoring record blocks admission until its ack clears. */
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i) {
+        const song_gesture_runtime_t *other = &song_runtime_gestures[i];
+        const song_gesture_profile_t *other_profile;
+        if (other->state == SONG_GESTURE_RUNTIME_IDLE || other->token == token)
+            continue;
+        if (other->state == SONG_GESTURE_RUNTIME_RESTORING ||
+            other->target_param_id >= NUM_PARAMS)
+            return 0;
+        other_profile = song_gesture_profile_get(other->candidate_id);
+        if (!song_runtime_interaction_pair_allowed(
+                profile, (unsigned)pending->target_param_id,
+                other_profile, (unsigned)other->target_param_id))
+            return 0;
+    }
+
+    /* Also inspect reservations that have not reached scheduler READY yet. */
+    for (i = 0u; i < SONG_BUDGET_MAX_RESERVATIONS; ++i) {
+        const song_gesture_pending_decision_t *other =
+            &song_runtime_director.pending[i];
+        const song_gesture_profile_t *other_profile;
+        if (!other->active || other->token == token)
+            continue;
+        if (!song_runtime_param_target_valid(other))
+            return 0;
+        other_profile = song_gesture_profile_get(other->candidate_id);
+        if (!song_runtime_interaction_pair_allowed(
+                profile, (unsigned)pending->target_param_id,
+                other_profile, (unsigned)other->target_param_id))
+            return 0;
+    }
+    return 1;
+}
+
+static int song_runtime_interaction_admit_token(uint32_t token, int check_authored)
+{
+    song_gesture_pending_decision_t pending;
+    return song_gesture_director_get_pending(
+               &song_runtime_director, token, &pending) &&
+           song_runtime_interaction_admit(token, &pending, check_authored);
+}
+
 /* Queue the validated action, but defer Director commit and scheduler finish
  * until the audio thread confirms that the parameter command was applied.
  * Queue rejection or failed validation releases both reservations. */
@@ -6545,12 +6638,10 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
          profile->duration_mode == SONG_GESTURE_DURATION_PHRASE ||
          profile->duration_mode == SONG_GESTURE_DURATION_SECTION) &&
         profile->completion == SONG_GESTURE_COMPLETION_RESTORE &&
-        profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE &&
         (gesture = song_runtime_gesture_pool_allocate()) != (song_gesture_runtime_t *)0 &&
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
-        song_runtime_param_target_valid(&pending) &&
-        !song_runtime_has_param((unsigned)pending.target_param_id)) {
+        song_runtime_interaction_admit(token, &pending, 1)) {
         memset(gesture, 0, sizeof *gesture);
         gesture->token = token;
         gesture->project_generation = song_runtime_generation;
@@ -6615,14 +6706,14 @@ static int song_runtime_dispatch_ready(void)
     song_gesture_runtime_t *gesture;
     uint32_t ack_id;
 
-    if (song_runtime_audio_command_busy() ||
-        song_runtime_gesture_pool_find_state(SONG_GESTURE_RUNTIME_ACTIVE))
+    if (song_runtime_audio_command_busy())
         return 0;
     gesture = song_runtime_gesture_pool_find_state(SONG_GESTURE_RUNTIME_READY);
     if (!gesture)
         return 0;
     if (!song_runtime_armed || gesture->project_generation != song_runtime_generation ||
-        !song_scheduler_pool_find_token(&song_runtime_scheduler_pool, gesture->token))
+        !song_scheduler_pool_find_token(&song_runtime_scheduler_pool, gesture->token) ||
+        !song_runtime_interaction_admit_token(gesture->token, 0))
         return 0;
 
     ack_id = ++song_audio_ack_next_id;
@@ -7555,6 +7646,13 @@ static void song_runtime_director_tick(void)
         return;
 
     if (decision.has_decision) {
+        /* Admission precedes scheduler reservation: rejected policies do not
+         * acquire an executable slot and never evict existing gestures. */
+        if (!song_runtime_interaction_admit_token(decision.reservation_token, 1)) {
+            (void)song_gesture_director_cancel(&song_runtime_director,
+                                               decision.reservation_token);
+            return;
+        }
         if (song_director_candidate_muted(&song_project_work, decision.candidate_id)) {
             /* Consume the opportunity and release the exact reservation. No fallback. */
             (void)song_gesture_director_cancel(&song_runtime_director,
