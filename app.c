@@ -551,6 +551,7 @@ static song_gesture_director_t song_runtime_director;
  * only a later audio-thread acknowledgement may advance that state. */
 typedef enum {
     SONG_GESTURE_RUNTIME_IDLE = 0,
+    SONG_GESTURE_RUNTIME_READY,
     SONG_GESTURE_RUNTIME_QUEUED,
     SONG_GESTURE_RUNTIME_ACTIVE,
     SONG_GESTURE_RUNTIME_RESTORING
@@ -1861,6 +1862,10 @@ static int song_runtime_cancel_pending(void)
             if (!song_scheduler_pool_cancel_confirm(
                     &song_runtime_scheduler_pool, result.cancel_token))
                 return 0;
+            if (gesture && gesture->state == SONG_GESTURE_RUNTIME_READY) {
+                memset(gesture, 0, sizeof *gesture);
+                gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+            }
         }
     }
     return song_scheduler_pool_pending_count(&song_runtime_scheduler_pool) == 0u;
@@ -1887,7 +1892,13 @@ static void song_runtime_cancel_conflicting_pending(void)
         return;
     if (!song_gesture_director_cancel(&song_runtime_director, token))
         return;
-    (void)song_scheduler_pool_cancel_confirm(&song_runtime_scheduler_pool, token);
+    if (!song_scheduler_pool_cancel_confirm(
+            &song_runtime_scheduler_pool, token))
+        return;
+    if (gesture && gesture->state == SONG_GESTURE_RUNTIME_READY) {
+        memset(gesture, 0, sizeof *gesture);
+        gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+    }
 }
 
 /* Generic indexed-bit helpers keep ownership claims bounded and allocation-free. */
@@ -6509,20 +6520,21 @@ static int song_runtime_param_target_valid(
 /* Queue the validated action, but defer Director commit and scheduler finish
  * until the audio thread confirms that the parameter command was applied.
  * Queue rejection or failed validation releases both reservations. */
+/* Capture a scheduler start notification in its own runtime record. The
+ * command is deliberately not submitted here: all READY records are retained
+ * until the shared tagged-audio channel is free. */
 static int song_runtime_execute_ready(const song_scheduler_result_t *result)
 {
     song_gesture_pending_decision_t pending;
     const song_gesture_profile_t *profile = 0;
     song_gesture_runtime_t *gesture = (song_gesture_runtime_t *)0;
     song_scheduler_t *scheduler = (song_scheduler_t *)0;
-    uint32_t token, ack_id;
-    int accepted = 0;
+    uint32_t token;
 
     if (!result || !result->start_ready)
         return 1;
     token = result->start_token;
     scheduler = song_scheduler_pool_find_token(&song_runtime_scheduler_pool, token);
-    /* Stage 12E-C pilot runtime: unsupported lifecycle modes fail closed. */
     if (result->candidate_id)
         profile = song_gesture_profile_get(result->candidate_id);
     if (token && scheduler && result->candidate_id && profile &&
@@ -6538,17 +6550,9 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
         song_runtime_param_target_valid(&pending) &&
-        !song_runtime_has_param((unsigned)pending.target_param_id) &&
-        song_audio_ack_invalidated_id == 0u) {
-        /* Reserve the runtime record before publishing q_w: the audio ISR may
-         * consume the command as soon as cmd() exposes it. */
-        ack_id = ++song_audio_ack_next_id;
-        if (!ack_id) ack_id = ++song_audio_ack_next_id;
-        song_audio_ack_applied_id = 0u;
-        song_audio_ack_skipped_id = 0u;
+        !song_runtime_has_param((unsigned)pending.target_param_id)) {
         memset(gesture, 0, sizeof *gesture);
         gesture->token = token;
-        gesture->audio_ack_id = ack_id;
         gesture->project_generation = song_runtime_generation;
         gesture->phrase_serial = scheduler->phrase_serial;
         gesture->candidate_id = pending.candidate_id;
@@ -6561,32 +6565,24 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
                 song_phrase_length(pint(&S, P_RH_PHRASE));
         else if (profile->duration_mode == SONG_GESTURE_DURATION_SECTION) {
             if (scheduler->section_index >= song_project_work.section_count ||
-                !song_project_work.sections[scheduler->section_index].length_bars) {
-                memset(gesture, 0, sizeof *gesture);
-                gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+                !song_project_work.sections[scheduler->section_index].length_bars)
                 goto song_runtime_gesture_reject;
-            }
             gesture->duration_bars =
                 song_project_work.sections[scheduler->section_index].length_bars;
         }
         gesture->transition = profile->transition;
         gesture->return_value = S.target[pending.target_param_id];
         gesture->target_value = pending.target_value;
-        gesture->state = SONG_GESTURE_RUNTIME_QUEUED;
-        /* A gradual gesture is first acknowledged at its captured start value.
-         * The main loop then advances it; the audio ISR never interpolates. */
-        accepted = cmd(C_PARAM, 0u, pending.target_param_id,
-                       profile->transition == SONG_GESTURE_TRANSITION_GRADUAL ?
-                           gesture->return_value : pending.target_value,
-                       ack_id);
-        if (!accepted) {
-            memset(gesture, 0, sizeof *gesture);
-            gesture->state = SONG_GESTURE_RUNTIME_IDLE;
-        }
+        gesture->state = SONG_GESTURE_RUNTIME_READY;
+        return 1;
     }
 
 song_runtime_gesture_reject:
-    if (!accepted) {
+    if (gesture) {
+        memset(gesture, 0, sizeof *gesture);
+        gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+    }
+    {
         song_scheduler_result_t cancel_result;
         if (!song_gesture_director_cancel(&song_runtime_director, token))
             return 0;
@@ -6597,8 +6593,60 @@ song_runtime_gesture_reject:
         return song_scheduler_pool_cancel_confirm(
             &song_runtime_scheduler_pool, token);
     }
-    /* Do not commit the Director or finish the reservation here. The audio
-     * thread's acknowledgement is the execution boundary for both operations. */
+}
+
+/* The tagged command/ack mailbox is global. Never submit a second start or
+ * restore while any runtime record still owns an acknowledgement ID. */
+static int song_runtime_audio_command_busy(void)
+{
+    unsigned i;
+    if (song_audio_ack_invalidated_id)
+        return 1;
+    for (i = 0u; i < SONG_GESTURE_RUNTIME_CAPACITY; ++i)
+        if (song_runtime_gestures[i].audio_ack_id)
+            return 1;
+    return 0;
+}
+
+/* Submit at most one waiting start. READY records remain persistent if another
+ * tagged command is outstanding or the ordinary command queue is full. */
+static int song_runtime_dispatch_ready(void)
+{
+    song_gesture_runtime_t *gesture;
+    uint32_t ack_id;
+
+    if (song_runtime_audio_command_busy() ||
+        song_runtime_gesture_pool_find_state(SONG_GESTURE_RUNTIME_ACTIVE))
+        return 0;
+    gesture = song_runtime_gesture_pool_find_state(SONG_GESTURE_RUNTIME_READY);
+    if (!gesture)
+        return 0;
+    if (!song_runtime_armed || gesture->project_generation != song_runtime_generation ||
+        !song_scheduler_pool_find_token(&song_runtime_scheduler_pool, gesture->token))
+        return 0;
+
+    ack_id = ++song_audio_ack_next_id;
+    if (!ack_id) ack_id = ++song_audio_ack_next_id;
+    plat_irq_lock();
+    song_audio_ack_applied_id = 0u;
+    song_audio_ack_skipped_id = 0u;
+    gesture->audio_ack_id = ack_id;
+    gesture->state = SONG_GESTURE_RUNTIME_QUEUED;
+    BARRIER();
+    plat_irq_unlock();
+
+    if (!cmd(C_PARAM, 0u, gesture->target_param_id,
+             gesture->transition == SONG_GESTURE_TRANSITION_GRADUAL ?
+                 gesture->return_value : gesture->target_value,
+             ack_id)) {
+        plat_irq_lock();
+        gesture->audio_ack_id = 0u;
+        gesture->state = SONG_GESTURE_RUNTIME_READY;
+        BARRIER();
+        plat_irq_unlock();
+        return 0;
+    }
+    /* Exactly one tagged command is now in flight. */
     return 1;
 }
 
@@ -6691,6 +6739,8 @@ static int song_runtime_restore_gesture_record(song_gesture_runtime_t *gesture)
         return 1;
     }
 
+    if (song_runtime_audio_command_busy())
+        return 0;
     id = gesture->target_param_id;
     ack_id = ++song_audio_ack_next_id;
     if (!ack_id) ack_id = ++song_audio_ack_next_id;
@@ -7458,36 +7508,41 @@ static void song_runtime_director_tick(void)
     scheduler_context.discontinuity = clock.discontinuity;
     scheduler_context.project_generation = song_runtime_generation;
 
-    /* Cancellation must be acknowledged by the Director before section
-     * bookkeeping can invalidate or replace its reservation. */
-    if (!song_scheduler_pool_update_slot(&song_runtime_scheduler_pool, 0u,
-                                          &scheduler_context, &grid,
-                                          &scheduler_result))
-        return;
-    if (scheduler_result.cancelled) {
-        song_gesture_runtime_t *gesture;
-        (void)song_runtime_process_audio_ack();
-        if (!song_scheduler_pool_pending_count(&song_runtime_scheduler_pool))
-            return;
-        gesture = song_runtime_gesture_pool_find_token(
-            scheduler_result.cancel_token);
-        if (gesture && gesture->state == SONG_GESTURE_RUNTIME_QUEUED &&
-            !song_runtime_invalidate_queued(scheduler_result.cancel_token))
-            return;
-        if (!song_gesture_director_cancel(&song_runtime_director,
-                                          scheduler_result.cancel_token))
-            return;
-        if (!song_scheduler_pool_cancel_confirm(
-                &song_runtime_scheduler_pool, scheduler_result.cancel_token))
-            return;
+    /* Each scheduler slot owns an independent notification. Capture every
+     * READY result before moving on; no slot's one-shot notification is lost. */
+    {
+        unsigned slot;
+        for (slot = 0u; slot < SONG_SCHEDULER_POOL_CAPACITY; ++slot) {
+            if (!song_scheduler_pool_update_slot(&song_runtime_scheduler_pool,
+                    slot, &scheduler_context, &grid, &scheduler_result))
+                return;
+            if (scheduler_result.cancelled) {
+                uint32_t cancel_token = scheduler_result.cancel_token;
+                song_gesture_runtime_t *gesture;
+                (void)song_runtime_process_audio_ack();
+                gesture = song_runtime_gesture_pool_find_token(cancel_token);
+                if (gesture && gesture->state == SONG_GESTURE_RUNTIME_QUEUED &&
+                    !song_runtime_invalidate_queued(cancel_token))
+                    return;
+                if (!song_gesture_director_cancel(&song_runtime_director,
+                                                  cancel_token))
+                    return;
+                if (!song_scheduler_pool_cancel_confirm(
+                        &song_runtime_scheduler_pool, cancel_token))
+                    return;
+                if (gesture && gesture->state == SONG_GESTURE_RUNTIME_READY) {
+                    memset(gesture, 0, sizeof *gesture);
+                    gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+                }
+            }
+            if (scheduler_result.start_ready &&
+                !song_runtime_execute_ready(&scheduler_result))
+                return;
+        }
     }
-    if (scheduler_result.start_ready) {
-        if (!song_runtime_execute_ready(&scheduler_result))
-            return;
-        /* This opportunity has been consumed. Do not evaluate and accept a
-         * second decision against the same grid observation. */
-        return;
-    }
+    /* A pending restore has priority (the early restore path above handles
+     * it); otherwise submit one READY start if the shared ack channel is free. */
+    (void)song_runtime_dispatch_ready();
 
     /* The provider synthesizes one descriptor on demand. Authored-event
        ownership is checked per candidate before it enters Director scoring. */
@@ -7509,10 +7564,10 @@ static void song_runtime_director_tick(void)
         scheduler_decision.valid = 1u;
         scheduler_decision.candidate_id = decision.candidate_id;
         scheduler_decision.reservation_token = decision.reservation_token;
-        /* Task 2 moves all ownership/lifecycle operations onto the pool while
-         * retaining one-at-a-time admission. Task 3 adds multi-READY dispatch. */
-        if (song_scheduler_pool_pending_count(&song_runtime_scheduler_pool) != 0u ||
-            !song_scheduler_pool_accept(&song_runtime_scheduler_pool,
+        /* The pool admits independent reservations. Any immediate start-ready
+         * notification is captured as READY and dispatched through the shared
+         * one-command audio channel on this or a later Director tick. */
+        if (!song_scheduler_pool_accept(&song_runtime_scheduler_pool,
                                         &scheduler_decision, &scheduler_context,
                                         &grid, &scheduler_result)) {
             (void)song_gesture_director_cancel(&song_runtime_director,
@@ -7521,6 +7576,7 @@ static void song_runtime_director_tick(void)
                    !song_runtime_execute_ready(&scheduler_result)) {
             return;
         }
+        (void)song_runtime_dispatch_ready();
     }
 }
 
