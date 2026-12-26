@@ -6699,6 +6699,41 @@ static int song_runtime_audio_command_busy(void)
     return 0;
 }
 
+/* A READY record has not submitted an audio command, so a late ownership
+ * conflict can be released without touching the acknowledgement channel.
+ * Keep the established scheduler -> Director -> scheduler-confirm ordering;
+ * retain the record if any step fails so the caller can retry safely. */
+static int song_runtime_cancel_ready_gesture(uint32_t token)
+{
+    song_gesture_pending_decision_t pending;
+    song_scheduler_result_t result;
+    song_gesture_runtime_t *gesture;
+    song_scheduler_t *scheduler;
+
+    if (!token)
+        return 0;
+    gesture = song_runtime_gesture_pool_find_token(token);
+    scheduler = song_scheduler_pool_find_token(&song_runtime_scheduler_pool, token);
+    if (!gesture || gesture->state != SONG_GESTURE_RUNTIME_READY ||
+        gesture->audio_ack_id || !scheduler ||
+        !song_gesture_director_get_pending(&song_runtime_director, token, &pending) ||
+        pending.token != token)
+        return 0;
+
+    if (!song_scheduler_pool_cancel(&song_runtime_scheduler_pool, token, &result) ||
+        !result.cancelled || result.cancel_token != token)
+        return 0;
+    if (!song_gesture_director_cancel(&song_runtime_director, token))
+        return 0;
+    if (!song_scheduler_pool_cancel_confirm(
+            &song_runtime_scheduler_pool, token))
+        return 0;
+
+    memset(gesture, 0, sizeof *gesture);
+    gesture->state = SONG_GESTURE_RUNTIME_IDLE;
+    return 1;
+}
+
 /* Submit at most one waiting start. READY records remain persistent if another
  * tagged command is outstanding or the ordinary command queue is full. */
 static int song_runtime_dispatch_ready(void)
@@ -6712,9 +6747,16 @@ static int song_runtime_dispatch_ready(void)
     if (!gesture)
         return 0;
     if (!song_runtime_armed || gesture->project_generation != song_runtime_generation ||
-        !song_scheduler_pool_find_token(&song_runtime_scheduler_pool, gesture->token) ||
-        !song_runtime_interaction_admit_token(gesture->token, 0))
+        !song_scheduler_pool_find_token(&song_runtime_scheduler_pool, gesture->token))
         return 0;
+
+    /* Authored events may have acquired this target after the reservation
+     * became READY. Revalidate both performer and authored ownership at the
+     * last safe point before submitting the tagged C_PARAM command. */
+    if (!song_runtime_interaction_admit_token(gesture->token, 1)) {
+        (void)song_runtime_cancel_ready_gesture(gesture->token);
+        return 0;
+    }
 
     ack_id = ++song_audio_ack_next_id;
     if (!ack_id) ack_id = ++song_audio_ack_next_id;
