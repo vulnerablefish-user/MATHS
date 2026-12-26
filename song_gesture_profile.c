@@ -14,7 +14,7 @@
 /* Stage 12E-C pilot scaffold only. Revisit each profile after hardware testing. */
 #define PILOT_LIFECYCLE \
     SONG_GESTURE_TRANSITION_INSTANT, SONG_GESTURE_DURATION_FIXED, 4u, \
-    SONG_GESTURE_COMPLETION_RESTORE, SONG_GESTURE_INTERACTION_EXCLUSIVE, 0u
+    SONG_GESTURE_COMPLETION_RESTORE, SONG_GESTURE_INTERACTION_EXCLUSIVE, 0u, 0u
 
 /* Objective order matches song_section_context_t: Energy, Tension, Density, Motion.
  * Role/opportunity masks are intentionally permissive for the first pilot. */

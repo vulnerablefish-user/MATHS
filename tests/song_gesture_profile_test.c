@@ -173,6 +173,6 @@ int main(void)
     test_pilot_lifecycle_scaffold_contract();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
-    puts("Song Gesture Profile 12E-C tests passed");
+    puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
     return 0;
 }

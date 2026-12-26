@@ -33,7 +33,7 @@ jobs:
             -o build/song_opportunity_detector_test
           build/song_opportunity_detector_test
 
-      - name: Run Song Gesture Profile 12E-C tests
+      - name: Run Song Gesture Profile 12E-C / 12E-J metadata tests
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I. \
             song_gesture_profile.c tests/song_gesture_profile_test.c \
