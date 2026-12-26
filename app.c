@@ -577,13 +577,41 @@ typedef struct {
     float ramp_start_value;
 } song_gesture_runtime_t;
 
-/* Stage 12E-D: reserve a bounded pool for the forthcoming multi-gesture
- * runtime. This is storage groundwork only: the compatibility alias keeps all
- * existing lifecycle code on slot zero until the multi-slot executor lands. */
+/* Stage 12E-I-A1: bounded runtime-record pool. The first pool slice retains
+ * the existing EXCLUSIVE / single-live-gesture policy, but allocates each new
+ * lifecycle from a distinct reusable record. Concurrent records are enabled
+ * only by a later interaction-policy slice. */
 #define SONG_GESTURE_RUNTIME_CAPACITY 8u
 static song_gesture_runtime_t song_runtime_gestures[SONG_GESTURE_RUNTIME_CAPACITY]
     __attribute__((section(".pool")));
-#define song_runtime_gesture (song_runtime_gestures[0])
+static uint8_t song_runtime_gesture_slot;
+static uint8_t song_runtime_gesture_next_slot;
+#define song_runtime_gesture (song_runtime_gestures[song_runtime_gesture_slot])
+
+/* The scheduler still admits only one generated gesture at a time in this
+ * conservative slice. Refuse allocation if any record is live, then rotate
+ * through the bounded pool so lifecycle code no longer aliases slot zero. */
+static int song_runtime_gesture_pool_allocate(void)
+{
+    unsigned offset;
+    for (offset = 0u; offset < SONG_GESTURE_RUNTIME_CAPACITY; ++offset) {
+        unsigned index = (unsigned)(song_runtime_gesture_next_slot + offset) %
+                         SONG_GESTURE_RUNTIME_CAPACITY;
+        if (song_runtime_gestures[index].state != SONG_GESTURE_RUNTIME_IDLE)
+            return 0;
+    }
+    song_runtime_gesture_slot = song_runtime_gesture_next_slot;
+    song_runtime_gesture_next_slot = (uint8_t)(
+        (song_runtime_gesture_slot + 1u) % SONG_GESTURE_RUNTIME_CAPACITY);
+    return 1;
+}
+
+static void song_runtime_gesture_pool_reset(void)
+{
+    memset(song_runtime_gestures, 0, sizeof song_runtime_gestures);
+    song_runtime_gesture_slot = 0u;
+    song_runtime_gesture_next_slot = 0u;
+}
 /* A post-application accounting failure is fail-closed: retain the Director
  * reservation and suppress further generated gestures until project reset. */
 static uint8_t song_runtime_commit_fault;
@@ -2007,8 +2035,7 @@ static void song_runtime_reset_components(void)
     memset(&song_runtime_authored_erate, 0, sizeof song_runtime_authored_erate);
     song_scheduler_init(&song_runtime_scheduler);
     song_gesture_director_init(&song_runtime_director);
-    memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
-    song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+    song_runtime_gesture_pool_reset();
     song_runtime_commit_fault = 0u;
     memset(&song_runtime_ownership, 0, sizeof song_runtime_ownership);
 }
@@ -6416,7 +6443,7 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
          profile->duration_mode == SONG_GESTURE_DURATION_SECTION) &&
         profile->completion == SONG_GESTURE_COMPLETION_RESTORE &&
         profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE &&
-        song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
+        song_runtime_gesture_pool_allocate() &&
         song_gesture_director_get_pending(&song_runtime_director, token, &pending) &&
         pending.candidate_id == result->candidate_id &&
         song_runtime_param_target_valid(&pending) &&
