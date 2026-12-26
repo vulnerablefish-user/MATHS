@@ -563,6 +563,7 @@ typedef struct {
     uint8_t candidate_id;
     uint8_t target_param_id;
     uint8_t section_index;
+    uint8_t duration_mode;
     uint8_t duration_bars;
     uint8_t transition;
     uint8_t ramp_step;
@@ -1621,6 +1622,41 @@ static int song_runtime_process_audio_ack(void)
     song_runtime_gesture.start_bar = applied_bar;
     song_runtime_gesture.start_tau = applied_tau;
     song_runtime_gesture.discontinuity = applied_discontinuity;
+    /* Anchor Phrase duration to the phrase instance containing the actual
+     * audio-application bar, not the earlier scheduler reservation. */
+    song_runtime_gesture.phrase_serial =
+        song_runtime_director.opportunity_detector.phrase_serial;
+    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_PHRASE) {
+        song_runtime_gesture.duration_bars =
+            song_phrase_length(pint(&S, P_RH_PHRASE));
+    } else if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_SECTION) {
+        /* The queued scheduler section may no longer contain the bar at which
+         * the audio thread actually applied the gesture. Resolve the section
+         * from the acknowledged bar in the project's local timeline. */
+        uint32_t local_bar = applied_bar - song_runtime_origin_bar;
+        unsigned section;
+        uint8_t found = 0u;
+        for (section = 0u; section < song_project_work.section_count; ++section) {
+            const song_project_section_t *candidate =
+                &song_project_work.sections[section];
+            uint32_t section_end = (uint32_t)candidate->start_bar +
+                                   (uint32_t)candidate->length_bars;
+            if (candidate->length_bars &&
+                local_bar >= (uint32_t)candidate->start_bar &&
+                local_bar < section_end) {
+                song_runtime_gesture.section_index = (uint8_t)section;
+                song_runtime_gesture.duration_bars = candidate->length_bars;
+                found = 1u;
+                break;
+            }
+        }
+        if (!found) {
+            /* Fail closed: the duration check will request restoration rather
+             * than leave a Section gesture active with an unknown lifetime. */
+            song_runtime_gesture.section_index = 0xFFu;
+            song_runtime_gesture.duration_bars = 0u;
+        }
+    }
     song_runtime_gesture.owns_target = 1u;
     song_runtime_gesture.ramp_step = 0u;
     song_runtime_gesture.ramp_start_bar = applied_bar;
@@ -6358,7 +6394,9 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_gesture_profile_validate(profile) &&
         (profile->transition == SONG_GESTURE_TRANSITION_INSTANT ||
          profile->transition == SONG_GESTURE_TRANSITION_GRADUAL) &&
-        profile->duration_mode == SONG_GESTURE_DURATION_FIXED &&
+        (profile->duration_mode == SONG_GESTURE_DURATION_FIXED ||
+         profile->duration_mode == SONG_GESTURE_DURATION_PHRASE ||
+         profile->duration_mode == SONG_GESTURE_DURATION_SECTION) &&
         profile->completion == SONG_GESTURE_COMPLETION_RESTORE &&
         profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE &&
         song_runtime_gesture.state == SONG_GESTURE_RUNTIME_IDLE &&
@@ -6381,7 +6419,21 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_runtime_gesture.candidate_id = pending.candidate_id;
         song_runtime_gesture.target_param_id = pending.target_param_id;
         song_runtime_gesture.section_index = song_runtime_scheduler.section_index;
+        song_runtime_gesture.duration_mode = profile->duration_mode;
         song_runtime_gesture.duration_bars = profile->duration_bars;
+        if (profile->duration_mode == SONG_GESTURE_DURATION_PHRASE)
+            song_runtime_gesture.duration_bars =
+                song_phrase_length(pint(&S, P_RH_PHRASE));
+        else if (profile->duration_mode == SONG_GESTURE_DURATION_SECTION) {
+            if (song_runtime_scheduler.section_index >= song_project_work.section_count ||
+                !song_project_work.sections[song_runtime_scheduler.section_index].length_bars) {
+                memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
+                song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
+                goto song_runtime_gesture_reject;
+            }
+            song_runtime_gesture.duration_bars =
+                song_project_work.sections[song_runtime_scheduler.section_index].length_bars;
+        }
         song_runtime_gesture.transition = profile->transition;
         song_runtime_gesture.return_value = S.target[pending.target_param_id];
         song_runtime_gesture.target_value = pending.target_value;
@@ -6398,6 +6450,7 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         }
     }
 
+song_runtime_gesture_reject:
     if (!accepted) {
         song_scheduler_result_t cancel_result;
         if (!song_gesture_director_cancel(&song_runtime_director, token))
@@ -6412,21 +6465,51 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
     return 1;
 }
 
-/* Stage 12E-C: the temporary gesture ends at its profile-defined fixed
- * duration after the audio thread applied it. A transport discontinuity is left to
- * the cancellation lifecycle (Stage 10F-D), not mistaken for elapsed duration. */
-static int song_runtime_gesture_duration_elapsed(const song_clock_snapshot_t *clock)
+/* Stage 12E-G: Fixed ends after its captured bar duration. Phrase and
+ * Section wait at least their captured lengths, then finish at the next
+ * corresponding structural boundary. Condition remains fail-closed. */
+static int song_runtime_gesture_duration_elapsed(
+    const song_clock_snapshot_t *clock,
+    const song_gesture_director_prepared_t *prepared)
 {
     uint32_t bars_elapsed;
+    int minimum_elapsed;
     if (!clock || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_ACTIVE ||
         !clock->transport ||
         song_runtime_gesture.project_generation != song_runtime_generation ||
         clock->discontinuity != song_runtime_gesture.discontinuity)
         return 0;
+    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_SECTION &&
+        (!song_runtime_gesture.duration_bars ||
+         song_runtime_gesture.section_index >= song_project_work.section_count))
+        return 1; /* invalid acknowledgement-time section: restore immediately */
     bars_elapsed = clock->bar - song_runtime_gesture.start_bar;
-    if (bars_elapsed > (uint32_t)song_runtime_gesture.duration_bars) return 1;
-    if (bars_elapsed < (uint32_t)song_runtime_gesture.duration_bars) return 0;
-    return clock->tau >= song_runtime_gesture.start_tau;
+    if (bars_elapsed > (uint32_t)song_runtime_gesture.duration_bars)
+        minimum_elapsed = 1;
+    else if (bars_elapsed < (uint32_t)song_runtime_gesture.duration_bars)
+        minimum_elapsed = 0;
+    else
+        minimum_elapsed = clock->tau >= song_runtime_gesture.start_tau;
+    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_FIXED)
+        return minimum_elapsed;
+    if (!prepared)
+        return 0;
+    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_PHRASE) {
+        if (prepared->phrase_serial != song_runtime_gesture.phrase_serial) {
+            /* Remember early boundaries too: if the minimum has not elapsed,
+             * wait for the following phrase boundary, not the middle of it. */
+            song_runtime_gesture.phrase_serial = prepared->phrase_serial;
+            return minimum_elapsed;
+        }
+        return 0;
+    }
+    if (!minimum_elapsed)
+        return 0;
+    if (song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_SECTION)
+        return prepared->section_valid &&
+               prepared->section.entered &&
+               prepared->section.section_index != song_runtime_gesture.section_index;
+    return 0;
 }
 
 /* Stage 10F-D: cancellation is a lifecycle transition, not restoration. Keep
@@ -7046,10 +7129,6 @@ static void song_runtime_director_tick(void)
         return;
     }
     song_runtime_gesture_ramp_update(&clock);
-    if (song_runtime_gesture_duration_elapsed(&clock)) {
-        song_runtime_cancel_active_gesture();
-        return;
-    }
     /* Continue lifecycle/restoration above, but do not make new Director
      * decisions after an acknowledged start could not be accounted for. */
     if (song_runtime_commit_fault)
@@ -7160,11 +7239,17 @@ static void song_runtime_director_tick(void)
         song_runtime_pending_scene = prepared.section.scene;
         song_runtime_scene_pending = 1u;
     }
-    /* A section exit or change ends the active gesture even if the global
-     * transport clock itself remains continuous. */
+    /* Section changes remain interruption boundaries for Fixed gestures.
+     * Phrase and Section durations intentionally span them and terminate at
+     * their own captured-duration boundary instead. */
     if (song_runtime_gesture.state == SONG_GESTURE_RUNTIME_ACTIVE &&
         (!prepared.section_valid ||
-         prepared.section.section_index != song_runtime_gesture.section_index)) {
+         (prepared.section.section_index != song_runtime_gesture.section_index &&
+          song_runtime_gesture.duration_mode == SONG_GESTURE_DURATION_FIXED))) {
+        song_runtime_cancel_active_gesture();
+        return;
+    }
+    if (song_runtime_gesture_duration_elapsed(&clock, &prepared)) {
         song_runtime_cancel_active_gesture();
         return;
     }
