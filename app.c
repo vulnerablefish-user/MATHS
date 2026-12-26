@@ -6533,9 +6533,7 @@ static int song_runtime_interaction_pair_allowed(
     /* Dependent relationships are admitted separately against one exact,
      * acknowledged prerequisite token. They are never generic pairings. */
     if (left->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
-        right->interaction == SONG_GESTURE_INTERACTION_DEPENDENT ||
-        left->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY ||
-        right->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY)
+        right->interaction == SONG_GESTURE_INTERACTION_DEPENDENT)
         return 0;
 
     /* Exclusive reserves the whole autonomous gesture domain. */
@@ -6584,7 +6582,6 @@ static int song_runtime_interaction_admit(
     profile = song_gesture_profile_get(pending->candidate_id);
     if (!profile || !song_gesture_profile_validate(profile) ||
         profile->interaction == SONG_GESTURE_INTERACTION_UNSET ||
-        profile->interaction == SONG_GESTURE_INTERACTION_COMPLEMENTARY ||
         song_runtime_has_param((unsigned)pending->target_param_id))
         return 0;
     if (check_authored && song_runtime_authored_executor_has_param(

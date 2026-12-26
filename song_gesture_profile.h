@@ -89,8 +89,7 @@ typedef enum {
     SONG_GESTURE_INTERACTION_UNSET = 0u,
     SONG_GESTURE_INTERACTION_COMPATIBLE = 1u,
     SONG_GESTURE_INTERACTION_EXCLUSIVE = 2u,
-    SONG_GESTURE_INTERACTION_DEPENDENT = 3u,
-    SONG_GESTURE_INTERACTION_COMPLEMENTARY = 4u
+    SONG_GESTURE_INTERACTION_DEPENDENT = 3u
 } song_gesture_interaction_t;
 
 typedef struct {
@@ -108,7 +107,6 @@ typedef struct {
     uint8_t interaction;         /* pilot scaffold: EXCLUSIVE; revisit per profile */
     uint8_t minimum_spacing_bars;/* zero delegates spacing to existing repeat policy */
     uint8_t prerequisite_profile_id; /* required only by DEPENDENT */
-    uint8_t complementary_group_id;  /* required only by COMPLEMENTARY */
 } song_gesture_profile_t;
 
 /* Profiles are immutable firmware knowledge; lookup is on-demand and allocates
