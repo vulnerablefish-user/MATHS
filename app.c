@@ -564,11 +564,16 @@ typedef struct {
     uint8_t target_param_id;
     uint8_t section_index;
     uint8_t duration_bars;
+    uint8_t transition;
+    uint8_t ramp_step;
     uint8_t state;
     uint8_t owns_target;
+    uint32_t ramp_start_bar;
     float return_value;
     float target_value;
     float start_tau;
+    float ramp_start_tau;
+    float ramp_start_value;
 } song_gesture_runtime_t;
 
 /* Stage 12E-D: reserve a bounded pool for the forthcoming multi-gesture
@@ -1617,6 +1622,10 @@ static int song_runtime_process_audio_ack(void)
     song_runtime_gesture.start_tau = applied_tau;
     song_runtime_gesture.discontinuity = applied_discontinuity;
     song_runtime_gesture.owns_target = 1u;
+    song_runtime_gesture.ramp_step = 0u;
+    song_runtime_gesture.ramp_start_bar = applied_bar;
+    song_runtime_gesture.ramp_start_tau = applied_tau;
+    song_runtime_gesture.ramp_start_value = song_runtime_gesture.return_value;
     song_runtime_gesture.state = SONG_GESTURE_RUNTIME_ACTIVE;
     return 1;
 }
@@ -6347,7 +6356,8 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         profile = song_gesture_profile_get(result->candidate_id);
     if (token && result->candidate_id && profile &&
         song_gesture_profile_validate(profile) &&
-        profile->transition == SONG_GESTURE_TRANSITION_INSTANT &&
+        (profile->transition == SONG_GESTURE_TRANSITION_INSTANT ||
+         profile->transition == SONG_GESTURE_TRANSITION_GRADUAL) &&
         profile->duration_mode == SONG_GESTURE_DURATION_FIXED &&
         profile->completion == SONG_GESTURE_COMPLETION_RESTORE &&
         profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE &&
@@ -6372,11 +6382,16 @@ static int song_runtime_execute_ready(const song_scheduler_result_t *result)
         song_runtime_gesture.target_param_id = pending.target_param_id;
         song_runtime_gesture.section_index = song_runtime_scheduler.section_index;
         song_runtime_gesture.duration_bars = profile->duration_bars;
+        song_runtime_gesture.transition = profile->transition;
         song_runtime_gesture.return_value = S.target[pending.target_param_id];
         song_runtime_gesture.target_value = pending.target_value;
         song_runtime_gesture.state = SONG_GESTURE_RUNTIME_QUEUED;
+        /* A gradual gesture is first acknowledged at its captured start value.
+         * The main loop then advances it; the audio ISR never interpolates. */
         accepted = cmd(C_PARAM, 0u, pending.target_param_id,
-                       pending.target_value, ack_id);
+                       profile->transition == SONG_GESTURE_TRANSITION_GRADUAL ?
+                           song_runtime_gesture.return_value : pending.target_value,
+                       ack_id);
         if (!accepted) {
             memset(&song_runtime_gesture, 0, sizeof song_runtime_gesture);
             song_runtime_gesture.state = SONG_GESTURE_RUNTIME_IDLE;
@@ -6463,6 +6478,44 @@ static int song_runtime_restore_active_gesture(void)
     }
     /* Do not update S.target or clear RESTORING until audio application is acked. */
     return 0;
+}
+
+/* Stage 12E-F: bounded main-loop interpolation for gradual profiles.
+ * One bar is divided into at most 50 normalized steps. If the command queue is
+ * full, the step is retried on a later loop; missed intermediate steps are
+ * skipped rather than queued as a backlog. */
+static void song_runtime_gesture_ramp_update(const song_clock_snapshot_t *clock)
+{
+    uint32_t bars;
+    float elapsed, progress, value;
+    unsigned step;
+
+    if (!clock || song_runtime_gesture.state != SONG_GESTURE_RUNTIME_ACTIVE ||
+        song_runtime_gesture.transition != SONG_GESTURE_TRANSITION_GRADUAL ||
+        !clock->transport ||
+        clock->discontinuity != song_runtime_gesture.discontinuity ||
+        song_runtime_gesture.project_generation != song_runtime_generation)
+        return;
+
+    bars = clock->bar - song_runtime_gesture.ramp_start_bar;
+    elapsed = (float)bars + clock->tau - song_runtime_gesture.ramp_start_tau;
+    if (elapsed <= 0.0f)
+        return;
+    progress = elapsed;
+    if (progress >= 1.0f)
+        step = 50u;
+    else
+        step = (unsigned)(progress * 50.0f);
+    if (step > 50u) step = 50u;
+    if (step <= song_runtime_gesture.ramp_step)
+        return;
+
+    value = song_runtime_gesture.ramp_start_value +
+        (song_runtime_gesture.target_value - song_runtime_gesture.ramp_start_value) *
+        ((float)step / 50.0f);
+    if (!cmd(C_PARAM, 0u, song_runtime_gesture.target_param_id, value, 0u))
+        return;
+    song_runtime_gesture.ramp_step = (uint8_t)step;
 }
 
 /* Return the Blueprint's defined extent in bars (not the 96-bar storage capacity). */
@@ -6992,6 +7045,7 @@ static void song_runtime_director_tick(void)
         song_runtime_cancel_active_gesture();
         return;
     }
+    song_runtime_gesture_ramp_update(&clock);
     if (song_runtime_gesture_duration_elapsed(&clock)) {
         song_runtime_cancel_active_gesture();
         return;
