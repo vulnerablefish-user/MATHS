@@ -72,12 +72,24 @@ static void test_profiles_preserve_contextual_effects(void)
     assert(evolve->effects[2].direction == SONG_GESTURE_EFFECT_VARIABLE);
 }
 
-static void test_pilot_lifecycle_scaffold_contract(void)
+static void test_profile_lifecycle_settings(void)
 {
     unsigned i;
+    const song_gesture_profile_t *filter =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF);
+
+    assert(filter != 0);
+    assert(filter->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(filter->duration_mode == SONG_GESTURE_DURATION_FIXED);
+    assert(filter->duration_bars == 4u);
+    assert(filter->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(filter->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+
     for (i = 0u; i < song_gesture_profile_count(); ++i) {
         const song_gesture_profile_t *profile = song_gesture_profile_at(i);
-        assert(profile->transition == SONG_GESTURE_TRANSITION_INSTANT);
+        assert(profile != 0);
+        if (profile->id != SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF)
+            assert(profile->transition == SONG_GESTURE_TRANSITION_INSTANT);
         assert(profile->duration_mode == SONG_GESTURE_DURATION_FIXED);
         assert(profile->duration_bars == 4u);
         assert(profile->completion == SONG_GESTURE_COMPLETION_RESTORE);
@@ -170,7 +182,7 @@ int main(void)
 {
     test_catalogue_shape_and_lookup();
     test_profiles_preserve_contextual_effects();
-    test_pilot_lifecycle_scaffold_contract();
+    test_profile_lifecycle_settings();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");

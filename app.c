@@ -7149,11 +7149,16 @@ static void song_runtime_gesture_record_ramp_update(
         gesture->project_generation != song_runtime_generation)
         return;
 
+    if (!gesture->duration_bars)
+        return;
     bars = clock->bar - gesture->ramp_start_bar;
     elapsed = (float)bars + clock->tau - gesture->ramp_start_tau;
     if (elapsed <= 0.0f)
         return;
-    progress = elapsed;
+    /* A gradual transition spans the profile's captured lifetime. Reaching
+     * the endpoint and ending/restoring the gesture therefore share one
+     * musical boundary instead of the ramp silently finishing after one bar. */
+    progress = elapsed / (float)gesture->duration_bars;
     if (progress >= 1.0f)
         step = 50u;
     else
