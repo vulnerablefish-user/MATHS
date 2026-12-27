@@ -89,6 +89,13 @@ jobs:
             tests/storage_pool_manifold_test.c
           "$RUNNER_TEMP/storage_pool_manifold_test"
 
+      - name: Run MATHS sample-bank format host test
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror \
+            -I. -o "$RUNNER_TEMP/sample_bank_format_test" \
+            tests/sample_bank_format_test.c
+          "$RUNNER_TEMP/sample_bank_format_test"
+
       - name: Configure Zig WebAssembly compiler
         if: github.ref == 'refs/heads/fx-preread-port'
         run: |
