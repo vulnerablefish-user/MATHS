@@ -10291,6 +10291,82 @@ static void song_editor_go_page(uint8_t page)
     ui.redraw = 1u;
 }
 
+/* Follow transport page boundaries without disturbing the transport.
+ * Manual OCT navigation remains in effect until the next transport-page
+ * boundary. A dirty page pauses following; once saved/discarded, following
+ * catches up to the transport's current page. Only page identity is tracked. */
+static void song_editor_follow_playback_page(void)
+{
+    static uint8_t tracking;
+    static uint8_t last_transport_page;
+    static uint8_t paused_for_dirty_page;
+    song_clock_snapshot_t clock;
+    uint32_t local_bar;
+    uint32_t transport_page;
+    uint8_t total_bars;
+
+    if (!song_editor_active || !song_runtime_playback ||
+        song_director_settings_active || song_editor_structural_mode) {
+        tracking = 0u;
+        paused_for_dirty_page = 0u;
+        return;
+    }
+
+    song_clock_read(&clock);
+    if (!clock.transport) {
+        /* Keep the last displayed page when playback stops. */
+        tracking = 0u;
+        paused_for_dirty_page = 0u;
+        return;
+    }
+
+    total_bars = song_project_total_bars(&song_project_work);
+    if (!total_bars)
+        return;
+
+    local_bar = clock.bar - song_runtime_origin_bar;
+    if (local_bar >= total_bars)
+        transport_page = (uint32_t)(total_bars - 1u) /
+                         SONG_PROJECT_BARS_PER_PAGE;
+    else
+        transport_page = local_bar / SONG_PROJECT_BARS_PER_PAGE;
+
+    if (transport_page >= song_project_work.page_count)
+        transport_page = song_project_work.page_count ?
+                         (uint32_t)song_project_work.page_count - 1u : 0u;
+
+    if (!tracking) {
+        tracking = 1u;
+        last_transport_page = (uint8_t)transport_page;
+        if (song_editor_page_dirty() || song_editor_prompt)
+            return;
+        if (song_editor_page != (uint8_t)transport_page)
+            song_editor_go_page((uint8_t)transport_page);
+        return;
+    }
+
+    if (song_editor_page_dirty() || song_editor_prompt) {
+        if (transport_page != last_transport_page)
+            paused_for_dirty_page = 1u;
+        last_transport_page = (uint8_t)transport_page;
+        return;
+    }
+
+    if (paused_for_dirty_page) {
+        paused_for_dirty_page = 0u;
+        last_transport_page = (uint8_t)transport_page;
+        if (song_editor_page != (uint8_t)transport_page)
+            song_editor_go_page((uint8_t)transport_page);
+        return;
+    }
+
+    if (transport_page != last_transport_page) {
+        last_transport_page = (uint8_t)transport_page;
+        if (song_editor_page != (uint8_t)transport_page)
+            song_editor_go_page((uint8_t)transport_page);
+    }
+}
+
 static void song_editor_exit(void)
 {
     if (song_director_settings_pending) {
@@ -12890,34 +12966,26 @@ static void song_editor_structural_step(int delta)
 static void draw_song_editor_timeline(void)
 {
     unsigned page;
-    int selected_section = song_editor_section_for_bar(song_editor_selected_bar());
 
     /* 24 simple role blocks: 8 px each, with 2 px between blocks. */
     for (page = 0u; page < SONG_PROJECT_MAX_PAGES; ++page) {
-        unsigned first_bar = page * SONG_PROJECT_BARS_PER_PAGE;
-        unsigned last_bar = first_bar + SONG_PROJECT_BARS_PER_PAGE;
         int x = 1 + (int)page * 10;
         uint16_t colour = song_editor_role_colour(
             song_project_work.pages[page].role);
-
         cv_rect(x, 28, 8, 6, colour);
-        if (selected_section >= 0) {
-            const song_project_section_t *section =
-                &song_project_work.sections[selected_section];
-            unsigned section_end = (unsigned)section->start_bar + section->length_bars;
-            if (first_bar < section_end && last_bar > section->start_bar) {
-                uint16_t edge = colour == C_WHITE ? C_BLACK : C_WHITE;
-                cv_rect(x - 1, 27, 10, 1, edge);
-                cv_rect(x - 1, 34, 10, 1, edge);
-                cv_rect(x - 1, 27, 1, 8, edge);
-                cv_rect(x + 8, 27, 1, 8, edge);
-            }
-        }
     }
 
-    /* Playback tracking is Stage 12. The black marker is the current page's
-     * first bar while stopped; the outline identifies the selected section. */
-    cv_rect(1 + (int)song_editor_page * 10, 30, 2, 2, C_BLACK);
+    /* The editor page is the sole timeline position indicator. */
+    {
+        int x = 1 + (int)song_editor_page * 10;
+        uint16_t colour = song_editor_role_colour(
+            song_project_work.pages[song_editor_page].role);
+        uint16_t edge = colour == C_WHITE ? C_BLACK : C_WHITE;
+        cv_rect(x - 1, 27, 10, 1, edge);
+        cv_rect(x - 1, 34, 10, 1, edge);
+        cv_rect(x - 1, 27, 1, 8, edge);
+        cv_rect(x + 8, 27, 1, 8, edge);
+    }
 }
 
 static void draw_header(void)
@@ -14705,6 +14773,7 @@ void app_frame(void)
     }
     input();
     song_runtime_director_tick();
+    song_editor_follow_playback_page();
     ann_tick(now);
     /* C_SCENE changes S.macro on the audio thread; redraw only after that update is complete. */
     if (scene_redraw_pending && !scene_busy) {
