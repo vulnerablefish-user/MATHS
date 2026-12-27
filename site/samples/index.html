@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>MATHS Sample Bank Manager</title>
+<style>
+:root { color-scheme: dark; --bg:#000; --panel:#111116; --rule:#292930; --ink:#f4f4f8;
+  --muted:#a0a0aa; --accent:#40a8e8; --accent-ink:#a8e2ff; --bad:#ff8a73; --good:#8bd7a2; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:#c8c8d0; font:500 16px/1.5 "Barlow SC","Barlow Semi Condensed",system-ui,sans-serif; }
+main { width:min(900px, calc(100% - 32px)); margin:32px auto 64px; }
+a { color:var(--accent-ink); text-decoration:none; } a:hover { text-decoration:underline; }
+header { display:flex; justify-content:space-between; gap:16px; border-bottom:1px solid var(--rule); padding-bottom:14px; color:var(--muted); }
+header strong { color:var(--ink); letter-spacing:.08em; }
+h1 { color:var(--ink); font-size:clamp(30px,5vw,46px); line-height:1.05; margin:34px 0 10px; }
+h2 { color:var(--ink); font-size:21px; margin:0 0 12px; }
+p { margin:8px 0 16px; } .muted { color:var(--muted); }
+.card { background:var(--panel); border:1px solid var(--rule); padding:20px; margin:18px 0; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:14px; }
+label { display:block; color:var(--ink); font-weight:700; margin:8px 0 6px; }
+input[type=file],select { width:100%; min-height:42px; padding:8px; color:var(--ink); background:#08080b; border:1px solid #44444e; border-radius:2px; }
+button { min-height:42px; padding:9px 16px; border:1px solid var(--accent); border-radius:2px; background:var(--accent); color:#05080a; font:700 15px "Barlow SC","Barlow Semi Condensed",system-ui,sans-serif; cursor:pointer; }
+button.secondary { background:transparent; color:var(--accent-ink); }
+button:disabled { opacity:.4; cursor:not-allowed; }
+.actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
+.notice { border-left:3px solid var(--accent); padding:10px 13px; background:#0b1720; }
+.warning { border-left-color:#e4a04a; background:#21180c; }
+.status { min-height:24px; color:var(--accent-ink); overflow-wrap:anywhere; }
+.status.error { color:var(--bad); } .status.good { color:var(--good); }
+progress { display:block; width:100%; height:12px; margin:12px 0 6px; accent-color:var(--accent); }
+table { width:100%; border-collapse:collapse; margin-top:12px; }
+th,td { text-align:left; border-bottom:1px solid var(--rule); padding:7px 8px; }
+th { color:var(--ink); } td.num { font-variant-numeric:tabular-nums; }
+#log { background:#08080b; border:1px solid var(--rule); padding:10px; min-height:72px; max-height:190px; overflow:auto; white-space:pre-wrap; font:13px/1.45 ui-monospace,monospace; }
+footer { margin-top:28px; color:var(--muted); font-size:14px; }
+@media (max-width:560px) { main { width:calc(100% - 22px); margin-top:16px; } .card { padding:14px; } header { font-size:14px; } }
+</style>
+</head>
+<body>
+<main>
+<header><strong>MANIFOLD / MATHS</strong><a href="../">← Toolset home</a></header>
+<h1>Sample bank</h1>
+<p class="muted">Inspect a bank image built with <code>tools/maths_sample_bank.py</code>, then transfer it to the FM-1 over USB-MIDI SysEx.</p>
+<section class="card">
+<h2>1. Choose and inspect a bank image</h2>
+<label for="bankFile">MATHS sample bank (.bin)</label>
+<input id="bankFile" type="file" accept=".bin,application/octet-stream">
+<p id="bankStatus" class="status" aria-live="polite">No bank image selected.</p>
+<div id="bankSummary" class="muted"></div><div id="slotTable"></div>
+</section>
+<section class="card">
+<h2>2. Connect to the FM-1</h2>
+<p class="muted">Use current Chrome or Edge. Web MIDI requires a secure context: HTTPS, or the offline toolset's local server at 127.0.0.1.</p>
+<div class="actions"><button id="connectButton">Enable Web MIDI</button></div>
+<div class="grid">
+<div><label for="midiInput">MIDI input (device → browser)</label><select id="midiInput"><option value="">Not connected</option></select></div>
+<div><label for="midiOutput">MIDI output (browser → device)</label><select id="midiOutput"><option value="">Not connected</option></select></div>
+</div>
+<div class="actions"><button id="bindButton" class="secondary" disabled>Use selected ports</button><button id="infoButton" class="secondary" disabled>Check device</button></div>
+<p id="deviceStatus" class="status" aria-live="polite">Web MIDI is not enabled.</p>
+</section>
+<section class="card">
+<h2>3. Upload the sample bank</h2>
+<div class="notice warning"><strong>Flash operation:</strong> uploading erases the 25 reserved 4 KiB sample-bank sectors (100 KiB total) before writing. It does not touch the autosave/OTA staging range or the main patch storage. Do not disconnect USB or power off during upload.</div>
+<p class="muted">The device acknowledges each erase and each data block. The bank header is written last, and the firmware validates the complete bank before reporting success.</p>
+<button id="uploadButton" disabled>Upload bank to FM-1</button>
+<progress id="uploadProgress" max="100" value="0"></progress>
+<p id="uploadStatus" class="status" aria-live="polite">Choose a valid bank and connect both MIDI ports.</p>
+</section>
+<section class="card"><h2>Activity</h2><div id="log" role="log" aria-live="polite">Ready.</div></section>
+<footer>Sample-bank format v1 · 32 fixed slot identities · mono IMA ADPCM · MPL-2.0</footer>
+</main>
+<script>
+"use strict";
+(() => {
+  const BANK = { magic:0x504D534D, version:1, size:0x19000, header:2048,
+    table:64, entry:40, slots:32, region0:0x4000, sector:0x1000,
+    marker:0xF06, rawChunk:224, manufacturer:0x7D, product0:0x4D, product1:0x53 };
+  const CMD = { INFO:1, BEGIN:11, WRITE:12, END:13, ERASE:14, HEADER:16, ABORT:18 };
+  const $ = id => document.getElementById(id);
+  const fileInput=$("bankFile"), bankStatus=$("bankStatus"), bankSummary=$("bankSummary");
+  const slotTable=$("slotTable"), inputSelect=$("midiInput"), outputSelect=$("midiOutput");
+  const connectButton=$("connectButton"), bindButton=$("bindButton"), infoButton=$("infoButton");
+  const uploadButton=$("uploadButton"), uploadProgress=$("uploadProgress"), uploadStatus=$("uploadStatus");
+  const logBox=$("log");
+  let bankImage=null, midiAccess=null, midiInput=null, midiOutput=null, pending=null, busy=false;
+
+  function log(message) {
+    logBox.textContent += "\n" + new Date().toLocaleTimeString() + "  " + message;
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+  function status(el,message,kind) { el.textContent=message; el.className="status"+(kind ? " "+kind : ""); }
+  function crc32(bytes) {
+    let crc=0xFFFFFFFF;
+    for(let i=0;i<bytes.length;i++){ crc^=bytes[i]; for(let b=0;b<8;b++) crc=(crc>>>1)^((crc&1)?0xEDB88320:0); }
+    return (crc^0xFFFFFFFF)>>>0;
+  }
+  function u16(view,at){return view.getUint16(at,true);}
+  function u32(view,at){return view.getUint32(at,true);}
+  function ascii(bytes) {
+    let out=""; for(let i=0;i<bytes.length && bytes[i];i++) out+=bytes[i]>=32 && bytes[i]<127?String.fromCharCode(bytes[i]):"?";
+    return out||"(unnamed)";
+  }
+  function validateBank(bytes) {
+    if(bytes.length<=BANK.header || bytes.length>BANK.size) throw new Error("Image length is outside the supported bank range.");
+    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    if(u32(v,0)!==BANK.magic || u16(v,4)!==BANK.version) throw new Error("Magic or format version is not a supported MATHS sample bank.");
+    const count=bytes[6], flags=bytes[7], dataLength=u32(v,8), expectedCrc=u32(v,12), bankSize=u32(v,16);
+    if(count>BANK.slots || flags!==0 || bankSize!==BANK.size) throw new Error("Invalid bank header fields.");
+    if(dataLength!==bytes.length-BANK.header || dataLength>BANK.size-BANK.header) throw new Error("Image data length does not match the header.");
+    if(crc32(bytes.subarray(BANK.header))!==expectedCrc) throw new Error("Sample data CRC-32 mismatch.");
+    const populated=[];
+    for(let slot=0;slot<BANK.slots;slot++){
+      const at=BANK.table+slot*BANK.entry, samples=u32(v,at+20);
+      if(!samples){for(let j=0;j<BANK.entry;j++)if(bytes[at+j]!==0)throw new Error("Empty slot "+slot+" has a nonzero descriptor.");continue;}
+      const adpcm=u32(v,at+12), checkpoint=u32(v,at+16), loopStart=u32(v,at+24), loopEnd=u32(v,at+28);
+      const root=bytes[at+32], entryFlags=bytes[at+33], bars=bytes[at+34], slices=bytes[at+35];
+      const rate=u16(v,at+36), reserved=u16(v,at+38);
+      const checkpointBytes=Math.ceil(samples/128)*4, adpcmBytes=Math.ceil(samples/2);
+      const regionEnd=checkpoint<BANK.region0?BANK.region0:BANK.size;
+      if(checkpoint<BANK.header || checkpoint>=BANK.size || adpcm!==checkpoint+checkpointBytes ||
+        checkpoint+checkpointBytes>regionEnd || adpcm+adpcmBytes>bytes.length ||
+        rate<4000 || rate>48000 || root!==60 || entryFlags!==0 || bars!==0 ||
+        slices!==0 || reserved!==0 || loopStart!==0 || loopEnd!==0)
+        throw new Error("Invalid descriptor or sample range in slot "+slot+".");
+      populated.push({slot,name:ascii(bytes.subarray(at,at+12)),samples,rate,seconds:samples/rate});
+    }
+    if(populated.length!==count) throw new Error("Header populated-slot count does not match its descriptors.");
+    for(let sector=0;sector<25;sector++){
+      const mark=sector*BANK.sector+BANK.marker;
+      if(mark+2<=bytes.length && bytes[mark]===0x41 && bytes[mark+1]===0x54)
+        throw new Error("Image conflicts with the firmware update marker in sector "+sector+".");
+    }
+    return populated;
+  }
+  function renderBank(slots,bytes) {
+    bankSummary.textContent=slots.length+" populated slots · "+bytes.length.toLocaleString()+" image bytes · "+
+      (bytes.length-BANK.header).toLocaleString()+" sample-data bytes";
+    if(!slots.length){slotTable.textContent="No populated slots.";return;}
+    const table=document.createElement("table");
+    table.innerHTML="<thead><tr><th>Slot</th><th>Name</th><th>Length</th><th>Rate</th></tr></thead>";
+    const body=document.createElement("tbody");
+    slots.forEach(s=>{
+      const row=document.createElement("tr");
+      [String(s.slot).padStart(2,"0"),s.name,s.seconds.toFixed(2)+" s",s.rate.toLocaleString()+" Hz"].forEach((value,i)=>{
+        const cell=document.createElement("td");cell.textContent=value;if(i===0)cell.className="num";row.appendChild(cell);
+      });
+      body.appendChild(row);
+    });
+    table.appendChild(body);slotTable.replaceChildren(table);
+  }
+  fileInput.addEventListener("change",async()=>{
+    bankImage=null;uploadButton.disabled=true;bankSummary.textContent="";slotTable.textContent="";
+    const file=fileInput.files&&fileInput.files[0];if(!file){status(bankStatus,"No bank image selected.");return;}
+    try{
+      const bytes=new Uint8Array(await file.arrayBuffer()), slots=validateBank(bytes);
+      bankImage=bytes;renderBank(slots,bytes);status(bankStatus,"Valid MATHS sample bank: "+slots.length+" slots.","good");
+      log("Validated "+file.name+" ("+bytes.length+" bytes).");updateButtons();
+    }catch(error){status(bankStatus,error.message,"error");log("Bank rejected: "+error.message);}
+  });
+
+  function fillPorts(select,ports,kind) {
+    const previous=select.value;select.replaceChildren();
+    const empty=document.createElement("option");empty.value="";empty.textContent="Select "+kind;select.appendChild(empty);
+    ports.forEach(port=>{const option=document.createElement("option");option.value=port.id;option.textContent=(port.name||kind)+" ["+port.state+"]";select.appendChild(option);});
+    if(ports.some(p=>p.id===previous))select.value=previous;
+    else{const preferred=ports.find(p=>/maths|manifold|fm.?1/i.test(p.name||""));if(preferred)select.value=preferred.id;else if(ports.length===1)select.value=ports[0].id;}
+  }
+  function refreshPorts() {
+    if(!midiAccess)return;
+    fillPorts(inputSelect,Array.from(midiAccess.inputs.values()),"MIDI input");
+    fillPorts(outputSelect,Array.from(midiAccess.outputs.values()),"MIDI output");
+    bindButton.disabled=!(inputSelect.value&&outputSelect.value)||busy;
+  }
+  async function bindPorts() {
+    if(!midiAccess)throw new Error("Enable Web MIDI first.");
+    const nextIn=midiAccess.inputs.get(inputSelect.value),nextOut=midiAccess.outputs.get(outputSelect.value);
+    if(!nextIn||!nextOut)throw new Error("Choose both a MIDI input and output.");
+    if(midiInput)midiInput.onmidimessage=null;
+    await nextIn.open();await nextOut.open();midiInput=nextIn;midiOutput=nextOut;midiInput.onmidimessage=onMidiMessage;
+    status($("deviceStatus"),"MIDI connected: "+(midiOutput.name||"output"),"good");
+    log("Using input "+(midiInput.name||midiInput.id)+" and output "+(midiOutput.name||midiOutput.id)+".");updateButtons();
+  }
+  function updateButtons() {
+    const connected=!!(midiInput&&midiOutput);
+    infoButton.disabled=!connected||busy;uploadButton.disabled=!connected||!bankImage||busy;
+    bindButton.disabled=!midiAccess||!inputSelect.value||!outputSelect.value||busy;
+  }
+  connectButton.addEventListener("click",async()=>{
+    try{
+      if(!navigator.requestMIDIAccess)throw new Error("Web MIDI is unavailable. Use current Chrome or Edge on localhost or HTTPS.");
+      midiAccess=await navigator.requestMIDIAccess({sysex:true});midiAccess.onstatechange=refreshPorts;refreshPorts();
+      status($("deviceStatus"),"Web MIDI enabled. Select the FM-1 input and output, then choose Use selected ports.","good");
+      log("Web MIDI enabled with SysEx permission.");if(inputSelect.value&&outputSelect.value)await bindPorts();
+    }catch(error){status($("deviceStatus"),error.message,"error");log(error.message);}
+  });
+  bindButton.addEventListener("click",async()=>{
+    try{await bindPorts();showInfo(await getInfo());}
+    catch(error){status($("deviceStatus"),error.message,"error");log(error.message);}
+  });
+  inputSelect.addEventListener("change",()=>{if(midiAccess)bindButton.disabled=!(inputSelect.value&&outputSelect.value);});
+  outputSelect.addEventListener("change",()=>{if(midiAccess)bindButton.disabled=!(inputSelect.value&&outputSelect.value);});
+
+  function onMidiMessage(event) {
+    const d=event.data;
+    if(!pending||d.length<7||d[0]!==0xF0||d[d.length-1]!==0xF7||
+      d[1]!==BANK.manufacturer||d[2]!==BANK.product0||d[3]!==BANK.product1||d[4]!==pending.command)return;
+    const payload=Array.from(d.slice(5,d.length-1)),current=pending;pending=null;clearTimeout(current.timer);
+    try{current.resolve(current.check(payload));}catch(error){current.reject(error);}
+  }
+  function frame(command,args) {
+    const bytes=[0xF0,BANK.manufacturer,BANK.product0,BANK.product1,command];
+    args.forEach(v=>{if(v<0||v>127)throw new Error("Invalid SysEx argument byte.");bytes.push(v);});
+    bytes.push(0xF7);return new Uint8Array(bytes);
+  }
+  function number7(value,groups) {
+    const out=[];for(let i=0;i<groups;i++){out.push(value&0x7F);value=Math.floor(value/128);}
+    if(value)throw new Error("Integer does not fit the protocol field.");return out;
+  }
+  function pack7(bytes) {
+    const out=[];
+    for(let i=0;i<bytes.length;i+=7){const count=Math.min(7,bytes.length-i);let mask=0;
+      for(let j=0;j<count;j++)if(bytes[i+j]&0x80)mask|=1<<j;
+      out.push(mask);for(let j=0;j<count;j++)out.push(bytes[i+j]&0x7F);
+    }
+    return out;
+  }
+  function deviceError(code) {
+    const messages={1:"device rejected the command or offset",2:"flash sector erase failed",
+      3:"flash write failed",4:"no active upload transaction",5:"final bank validation failed"};
+    return messages[code]||("device error "+code);
+  }
+  function transact(command,args,check,timeoutMs) {
+    if(!midiOutput||!midiInput)return Promise.reject(new Error("MIDI is not connected."));
+    if(pending)return Promise.reject(new Error("A MIDI request is already pending."));
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{if(pending&&pending.command===command){pending=null;reject(new Error("Timed out waiting for device acknowledgement (command "+command+")."));}},timeoutMs||8000);
+      pending={command,resolve,reject,check,timer};
+      try{midiOutput.send(frame(command,args));}catch(error){clearTimeout(timer);pending=null;reject(error);}
+    });
+  }
+  async function getInfo() {
+    return transact(CMD.INFO,[],p=>{
+      if(p.length!==5)throw new Error("Malformed INFO response.");
+      return {ready:p[0]===1,count:p[1],size:p[2]|(p[3]<<7)|(p[4]<<14)};
+    });
+  }
+  function showInfo(info) {
+    status($("deviceStatus"),"Device bank: "+(info.ready?"valid":"not currently valid")+" · "+info.count+
+      " slots · "+info.size.toLocaleString()+" byte bank window.","good");
+    log("Device reports "+(info.ready?"a valid bank":"no valid bank")+".");
+  }
+  infoButton.addEventListener("click",async()=>{
+    try{showInfo(await getInfo());}catch(error){status($("deviceStatus"),error.message,"error");log(error.message);}
+  });
+  function expectRc(payload,index,label) {
+    const rc=payload[index];if(rc!==0)throw new Error(label+": "+deviceError(rc));return payload;
+  }
+  function setProgress(done,total,message){uploadProgress.value=Math.round(done/total*100);status(uploadStatus,message);}
+  async function upload() {
+    if(!bankImage||!midiInput||!midiOutput||busy)return;
+    if(!window.confirm("Upload this sample bank? The device will erase all 25 reserved sample-bank sectors. Keep the FM-1 connected and powered until validation completes."))return;
+    busy=true;updateButtons();uploadProgress.value=0;let began=false,committed=false;
+    const dataChunks=Math.ceil((bankImage.length-BANK.header)/BANK.rawChunk);
+    const headerLength=BANK.header-4,headerChunks=Math.ceil(headerLength/BANK.rawChunk);
+    const total=1+25+dataChunks+headerChunks+1;let done=0;
+    try{
+      status(uploadStatus,"Starting upload…");log("Starting bank upload.");
+      await transact(CMD.BEGIN,number7(bankImage.length,3),p=>expectRc(p,0,"BEGIN"));
+      began=true;done++;setProgress(done,total,"Upload started. Erasing reserved sample-bank sectors…");
+      for(let sector=0;sector<25;sector++){
+        await transact(CMD.ERASE,[sector],p=>{
+          if(p.length!==2||p[0]!==sector)throw new Error("Unexpected erase acknowledgement for sector "+sector+".");
+          expectRc(p,1,"ERASE sector "+sector);
+        },12000);
+        done++;setProgress(done,total,"Erased sector "+(sector+1)+" of 25…");
+      }
+      for(let offset=BANK.header;offset<bankImage.length;){
+        const chunk=bankImage.subarray(offset,Math.min(offset+BANK.rawChunk,bankImage.length)),next=offset+chunk.length;
+        await transact(CMD.WRITE,[...number7(offset,3),...pack7(chunk)],p=>{
+          if(p.length!==4)throw new Error("Malformed WRITE acknowledgement.");expectRc(p,3,"WRITE");
+          const ack=p[0]|(p[1]<<7)|(p[2]<<14);if(ack!==next)throw new Error("WRITE offset acknowledgement mismatch.");
+        });
+        offset=next;done++;setProgress(done,total,"Writing sample data: "+(offset-BANK.header).toLocaleString()+
+          " / "+(bankImage.length-BANK.header).toLocaleString()+" bytes…");
+      }
+      for(let offset=4;offset<BANK.header;){
+        const chunk=bankImage.subarray(offset,Math.min(offset+BANK.rawChunk,BANK.header)),next=offset+chunk.length;
+        await transact(CMD.HEADER,[...number7(offset,2),...pack7(chunk)],p=>{
+          if(p.length!==3)throw new Error("Malformed HEADER acknowledgement.");expectRc(p,2,"HEADER");
+          const ack=p[0]|(p[1]<<7);if(ack!==next)throw new Error("HEADER offset acknowledgement mismatch.");
+        });
+        offset=next;done++;setProgress(done,total,"Writing bank header: "+(offset-4)+" / "+headerLength+" bytes…");
+      }
+      const result=await transact(CMD.END,[],p=>{
+        if(p.length!==2)throw new Error("Malformed END response.");expectRc(p,0,"END");return p[1];
+      },12000);
+      committed=true;began=false;done++;setProgress(done,total,"Upload complete. Firmware validated "+result+" sample slots.");
+      status(uploadStatus,"Success: sample bank committed and validated.","good");
+      log("Upload complete; firmware validated "+result+" populated slots.");
+      try{showInfo(await getInfo());}catch(infoError){log("Post-upload INFO check unavailable: "+infoError.message);}
+    }catch(error){
+      status(uploadStatus,error.message,"error");log("Upload stopped: "+error.message);
+      if(began&&!committed){
+        try{await transact(CMD.ABORT,[],p=>expectRc(p,0,"ABORT"),1500);log("Device upload transaction aborted.");}
+        catch(abortError){log("Abort acknowledgement unavailable: "+abortError.message);}
+      }
+    }finally{busy=false;updateButtons();}
+  }
+  uploadButton.addEventListener("click",upload);
+})();
+</script>
+</body>
+</html>
