@@ -24,7 +24,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_DRUM2_SNAP,
         SONG_GESTURE_PROFILE_ID_GEN1_ENERGY,
         SONG_GESTURE_PROFILE_ID_VOICE1_BLOOM,
-        SONG_GESTURE_PROFILE_ID_RHYTHM_EVOLVE
+        SONG_GESTURE_PROFILE_ID_RHYTHM_EVOLVE,
+        SONG_GESTURE_PROFILE_ID_COMPRESSOR_MIX,
+        SONG_GESTURE_PROFILE_ID_FUZZ_SUSTAIN,
+        SONG_GESTURE_PROFILE_ID_FUZZ_TONE,
+        SONG_GESTURE_PROFILE_ID_COMPRESSOR_THRESHOLD,
+        SONG_GESTURE_PROFILE_ID_COMPRESSOR_RATIO,
+        SONG_GESTURE_PROFILE_ID_COMPRESSOR_ATTACK
     };
     unsigned i;
 
@@ -368,6 +374,78 @@ static void test_new_fx_profiles(void)
     assert(delay->minimum_spacing_bars == 0u);
 }
 
+
+static void test_new_fx_profiles_13_to_18(void)
+{
+    const song_gesture_profile_t *mix =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_COMPRESSOR_MIX);
+    const song_gesture_profile_t *sustain =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FUZZ_SUSTAIN);
+    const song_gesture_profile_t *tone =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FUZZ_TONE);
+    const song_gesture_profile_t *threshold =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_COMPRESSOR_THRESHOLD);
+    const song_gesture_profile_t *ratio =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_COMPRESSOR_RATIO);
+    const song_gesture_profile_t *attack =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_COMPRESSOR_ATTACK);
+    const uint32_t section_bar_phrase =
+        SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    const song_gesture_profile_t *profiles[] = {
+        mix, sustain, tone, threshold, ratio, attack
+    };
+    unsigned i;
+
+    assert(mix && sustain && tone && threshold && ratio && attack);
+    for (i = 0u; i < 6u; ++i) {
+        assert(profiles[i]->role_mask == 0x00FEu);
+        assert(profiles[i]->start_opportunity_mask == section_bar_phrase);
+        assert(profiles[i]->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+        assert(profiles[i]->duration_mode == SONG_GESTURE_DURATION_SECTION);
+        assert(profiles[i]->duration_bars == 0u);
+        assert(profiles[i]->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(profiles[i]->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(profiles[i]->minimum_spacing_bars == 0u);
+        assert(profiles[i]->prerequisite_profile_id == 0u);
+    }
+
+    assert(mix->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(mix->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(mix->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(mix->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(mix->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+
+    assert(sustain->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(sustain->effects[0].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(sustain->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(sustain->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(sustain->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+
+    assert(tone->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(tone->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(tone->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+
+    assert(threshold->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(threshold->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(threshold->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(threshold->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(threshold->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(threshold->effects[2].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(threshold->effects[2].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+
+    assert(ratio->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(ratio->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(ratio->effects[1].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(ratio->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(ratio->effects[2].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(ratio->effects[2].strength == SONG_GESTURE_STRENGTH_MODERATE);
+
+    assert(attack->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(attack->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(attack->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(attack->effects[3].direction == SONG_GESTURE_EFFECT_VARIABLE);
+}
+
 int main(void)
 {
     test_catalogue_shape_and_lookup();
@@ -376,6 +454,7 @@ int main(void)
     test_new_fx_profiles();
     test_new_spatial_fx_profiles();
     test_new_fx_profiles_9_to_12();
+    test_new_fx_profiles_13_to_18();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
