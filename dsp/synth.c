@@ -32,7 +32,12 @@ void synth_init(Synth *s, uint32_t seed) {
     uint32_t (*clk)(void) = s->clock;      /* keep the platform's hooks across a re-init */
     int (*pr)(void (*)(uint32_t), uint32_t) = s->par_run; int (*pw)(void) = s->par_wait; void (*ps)(void) = s->par_sync;
     memset(s, 0, sizeof *s);
-    maths_sample_playback_init(&s->sample_playback);
+    maths_sample_playback_cache_init(&s->sample_playback_cache);
+    maths_sample_playback_init(&s->sample_playback[0]);
+    maths_sample_playback_init(&s->sample_playback[1]);
+    maths_sample_playback_init(&s->sample_playback[2]);
+    maths_sample_playback_init(&s->sample_playback[3]);
+    maths_sample_config_defaults(&s->sample_config);
     s->clock = clk; s->par_run = pr; s->par_wait = pw; s->par_sync = ps;
     voices_eq(s);
     for (int i = 0; i < NUM_PARAMS; i++) s->base[i] = s->target[i] = s->mod[i] = g_param_meta[i].def;
@@ -40,9 +45,6 @@ void synth_init(Synth *s, uint32_t seed) {
     s->rng = seed * 2654435761u + 7u; s->seed = seed;
     s->duck = s->duck_tgt = 1.f;
     s->dr.dk0 = s->dr.dk1 = 1.f; s->dr.shape = s->dr.shape_tgt = 1.f;   /* (no duck yet; Shape by at rest) */
-    /* Snare and hat noise are off at startup; tone and decay retain their defaults. */
-    s->dr.noise[0].amount = 0u; s->dr.noise[0].tone = 195u; s->dr.noise[0].decay = 162u;
-    s->dr.noise[1].amount = 0u; s->dr.noise[1].tone = 241u; s->dr.noise[1].decay = 162u;
     s->style = STYLE_AMBIENT;
     s->cap_pad_voices = MAX_VOICES;  s->cap_nodes = MAX_VOICES; s->cap_harm = MAX_HARM;
     s->transport = 1;
@@ -148,7 +150,10 @@ DSP_CTL static void l2_job(uint32_t m) {
 }
 
 void synth_silence(Synth *s) {
-    maths_sample_playback_stop(&s->sample_playback);
+    maths_sample_playback_stop(&s->sample_playback[0]);
+    maths_sample_playback_stop(&s->sample_playback[1]);
+    maths_sample_playback_stop(&s->sample_playback[2]);
+    maths_sample_playback_stop(&s->sample_playback[3]);
     for (int l = 0; l < NUM_LAYERS; l++) {
         GenSt *g = &s->layer[l].g;
         for (int i = 0; i < MAX_NODES; i++) { g->a[i] = g->u[i] = g->kin[i] = g->hlev[i] = 0.f; g->held[i] = 0; s->layer[l].vs[i].a = 0.f;
@@ -253,7 +258,20 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
                 }
             }
             /* Sample drums join the existing drum bus before ducking and stem capture. */
-            maths_sample_playback_mix(&s->sample_playback, L, R,
+            DSP_FAR(maths_sample_playback_mix)(&s->sample_playback[0],
+                                     &s->sample_playback_cache, L, R,
+                                     s->stem_render ? s->stem_dr_l : 0,
+                                     s->stem_render ? s->stem_dr_r : 0, m);
+            DSP_FAR(maths_sample_playback_mix)(&s->sample_playback[1],
+                                     &s->sample_playback_cache, L, R,
+                                     s->stem_render ? s->stem_dr_l : 0,
+                                     s->stem_render ? s->stem_dr_r : 0, m);
+            DSP_FAR(maths_sample_playback_mix)(&s->sample_playback[2],
+                                     &s->sample_playback_cache, L, R,
+                                     s->stem_render ? s->stem_dr_l : 0,
+                                     s->stem_render ? s->stem_dr_r : 0, m);
+            DSP_FAR(maths_sample_playback_mix)(&s->sample_playback[3],
+                                     &s->sample_playback_cache, L, R,
                                      s->stem_render ? s->stem_dr_l : 0,
                                      s->stem_render ? s->stem_dr_r : 0, m);
             s->lay_g[0] = n1; s->lay_g[1] = n2;

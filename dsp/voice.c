@@ -1056,58 +1056,6 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                            s->stem_render ? s->hit_r[l] : 0, n);
         else s->fby[l][b][0] = s->fby[l][b][1] = 0.f;
     }
-    /* Stage 1: independent snare/hat noise, mixed into the ordinary layer output.
-       This is deliberately independent of stem_render and does not allocate voices. */
-    for (int k = 0; k < 2; k++) {
-        DrumNoise *dn = &s->dr.noise[k];
-        if (dn->layer != l) continue;
-        /* Amount zero disables the generator entirely, not just its output level. */
-        if (!dn->amount) { dn->env = 0.f; dn->pending = 0; continue; }
-        if (s->drum_midi) { dn->env = 0.f; dn->pending = 0; continue; }
-        int fire = -1;
-        if (dn->pending) {
-            if ((int)dn->off < n) {
-                fire = (int)dn->off;
-                dn->pending = 0;
-            } else {
-                dn->off = (uint8_t)(dn->off - n);
-            }
-        }
-        if (dn->env <= 1e-6f && fire < 0) continue;
-        if (!dn->rng) dn->rng = 0x9e3779b9u ^ (uint32_t)(k + 1) * 0x85ebca6bu;
-        uint32_t rng = dn->rng;
-        float env = dn->env, lp = dn->lp;
-        /* The compact controls are mapped once per block, not in the sample loop. */
-        float dn_norm = (float)dn->decay * (1.f / 255.f);
-        float duration = (k == 0 ? .030f : .015f) * fexp2(4.0589f * dn_norm);
-        float decay = fexp2((-5.77f / (duration * SR)) * 1.44269504f);
-        float alpha = .10f + (float)dn->tone * .0034901961f;
-        /* Follow the existing Snare (P_D2_LEVEL) / Hat (P_D3_LEVEL) level knob. */
-        float drum_level = pval(s, DP(k + 1, P_D1_LEVEL));
-        float amount = (float)dn->amount * (k == 0 ? .00171875f : .00125f) * drum_level;
-        for (int t = 0; t < n; t++) {
-            if (t == fire && env < dn->vel) env = dn->vel;
-            if (env > 1e-6f) {
-                rng ^= rng << 13;
-                rng ^= rng >> 17;
-                rng ^= rng << 5;
-                float white = (float)(rng >> 8) * (1.f / 8388607.5f) - 1.f;
-                lp += alpha * (white - lp);
-                float sample = lp * env * amount;
-                Lo[t] += sample;
-                Ro[t] += sample;
-                /* The same dry noise is removed from the layer stem and added to Drum L/R. */
-                if (s->stem_render) {
-                    s->hit_l[l][t] += sample;
-                    s->hit_r[l][t] += sample;
-                }
-                env *= decay;
-            }
-        }
-        dn->rng = rng;
-        dn->env = env;
-        dn->lp = lp;
-    }
 #ifdef OSC_SHADOW
     for (int t = 0; t < n; t++) { g_eb[l][0][t] = (float)((Lo[t] - L0_[t]) - g_shL[t]); g_eb[l][1][t] = (float)((Ro[t] - R0_[t]) - g_shR[t]);
                                    g_xb[l][0][t] = (float)g_shL[t]; g_xb[l][1][t] = (float)g_shR[t]; }

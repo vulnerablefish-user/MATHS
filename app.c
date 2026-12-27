@@ -25,6 +25,7 @@
 #include "song_gesture_evaluator.h"
 #include "song_gesture_profile.h"
 #include "song_budget.h"
+#include "sample_config.h"
 /* SONG_BUDGET_9DA: production accounting in firmware unity build. */
 #include "song_budget.c"
 /* SONG_ARRANGEMENT_MEMORY_9DB: production history in firmware unity build. */
@@ -56,6 +57,7 @@
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
+static maths_sample_config_t sample_config_ui __attribute__((section(".pool"))); /* main-loop shadow; audio changes still travel through cmd() */
 
 /* Stage 10C: coherent clock view shared by the DSP render ISR and main loop.
  * The ISR is the sole writer. An odd sequence means publication is in progress;
@@ -191,6 +193,7 @@ static settings_t set;
 static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
 
+/* MATHS_SNARE_HAT_NOISE_REMOVED_20261227 */
 /* a patch: every parameter, the matrix, the macros, the locks and four scenes */
 #define PATCH_MAGIC 0x4D4E5049u          /* in-memory patch image (MNPI) */
 #define PATCH_DISK_MAGIC 0x4D4E5032u     /* compact flash image (MNP2), half-float matrix depths + pulse seed */
@@ -222,7 +225,7 @@ typedef struct {
     uint32_t vocab_mask[NUM_LAYERS];
     uint8_t vocab_count[NUM_LAYERS];
     uint8_t vocab_notes[NUM_LAYERS][16];
-    uint8_t noise_cfg[2][3];       /* snare/hat: amount, tone, decay; six bytes total */
+    maths_sample_config_t sample_config;
 } patch_t;
 /* Flash stores the same patch fields, but each matrix depth is IEEE-754 binary16.
    The live Synth/ModSlot representation remains float and is never quantized. */
@@ -240,12 +243,47 @@ typedef struct {
     uint32_t vocab_mask[NUM_LAYERS];
     uint8_t vocab_count[NUM_LAYERS];
     uint8_t vocab_notes[NUM_LAYERS][16];
-    uint8_t noise_cfg[2][3];       /* snare/hat: amount, tone, decay; six bytes total */
+    maths_sample_config_t sample_config;
 } patch_disk_t;
 typedef char patch_slot_disk_fits[sizeof(patch_slot_disk_t) == 4u ? 1 : -1];
 typedef char patch_disk_slot_offset[offsetof(patch_t, slot) == offsetof(patch_disk_t, slot) ? 1 : -1];
 typedef char patch_disk_tail_size[(sizeof(patch_t) - offsetof(patch_t, kpath)) == (sizeof(patch_disk_t) - offsetof(patch_disk_t, kpath)) ? 1 : -1];
 typedef char patch_disk_fits[sizeof(patch_disk_t) <= PLAT_STORE_MAX ? 1 : -1];
+typedef struct {
+    uint32_t magic; uint16_t nparams, nslots; uint32_t seed;
+    uint8_t style, scene_set, rsv[2], pulse_seed;
+    float p[NUM_PARAMS];
+    patch_slot_disk_t slot[MOD_SLOTS];
+    int8_t kpath[NUM_PARAMS][KNOB_WP];
+    float macro[NUM_MACRO];
+    uint8_t locked[NUM_SECTIONS];
+    uint16_t scene[NSCENE][NUM_PARAMS];
+    int8_t scene_macro[NSCENE][NUM_MACRO];
+    uint32_t vocab_mask[NUM_LAYERS];
+    uint8_t vocab_count[NUM_LAYERS];
+    uint8_t vocab_notes[NUM_LAYERS][16];
+} patch_disk_v3_t;
+typedef struct {
+    uint32_t magic; uint16_t nparams, nslots; uint32_t seed;
+    uint8_t style, scene_set, rsv[2], pulse_seed;
+    float p[NUM_PARAMS];
+    patch_slot_disk_t slot[MOD_SLOTS];
+    int8_t kpath[NUM_PARAMS][KNOB_WP];
+    float macro[NUM_MACRO];
+    uint8_t locked[NUM_SECTIONS];
+    uint16_t scene[NSCENE][NUM_PARAMS];
+    int8_t scene_macro[NSCENE][NUM_MACRO];
+    uint32_t vocab_mask[NUM_LAYERS];
+    uint8_t vocab_count[NUM_LAYERS];
+    uint8_t vocab_notes[NUM_LAYERS][16];
+    uint8_t noise_cfg[2][3];
+} patch_disk_legacy_t;
+typedef char patch_legacy_slot_offset[offsetof(patch_disk_legacy_t, slot) == offsetof(patch_disk_t, slot) ? 1 : -1];
+typedef char patch_v3_slot_offset[offsetof(patch_disk_v3_t, slot) == offsetof(patch_disk_t, slot) ? 1 : -1];
+typedef char patch_v3_size_before_sample[(sizeof(patch_disk_t) - sizeof(maths_sample_config_t)) == sizeof(patch_disk_v3_t) ? 1 : -1];
+typedef char patch_legacy_kpath_offset[offsetof(patch_disk_legacy_t, kpath) == offsetof(patch_disk_t, kpath) ? 1 : -1];
+typedef char patch_legacy_tail_offset[offsetof(patch_disk_legacy_t, vocab_notes) == offsetof(patch_disk_t, vocab_notes) ? 1 : -1];
+typedef char patch_legacy_size_before_sample[(sizeof(patch_disk_legacy_t) >= sizeof(patch_disk_v3_t) && sizeof(patch_disk_legacy_t) < sizeof(patch_disk_t)) ? 1 : -1];
 /* the older layouts, read and then laid out as patch_t (patch_up9, patch_upA): MNP9 and MNP8's (175 parameters),
    MNPA's (195) */
 #define PATCH_OLD(T, NP) typedef struct { \
@@ -701,8 +739,7 @@ static uint8_t scene_redraw_pending; /* redraw after the audio thread applies a 
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_KEY_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
-       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS,
-       C_NOISE };
+       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS, C_SAMPLE_CONFIG };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
 static cmd_t q[QN];
@@ -831,14 +868,6 @@ static void drain(void)                  /* audio interrupt, start of a block */
                     S.mod_bypass &= (uint8_t)~(1u << c->a);
             }
             break;
-        case C_NOISE:
-            if (c->a < 2u) {
-                DrumNoise *dn = &S.dr.noise[c->a];
-                if (c->b == 0u) dn->amount = (uint8_t)c->u;
-                else if (c->b == 1u) dn->tone = (uint8_t)c->u;
-                else if (c->b == 2u) dn->decay = (uint8_t)c->u;
-            }
-            break;
         case C_LOAD: {
             int i, structural = 0;
             for (i = 0; i < KEY_LOCK_N; i++)
@@ -853,11 +882,6 @@ static void drain(void)                  /* audio interrupt, start of a block */
                     S.base[i] = pbuf.p[i];
             }
             memcpy(S.slot, pbuf.slot, sizeof S.slot);
-            for (i = 0; i < 2; i++) {
-                S.dr.noise[i].amount = pbuf.noise_cfg[i][0];
-                S.dr.noise[i].tone = pbuf.noise_cfg[i][1];
-                S.dr.noise[i].decay = pbuf.noise_cfg[i][2];
-            }
             if (c->a) {
                 /* A whole patch load starts every programmed route enabled. */
                 S.mod_bypass = 0;
@@ -870,6 +894,10 @@ static void drain(void)                  /* audio interrupt, start of a block */
             memcpy(S.kpath, pbuf.kpath, sizeof S.kpath);
             memcpy(S.macro, pbuf.macro, sizeof S.macro);
             memcpy(S.locked, pbuf.locked, sizeof S.locked);
+            S.sample_config = pbuf.sample_config;
+            for (i = 0; i < (int)MATHS_SAMPLE_LANE_COUNT; ++i)
+                DSP_FAR(maths_sample_playback_set_filter)(&S.sample_playback[i],
+                    S.sample_config.lane[i].low_cut, S.sample_config.lane[i].high_cut);
             if (c->a) {
                 S.pulse_seed = pbuf.pulse_seed;
                 {
@@ -903,6 +931,24 @@ static void drain(void)                  /* audio interrupt, start of a block */
             pbuf_busy = 0;
             break;
         }
+        case C_SAMPLE_CONFIG:
+            if (c->a < MATHS_SAMPLE_LANE_COUNT && c->b <= MATHS_SAMPLE_FIELD_END) {
+                maths_sample_lane_config_t *lane = &S.sample_config.lane[c->a];
+                switch (c->b) {
+                case MATHS_SAMPLE_FIELD_SLOT: lane->slot = (uint8_t)c->u; break;
+                case MATHS_SAMPLE_FIELD_LEVEL: lane->level = (uint8_t)c->u; break;
+                case MATHS_SAMPLE_FIELD_PITCH: lane->pitch_cents = (int16_t)c->u; break;
+                case MATHS_SAMPLE_FIELD_LOW_CUT: lane->low_cut = (uint8_t)c->u; break;
+                case MATHS_SAMPLE_FIELD_HIGH_CUT: lane->high_cut = (uint8_t)c->u; break;
+                case MATHS_SAMPLE_FIELD_START: lane->start = (uint16_t)c->u; break;
+                case MATHS_SAMPLE_FIELD_END: lane->end = (uint16_t)c->u; break;
+                }
+                if (c->b == MATHS_SAMPLE_FIELD_LOW_CUT ||
+                    c->b == MATHS_SAMPLE_FIELD_HIGH_CUT)
+                    DSP_FAR(maths_sample_playback_set_filter)(&S.sample_playback[c->a],
+                        lane->low_cut, lane->high_cut);
+            }
+            break;
         case C_SCENE: {                  /* the continuous parameters and the macros glide to the scene */
             int i;
             for (i = 0; i < KEY_LOCK_N; i++)
@@ -1122,7 +1168,6 @@ void app_overload(void)
    and MIDI first, from the flash (rare work, calls into the flash; and the platform's interrupt calls app_render
    directly, which RAM is out of reach of) */
 static uint8_t usb_recording_mode;
-static uint8_t noise_ui[2][3] = {{0u, 195u, 162u}, {0u, 241u, 162u}};
 #define APP_FAR(fn) ((__typeof__(&fn))app_far((void *)&fn))
 #ifdef PLAT_HOST
 #define APP_RAM
@@ -1306,13 +1351,6 @@ static void settings_defaults(void)
     mo_defaults();
 }
 
-/* Defaults preserve the Stage 1 sound for patches written before the compact noise controls existed. */
-static void patch_noise_defaults(patch_t *p)
-{
-    static const uint8_t d[2][3] = {{128u, 195u, 162u}, {128u, 241u, 162u}};
-    memcpy(p->noise_cfg, d, sizeof d);
-}
-
 /* an MNP9 (or MNP8) patch read into a patch_t's room, laid out as one in place: each field moved to its new place,
    the last first (every field only moves later), then the new parameters at their defaults (in the patch, its scenes
    and its knobs' paths) and the matrix's routes to the knobs moved past them */
@@ -1340,7 +1378,6 @@ static void FN(patch_t *p) \
     } \
     for (k = 0; k < MOD_SLOTS; k++) \
         if (p->slot[k].src && p->slot[k].dst >= (NP)) p->slot[k].dst = (uint8_t)(p->slot[k].dst + (NUM_PARAMS - (NP))); \
-    patch_noise_defaults(p); \
     p->nparams = NUM_PARAMS; \
 }
 PATCH_UP(patch_up9, patch9_t, NUM_PARAMS_9)
@@ -1424,7 +1461,7 @@ static void patch_pack(patch_t *p)
     unsigned char *b = (unsigned char *)p;
     int i;
     size_t j, tail;
-    tail = sizeof(*p) - offsetof(patch_t, kpath);
+    tail = sizeof(patch_disk_t) - offsetof(patch_disk_t, kpath);
     for (i = 0; i < MOD_SLOTS; i++) {
         patch_slot_disk_t ds;
         ds.src = p->slot[i].src;
@@ -1438,14 +1475,19 @@ static void patch_pack(patch_t *p)
 }
 
 /* Expand a compact flash image in place back into the live float ModSlot layout. */
-static void patch_unpack(patch_t *p)
+static void patch_unpack_image(patch_t *p, size_t disk_size, int has_sample_config)
 {
     unsigned char *b = (unsigned char *)p;
     int i;
     size_t j, tail;
-    tail = sizeof(*p) - offsetof(patch_t, kpath);
+    tail = disk_size - offsetof(patch_disk_v3_t, kpath);
     for (j = tail; j > 0; j--)
         b[offsetof(patch_t, kpath) + j - 1] = b[offsetof(patch_disk_t, kpath) + j - 1];
+    if (!has_sample_config) {
+        size_t pad_start = offsetof(patch_t, vocab_notes) + sizeof p->vocab_notes;
+        memset(b + pad_start, 0, offsetof(patch_t, sample_config) - pad_start);
+        maths_sample_config_defaults(&p->sample_config);
+    }
     for (i = MOD_SLOTS - 1; i >= 0; i--) {
         patch_slot_disk_t ds;
         memcpy(&ds, b + offsetof(patch_disk_t, slot) + (size_t)i * sizeof ds, sizeof ds);
@@ -1456,6 +1498,10 @@ static void patch_unpack(patch_t *p)
         p->slot[i].depth = patch_half_to_float(depth);
     }
     p->magic = PATCH_MAGIC;
+}
+static void patch_unpack(patch_t *p)
+{
+    patch_unpack_image(p, sizeof(patch_disk_t), 1);
 }
 
 typedef struct {                         /* MNPB's layout */
@@ -1509,7 +1555,6 @@ static int patch_read_b(int slot, patch_t *p)   /* an MNPB patch, its drum-hit p
     }
     for (k = 0; k < NUM_MACRO; k++) p->macro[k] = o.macro[k];
     for (k = 0; k < NUM_SECTIONS; k++) p->locked[k] = o.locked[k];
-    patch_noise_defaults(p);
     for (k = 0; k < NSCENE; k++) for (i = 0; i < NUM_MACRO; i++) p->scene_macro[k][i] = o.scene_macro[k][i];
     return 1;
 }
@@ -1520,15 +1565,26 @@ static int patch_read(int slot, patch_t *p, uint32_t *fingerprint)
     if (fingerprint) *fingerprint = 0u;
     if (slot < 0 || slot >= N_PATCH)
         return 0;
-    if (plat_store_size(patch_obj(slot)) != (int)sizeof(patch_disk_t))
+    n = plat_store_size(patch_obj(slot));
+    if (n != (int)sizeof(patch_disk_t) && n != (int)sizeof(patch_disk_v3_t) &&
+        n != (int)sizeof(patch_disk_legacy_t))
         return 0;
-    n = plat_store_load(patch_obj(slot), p, sizeof(patch_disk_t));
-    if (n != (int)sizeof(patch_disk_t) || p->magic != PATCH_DISK_MAGIC ||
-        p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
+    if (plat_store_load(patch_obj(slot), p, (uint32_t)(n == (int)sizeof(patch_disk_legacy_t) ?
+            sizeof(patch_disk_v3_t) : n)) !=
+            (int)(n == (int)sizeof(patch_disk_legacy_t) ? sizeof(patch_disk_v3_t) : n) ||
+        p->magic != PATCH_DISK_MAGIC || p->nparams != NUM_PARAMS || p->nslots != MOD_SLOTS)
         return 0;
-    if (fingerprint) source_fingerprint = song_project_source_fingerprint((const uint8_t *)p, sizeof(patch_disk_t));
-    patch_unpack(p);
-    if (p->magic != PATCH_MAGIC)
+    if (fingerprint && n != (int)sizeof(patch_disk_t))
+        source_fingerprint = song_project_source_fingerprint((const uint8_t *)p,
+            sizeof(patch_disk_v3_t));
+    patch_unpack_image(p, n == (int)sizeof(patch_disk_t) ? sizeof(patch_disk_t) :
+                       sizeof(patch_disk_v3_t), n == (int)sizeof(patch_disk_t));
+    if (fingerprint && n == (int)sizeof(patch_disk_t)) {
+        patch_pack(p);
+        source_fingerprint = song_project_source_fingerprint((const uint8_t *)p, sizeof(patch_disk_t));
+        patch_unpack(p);
+    }
+    if (p->magic != PATCH_MAGIC || !maths_sample_config_valid(&p->sample_config))
         return 0;
     for (l = 0; l < NUM_LAYERS; l++) {
         uint32_t mask = 0;
@@ -1593,9 +1649,10 @@ static uint8_t slot_inventory_classify(int slot)
     n = plat_store_size(patch_obj(slot));
     if (n < 0)
         return SLOT_INVALID;
-    if (n == (int)sizeof(patch_disk_t) && patch_read(slot, &pbuf, 0))
+    if ((n == (int)sizeof(patch_disk_t) || n == (int)sizeof(patch_disk_v3_t) || n == (int)sizeof(patch_disk_legacy_t)) &&
+        patch_read(slot, &pbuf, 0))
         return SLOT_PATCH;
-    if (n >= (int)SONG_PROJECT_HEADER_SIZE &&
+    if (n >= (int)SONG_PROJECT_HEADER_SIZE_V3 &&
         n <= (int)SONG_PROJECT_MAX_SIZE && n <= (int)sizeof(pbuf)) {
         got = plat_store_load(patch_obj(slot), &pbuf, (uint32_t)sizeof(pbuf));
         if (got == n && song_project_wire_valid((const uint8_t *)&pbuf, (size_t)got))
@@ -2098,19 +2155,6 @@ static inline int song_runtime_has_layer(unsigned id)
 {
     return id < NUM_LAYERS &&
            (song_runtime_ownership.layer_mask & (uint8_t)(1u << id)) != 0u;
-}
-
-static inline void song_runtime_claim_noise(unsigned noise, unsigned field)
-{
-    if (noise < 2u && field < 3u)
-        song_runtime_ownership.noise_mask[noise] |= (uint8_t)(1u << field);
-    song_runtime_cancel_conflicting_pending();
-}
-
-static inline int song_runtime_has_noise(unsigned noise, unsigned field)
-{
-    return noise < 2u && field < 3u &&
-           (song_runtime_ownership.noise_mask[noise] & (uint8_t)(1u << field)) != 0u;
 }
 
 static inline void song_runtime_claim_mod_route(unsigned route)
@@ -3458,10 +3502,7 @@ static int song_runtime_authored_pair_event_valid(
     return 1;
 }
 
-/* Stage 12D: Events 25 and 35.
- * Event 25 ramps Snare noise Tone and Hat noise Tone independently. Amount and
- * Decay are deliberately not targets. Manual edits relinquish only that tone.
- * Event 35 selects one of the first eight populated modulation slots and sets
+/* Stage 12D: Event 35 selects one of the first eight populated modulation slots and sets
  * its performance enable state (K4: 1=On, 0=Off). It never edits matrix wiring.
  */
 static int song_runtime_authored_route_for_choice(unsigned choice)
@@ -3488,21 +3529,6 @@ static unsigned song_runtime_authored_route_count(void)
     return count;
 }
 
-static int song_runtime_authored_executor_has_noise(unsigned noise, unsigned field)
-{
-    unsigned i, target;
-    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
-        const song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
-        if (!slot->active || slot->event_id != SONG_EVENT_ID_25)
-            continue;
-        for (target = 0u; target < slot->target_count && target < 2u; ++target)
-            if ((slot->owns_mask & (uint8_t)(1u << target)) &&
-                slot->target_param[target] == (uint8_t)noise && field == 1u)
-                return 1;
-    }
-    return 0;
-}
-
 static int song_runtime_authored_executor_has_mod_bypass(unsigned route)
 {
     unsigned i;
@@ -3516,73 +3542,19 @@ static int song_runtime_authored_executor_has_mod_bypass(unsigned route)
     return 0;
 }
 
-static void song_runtime_authored_noise_route_update(
+static void song_runtime_authored_route_update(
     const song_event_player_result_t *event_result,
-    const song_clock_snapshot_t *clock, uint32_t local_bar,
-    uint8_t allow_start)
+    const song_clock_snapshot_t *clock, uint8_t allow_start)
 {
     unsigned i, count;
 
     if (!allow_start || !clock || !clock->transport || !song_runtime_playback) {
         for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
             song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
-            if (slot->active &&
-                (slot->event_id == SONG_EVENT_ID_25 || slot->event_id == SONG_EVENT_ID_35))
+            if (slot->active && slot->event_id == SONG_EVENT_ID_35)
                 song_runtime_authored_executor_release(slot);
         }
         return;
-    }
-
-    /* Continue active/completed Event 25 ramps, retrying commands rejected by
-       a full queue. Completion holds the requested tone; it does not restore. */
-    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
-        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
-        uint8_t state;
-        unsigned target;
-        if (!slot->active || slot->event_id != SONG_EVENT_ID_25)
-            continue;
-        if (slot->project_generation != song_runtime_generation ||
-            slot->discontinuity != clock->discontinuity) {
-            song_runtime_authored_executor_release(slot);
-            continue;
-        }
-        state = song_event_player_state(&song_runtime_event_player, slot->event_index);
-        if (state != SONG_EVENT_PLAYER_ACTIVE && state != SONG_EVENT_PLAYER_COMPLETE) {
-            song_runtime_authored_executor_release(slot);
-            continue;
-        }
-        for (target = 0u; target < slot->target_count && target < 2u; ++target) {
-            unsigned noise = slot->target_param[target];
-            float progress, value;
-            unsigned sent;
-            if (!(slot->owns_mask & (uint8_t)(1u << target)))
-                continue;
-            if (noise >= 2u || song_runtime_has_noise(noise, 1u)) {
-                slot->owns_mask &= (uint8_t)~(1u << target);
-                continue;
-            }
-            progress = ((float)(local_bar * 16u) + clock->tau * 16.0f -
-                        (float)slot->start_index) / (float)slot->duration;
-            if (progress < 0.0f) progress = 0.0f;
-            if (progress > 1.0f || state == SONG_EVENT_PLAYER_COMPLETE) progress = 1.0f;
-            value = slot->value[target * 3u] +
-                    (slot->value[target * 3u + 1u] - slot->value[target * 3u]) * progress;
-            sent = (unsigned)(value + 0.5f);
-            if ((float)sent != slot->value[target * 3u + 2u] &&
-                cmd(C_NOISE, noise, 1u, 0.0f, sent)) {
-                noise_ui[noise][1] = (uint8_t)sent;
-                slot->value[target * 3u + 2u] = (float)sent;
-            }
-        }
-        if (state == SONG_EVENT_PLAYER_COMPLETE) {
-            uint8_t pending = 0u;
-            for (target = 0u; target < slot->target_count && target < 2u; ++target)
-                if ((slot->owns_mask & (uint8_t)(1u << target)) &&
-                    slot->value[target * 3u + 2u] != slot->value[target * 3u + 1u])
-                    pending = 1u;
-            if (!pending)
-                song_runtime_authored_executor_release(slot);
-        }
     }
 
     /* Event 35 is a one-shot discrete route-state command. A pending command
@@ -3631,39 +3603,10 @@ static void song_runtime_authored_noise_route_update(
             continue;
         event = &song_project_work.events[index];
 
-        if (song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_25, &event) &&
+        if (song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_35, &event) &&
+            event->param_a < 8u && event->param_b <= 1u &&
             !song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
-                                                  index, SONG_EVENT_ID_25)) {
-            uint8_t own_snare = (uint8_t)(!song_runtime_has_noise(0u, 1u) &&
-                !song_runtime_authored_executor_has_noise(0u, 1u));
-            uint8_t own_hat = (uint8_t)(!song_runtime_has_noise(1u, 1u) &&
-                !song_runtime_authored_executor_has_noise(1u, 1u));
-            if (!own_snare && !own_hat)
-                continue;
-            slot = song_runtime_authored_executor_alloc(
-                song_runtime_authored_executor_pool, index, SONG_EVENT_ID_25);
-            if (!slot)
-                continue;
-            slot->target_count = 2u;
-            slot->target_param[0] = 0u; /* Snare */
-            slot->target_param[1] = 1u; /* Hat */
-            slot->owns_mask = (uint8_t)((own_snare ? 1u : 0u) | (own_hat ? 2u : 0u));
-            slot->project_generation = song_runtime_generation;
-            slot->discontinuity = clock->discontinuity;
-            slot->start_index = ((uint32_t)(index / SONG_PROJECT_EVENTS_PER_PAGE) *
-                SONG_PROJECT_BARS_PER_PAGE + (uint32_t)((index % SONG_PROJECT_EVENTS_PER_PAGE) / 4u)) *
-                16u + event->position;
-            slot->duration = event->duration ? event->duration : 1u;
-            slot->value[0] = (float)noise_ui[0][1];
-            slot->value[1] = (float)(((unsigned)event->param_a * 255u + 63u) / 127u);
-            slot->value[2] = slot->value[0];
-            slot->value[3] = (float)noise_ui[1][1];
-            slot->value[4] = (float)(((unsigned)event->param_b * 255u + 63u) / 127u);
-            slot->value[5] = slot->value[3];
-        } else if (song_runtime_authored_pair_event_valid(index, SONG_EVENT_ID_35, &event) &&
-                   event->param_a < 8u && event->param_b <= 1u &&
-                   !song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
-                                                         index, SONG_EVENT_ID_35)) {
+                                                  index, SONG_EVENT_ID_35)) {
             int selected_route = song_runtime_authored_route_for_choice(event->param_a);
             unsigned route;
             if (selected_route < 0)
@@ -6584,7 +6527,6 @@ static int song_runtime_param_target_valid(
     for (i = 0u; i < SONG_GESTURE_TARGET_MOD_ROUTE_WORDS; ++i)
         if (pending->targets.mod_route[i]) return 0;
     return !pending->targets.macro_mask && !pending->targets.layer_mask &&
-           !pending->targets.noise_mask[0] && !pending->targets.noise_mask[1] &&
            !pending->targets.mod_bypass_mask && !pending->targets.seq_setting_mask &&
            !pending->targets.pulse_seed;
 }
@@ -7660,7 +7602,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
         song_runtime_authored_16_18_26_update(&event_result, &clock, 0u);
         song_runtime_authored_fill_ghost_update(&event_result, &clock, 0u);
-        song_runtime_authored_noise_route_update(&event_result, &clock, 0u, 0u);
+        song_runtime_authored_route_update(&event_result, &clock, 0u);
         song_runtime_authored_temporary_drums_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_modulation_controls_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_random_route_update(&event_result, &clock, 0u);
@@ -7708,7 +7650,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 0u);
         song_runtime_authored_16_18_26_update(&event_result, &clock, 0u);
         song_runtime_authored_fill_ghost_update(&event_result, &clock, 0u);
-        song_runtime_authored_noise_route_update(&event_result, &clock, 0u, 0u);
+        song_runtime_authored_route_update(&event_result, &clock, 0u);
         song_runtime_authored_temporary_drums_update(&event_result, &clock, 0u, 0u);
             song_runtime_authored_modulation_controls_update(&event_result, &clock, 0u, 0u);
             song_runtime_authored_random_route_update(&event_result, &clock, 0u);
@@ -7785,7 +7727,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 1u);
         song_runtime_authored_16_18_26_update(&event_result, &clock, 1u);
         song_runtime_authored_fill_ghost_update(&event_result, &clock, 1u);
-        song_runtime_authored_noise_route_update(&event_result, &clock, local_bar, 1u);
+        song_runtime_authored_route_update(&event_result, &clock, 1u);
         song_runtime_authored_temporary_drums_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_modulation_controls_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_random_route_update(&event_result, &clock, 1u);
@@ -8094,6 +8036,7 @@ void app_init(void)
     song_runtime_armed = 0u;
     song_runtime_reset_components();
     synth_init(&S, set.seed);
+    sample_config_ui = S.sample_config;
     S.clock = plat_ticks24;
     S.par_run = plat_cpu2_run;
     S.par_wait = plat_cpu2_wait;
@@ -8726,9 +8669,16 @@ enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LIN
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
        V_EQ_CUT, V_EQ_BASS, V_EQ_MUD, V_EQ_AIR, V_USB_RECORD, V_SPLIT_POINT, V_SPLIT_LOWER,
-       V_SN_NOISE_AMOUNT, V_SN_NOISE_TONE, V_SN_NOISE_DECAY,
-       V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY, V_USB_MODE,
-       V_MIDI_ENV, V_MIDI_SEQ, V_MIDI_ARP, V_MIDI_LFO };
+       V_USB_MODE,
+       V_MIDI_ENV, V_MIDI_SEQ, V_MIDI_ARP, V_MIDI_LFO,
+       V_SAMPLE_BASE };
+enum { SAMPLE_UI_SLOT = MATHS_SAMPLE_FIELD_SLOT, SAMPLE_UI_LEVEL = MATHS_SAMPLE_FIELD_LEVEL,
+       SAMPLE_UI_PITCH = MATHS_SAMPLE_FIELD_PITCH, SAMPLE_UI_LOW_CUT = MATHS_SAMPLE_FIELD_LOW_CUT,
+       SAMPLE_UI_HIGH_CUT = MATHS_SAMPLE_FIELD_HIGH_CUT, SAMPLE_UI_START = MATHS_SAMPLE_FIELD_START,
+       SAMPLE_UI_END = MATHS_SAMPLE_FIELD_END, SAMPLE_UI_FIELDS = 7 };
+#define V_SAMPLE_ITEM(lane, field) (V_SAMPLE_BASE + 1 + (lane) * SAMPLE_UI_FIELDS + (field))
+#define V_SAMPLE_FIRST (V_SAMPLE_BASE + 1)
+#define V_SAMPLE_LAST  (V_SAMPLE_FIRST + MATHS_SAMPLE_LANE_COUNT * SAMPLE_UI_FIELDS - 1)
 /* Runtime-only: USB starts in stereo on every boot; not part of saved settings. */
 typedef struct { const char *name; int16_t it[4]; } sub_t;
 #define _ (-1)
@@ -8780,11 +8730,17 @@ static const sub_t SUB_METER[] = {           /* the rhythm and the drums it play
     {"Length", {P_D1_LEN, P_D2_LEN, P_D3_LEN, P_D4_LEN}},
     {"Mutes", {P_D1_MUTE, P_D2_MUTE, P_D3_MUTE, P_D4_MUTE}},
     {"Kick sound", {P_D1_BRIGHT, P_D1_SETTLE, P_D1_SNAP, P_D1_HPLUCK}},
+    {"Kick sample", {V_SAMPLE_ITEM(0, SAMPLE_UI_SLOT), V_SAMPLE_ITEM(0, SAMPLE_UI_LEVEL), V_SAMPLE_ITEM(0, SAMPLE_UI_PITCH), _}},
+    {"Kick sample 2", {V_SAMPLE_ITEM(0, SAMPLE_UI_LOW_CUT), V_SAMPLE_ITEM(0, SAMPLE_UI_HIGH_CUT), V_SAMPLE_ITEM(0, SAMPLE_UI_START), V_SAMPLE_ITEM(0, SAMPLE_UI_END)}},
     {"Snare sound", {P_D2_BRIGHT, P_D2_SETTLE, P_D2_SNAP, P_D2_HPLUCK}},
-    {"Snare noise", {V_SN_NOISE_AMOUNT, V_SN_NOISE_TONE, V_SN_NOISE_DECAY, P_SN_FBAM}},
+    {"Snare sample", {V_SAMPLE_ITEM(1, SAMPLE_UI_SLOT), V_SAMPLE_ITEM(1, SAMPLE_UI_LEVEL), V_SAMPLE_ITEM(1, SAMPLE_UI_PITCH), P_SN_FBAM}},
+    {"Snare sample 2", {V_SAMPLE_ITEM(1, SAMPLE_UI_LOW_CUT), V_SAMPLE_ITEM(1, SAMPLE_UI_HIGH_CUT), V_SAMPLE_ITEM(1, SAMPLE_UI_START), V_SAMPLE_ITEM(1, SAMPLE_UI_END)}},
     {"Hat sound", {P_D3_BRIGHT, P_D3_SETTLE, P_D3_SNAP, P_D3_HPLUCK}},
-    {"Hat noise", {V_HH_NOISE_AMOUNT, V_HH_NOISE_TONE, V_HH_NOISE_DECAY, P_HH_FBAM}},
+    {"Hat sample", {V_SAMPLE_ITEM(2, SAMPLE_UI_SLOT), V_SAMPLE_ITEM(2, SAMPLE_UI_LEVEL), V_SAMPLE_ITEM(2, SAMPLE_UI_PITCH), P_HH_FBAM}},
+    {"Hat sample 2", {V_SAMPLE_ITEM(2, SAMPLE_UI_LOW_CUT), V_SAMPLE_ITEM(2, SAMPLE_UI_HIGH_CUT), V_SAMPLE_ITEM(2, SAMPLE_UI_START), V_SAMPLE_ITEM(2, SAMPLE_UI_END)}},
     {"Tom sound", {P_D4_BRIGHT, P_D4_SETTLE, P_D4_SNAP, P_D4_HPLUCK}},
+    {"Tom sample", {V_SAMPLE_ITEM(3, SAMPLE_UI_SLOT), V_SAMPLE_ITEM(3, SAMPLE_UI_LEVEL), V_SAMPLE_ITEM(3, SAMPLE_UI_PITCH), _}},
+    {"Tom sample 2", {V_SAMPLE_ITEM(3, SAMPLE_UI_LOW_CUT), V_SAMPLE_ITEM(3, SAMPLE_UI_HIGH_CUT), V_SAMPLE_ITEM(3, SAMPLE_UI_START), V_SAMPLE_ITEM(3, SAMPLE_UI_END)}},
     {"Odd / even", {P_D1_OE, P_D2_OE, P_D3_OE, P_D4_OE}},          /* (1.0.5: the hit's push on its note's colour) */
 };
 static const sub_t SUB_GEN2[] = {
@@ -9376,8 +9332,16 @@ static void mx_edit(int it, int32_t det)
 
 static void item_name(int it, char *b, int max)
 {
+    if (it >= V_SAMPLE_FIRST && it <= V_SAMPLE_LAST) {
+        unsigned field = (unsigned)(it - V_SAMPLE_FIRST) % SAMPLE_UI_FIELDS;
+        static const char *const names[SAMPLE_UI_FIELDS] = {
+            "Sample", "Level", "Pitch", "HPF", "LPF", "Start point", "End point"
+        };
+        text_cpy(b, names[field], max);
+        return;
+    }
     if (it == P_SN_FBAM || it == P_HH_FBAM) {
-        text_cpy(b, "FBAM amount", max);
+        text_cpy(b, "FBAM", max);
         return;
     }
     static const char *const N[] = {"Color theme", "Velocity", "MIDI channel", "Notes", "Bluetooth",
@@ -9387,7 +9351,7 @@ static void item_name(int it, char *b, int max)
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
                                     "Kick note", "Snare note", "Hat note", "Tom note", "Clock in",
                                     "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode", "Split point", "Lower half",
-                                    "Snare amount", "Snare tone", "Snare decay", "Hat amount", "Hat tone", "Hat decay", "USB mode",
+                                    "USB mode",
                                     "ENV CC 25", "SEQ CC 26", "ARP CC 27", "LFO CC 28"};
     if (it >= V_THEME)
         text_cpy(b, N[it - V_THEME], max);
@@ -9402,6 +9366,52 @@ static float item_value(int it, char *b, int max)
 {
     char t[24];
     b[0] = 0;
+    if (it >= V_SAMPLE_FIRST && it <= V_SAMPLE_LAST) {
+        unsigned index = (unsigned)(it - V_SAMPLE_FIRST);
+        unsigned lane_index = index / SAMPLE_UI_FIELDS;
+        unsigned field = index % SAMPLE_UI_FIELDS;
+        const maths_sample_lane_config_t *lane = &sample_config_ui.lane[lane_index];
+        if (field == SAMPLE_UI_SLOT) {
+            maths_sample_entry_t entry;
+            if (lane->slot == MATHS_SAMPLE_SLOT_NONE) text_cpy(b, "Off", max);
+            else if (maths_sample_bank_get(lane->slot, &entry)) {
+                char number[8], sample_name[MATHS_SAMPLE_NAME_BYTES + 1u];
+                int_text((int32_t)lane->slot + 1, number);
+                memcpy(sample_name, entry.name, MATHS_SAMPLE_NAME_BYTES);
+                sample_name[MATHS_SAMPLE_NAME_BYTES] = 0;
+                text_cpy(b, number, max); text_cat(b, ": ");
+                text_cat(b, sample_name);
+            } else {
+                char number[16];
+                int_text((int32_t)lane->slot + 1, number);
+                text_cpy(b, "Slot ", max); text_cat(b, number); text_cat(b, " (empty)");
+            }
+            return lane->slot == MATHS_SAMPLE_SLOT_NONE ? 0.f : (float)lane->slot / 31.f;
+        }
+        if (field == SAMPLE_UI_LEVEL) {
+            int_text((int32_t)((unsigned)lane->level * 100u / 127u), b); text_cat(b, "%");
+            return (float)lane->level / 127.f;
+        }
+        if (field == SAMPLE_UI_PITCH) {
+            int cents = lane->pitch_cents, magnitude = cents < 0 ? -cents : cents;
+            if (cents > 0) text_cpy(b, "+", max);
+            if (cents < 0) text_cpy(b, "-", max);
+            int_text(magnitude / 100, t); text_cat(b, t); text_cat(b, " st");
+            if (magnitude % 100) { int_text(magnitude % 100, t); text_cat(b, " "); text_cat(b, t); text_cat(b, "c"); }
+            return (float)(cents + 2400) / 4800.f;
+        }
+        if (field == SAMPLE_UI_LOW_CUT || field == SAMPLE_UI_HIGH_CUT) {
+            uint8_t value = field == SAMPLE_UI_LOW_CUT ? lane->low_cut : lane->high_cut;
+            if (!value) text_cpy(b, "Off", max); else { int_text(value, b); }
+            return (float)value / 127.f;
+        }
+        if (field == SAMPLE_UI_START || field == SAMPLE_UI_END) {
+            uint16_t value = field == SAMPLE_UI_START ? lane->start : lane->end;
+            if (field == SAMPLE_UI_END && value == 0xFFFFu) text_cpy(b, "100%", max);
+            else { int_text((int32_t)((unsigned)value * 100u / 65535u), b); text_cat(b, "%"); }
+            return (float)value / 65535.f;
+        }
+    }
     if (it >= 0 && it < NUM_PARAMS) {
         value_text(it, norm_of(it), b, max);
         if (it == P_RH_THREES && S.pulse_seed)
@@ -9409,22 +9419,6 @@ static float item_value(int it, char *b, int max)
         return norm_of(it);
     }
     switch (it) {
-    case V_SN_NOISE_AMOUNT: case V_HH_NOISE_AMOUNT: {
-        int k = it == V_SN_NOISE_AMOUNT ? 0 : 1;
-        int pc = (int)(noise_ui[k][0] * (100.0f / 255.0f) + 0.5f);
-        int_text(pc, b); text_cat(b, "%"); return (float)noise_ui[k][0] / 255.0f;
-    }
-    case V_SN_NOISE_TONE: case V_HH_NOISE_TONE: {
-        int k = it == V_SN_NOISE_TONE ? 0 : 1;
-        int pc = (int)(noise_ui[k][1] * (100.0f / 255.0f) + 0.5f);
-        int_text(pc, b); text_cat(b, "%"); return (float)noise_ui[k][1] / 255.0f;
-    }
-    case V_SN_NOISE_DECAY: case V_HH_NOISE_DECAY: {
-        int k = it == V_SN_NOISE_DECAY ? 0 : 1;
-        float u = (float)noise_ui[k][2] * (1.0f / 255.0f);
-        float ms = (k == 0 ? 30.0f : 15.0f) * fm_exp2f(4.0589f * u);
-        int_text((int32_t)(ms + 0.5f), b); text_cat(b, " ms"); return u;
-    }
     case V_SPLIT_POINT: int_text(set.cap_uni, b); return -1.0f;
     case V_SPLIT_LOWER: text_cpy(b, set.rv_full ? "Layer 2" : "Layer 1", max); return -1.0f;
     case V_THEME: text_cpy(b, THEMES[set.theme % NTHEMES].name, max); return (float)set.theme / (float)(NTHEMES - 1);
@@ -9663,8 +9657,66 @@ static void perf_send(void)
     set_dirty = 1;
 }
 
+static int sample_edit_item(int it, int32_t det)
+{
+    unsigned index, lane_index, field;
+    maths_sample_lane_config_t *lane;
+    uint32_t value;
+    int32_t step;
+    if (it < V_SAMPLE_FIRST || it > V_SAMPLE_LAST) return 0;
+    index = (unsigned)(it - V_SAMPLE_FIRST);
+    lane_index = index / SAMPLE_UI_FIELDS;
+    field = index % SAMPLE_UI_FIELDS;
+    lane = &sample_config_ui.lane[lane_index];
+    switch (field) {
+    case SAMPLE_UI_SLOT: {
+        int current = lane->slot == MATHS_SAMPLE_SLOT_NONE ? 32 : lane->slot;
+        int next = (current + det) % 33;
+        if (next < 0) next += 33;
+        value = next == 32 ? MATHS_SAMPLE_SLOT_NONE : (uint32_t)next;
+        break;
+    }
+    case SAMPLE_UI_LEVEL:
+        value = (uint32_t)clamp((int)lane->level + det, 0, 127);
+        break;
+    case SAMPLE_UI_PITCH:
+        value = (uint32_t)(int16_t)clamp((int)lane->pitch_cents + (int)det * (det > 1 || det < -1 ? 200 : 100), -2400, 2400);
+        break;
+    case SAMPLE_UI_LOW_CUT:
+        value = (uint32_t)clamp((int)lane->low_cut + det, 0, 127);
+        break;
+    case SAMPLE_UI_HIGH_CUT:
+        value = (uint32_t)clamp((int)lane->high_cut + det, 0, 127);
+        break;
+    case SAMPLE_UI_START:
+        step = det * 655;
+        value = (uint32_t)clamp((int)lane->start + step, 0, (int)lane->end - 1);
+        break;
+    case SAMPLE_UI_END:
+        step = det * 655;
+        value = (uint32_t)clamp((int)lane->end + step, (int)lane->start + 1, 65535);
+        break;
+    default: return 0;
+    }
+    if (!cmd(C_SAMPLE_CONFIG, lane_index, field, 0.f, value)) return 1;
+    switch (field) {
+    case SAMPLE_UI_SLOT: lane->slot = (uint8_t)value; break;
+    case SAMPLE_UI_LEVEL: lane->level = (uint8_t)value; break;
+    case SAMPLE_UI_PITCH: lane->pitch_cents = (int16_t)value; break;
+    case SAMPLE_UI_LOW_CUT: lane->low_cut = (uint8_t)value; break;
+    case SAMPLE_UI_HIGH_CUT: lane->high_cut = (uint8_t)value; break;
+    case SAMPLE_UI_START: lane->start = (uint16_t)value; break;
+    case SAMPLE_UI_END: lane->end = (uint16_t)value; break;
+    }
+    if (playback_mode == PLAY_MODE_SONG || selected_project >= 0)
+        song_project_work.sample_config = sample_config_ui;
+    scene_cur = 0xFF;
+    return 1;
+}
+
 static void edit_item(int it, int32_t det)
 {
+    if (sample_edit_item(it, det)) { item_say(it); return; }
     int d = det > 0 ? 1 : -1;
     if (it < 0)
         return;
@@ -9686,17 +9738,6 @@ static void edit_item(int it, int32_t det)
         return;
     }
     switch (it) {
-    case V_SN_NOISE_AMOUNT: case V_SN_NOISE_TONE: case V_SN_NOISE_DECAY:
-    case V_HH_NOISE_AMOUNT: case V_HH_NOISE_TONE: case V_HH_NOISE_DECAY: {
-        int k = it >= V_HH_NOISE_AMOUNT ? 1 : 0;
-        int field = (it - (k ? V_HH_NOISE_AMOUNT : V_SN_NOISE_AMOUNT));
-        int next = clamp((int)noise_ui[k][field] + (int)det, 0, 255);
-        if (next != noise_ui[k][field] && cmd(C_NOISE, (uint32_t)k, (uint32_t)field, 0.0f, (uint32_t)next)) {
-            noise_ui[k][field] = (uint8_t)next;
-            song_runtime_claim_noise((unsigned)k, (unsigned)field);
-        }
-        break;
-    }
     case V_SPLIT_POINT:
         set.cap_uni = (uint8_t)clamp((int)set.cap_uni + d, 1, 26);
         set_dirty = 1;
@@ -9833,7 +9874,7 @@ static void fill_patch(patch_t *p)
         p->vocab_count[l] = S.layer[l].vocab_count;
         memcpy(p->vocab_notes[l], S.layer[l].vocab_notes, sizeof p->vocab_notes[l]);
     }
-    memcpy(p->noise_cfg, noise_ui, sizeof p->noise_cfg);
+    p->sample_config = sample_config_ui;
 }
 
 static int load_from(const patch_t *src, int whole)
@@ -9848,7 +9889,7 @@ static int load_from(const patch_t *src, int whole)
         pbuf_busy = 0;
         return 0;
     }
-    memcpy(noise_ui, pbuf.noise_cfg, sizeof noise_ui);
+    sample_config_ui = pbuf.sample_config;
     if (whole) {
         uint8_t formula = pbuf.rsv[0] & 0x0Fu;
         uint8_t voicing = pbuf.rsv[1] & 0x03u;
@@ -9964,6 +10005,7 @@ static void song_editor_enter(void)
     song_project_work.muted_families = 0u;
     song_project_work.mute_all = 0u;
     song_project_work.activity_level = song_director_activity_for_style(pbuf.style);
+    song_project_work.sample_config = pbuf.sample_config;
 
     selected_project = -1;
     song_editor_source_slot = (uint8_t)source;
@@ -10048,6 +10090,7 @@ static void song_project_create(int destination)
     song_project_work.muted_families = 0u;
     song_project_work.mute_all = 0u;
     song_project_work.activity_level = song_director_activity_for_style(pbuf.style);
+    song_project_work.sample_config = pbuf.sample_config;
     if (!song_project_validate(&song_project_work) ||
         !song_project_encode(&song_project_work, (uint8_t *)&pbuf,
                              sizeof pbuf, &written) ||
@@ -10102,7 +10145,7 @@ static int song_project_stored_identity_matches(const uint8_t *wire, size_t leng
     if (song_project_get_u32(wire + 24u) > work->revision ||
         song_project_get_u32(wire + 52u) > work->blueprint_revision)
         return 0;
-    offset = SONG_PROJECT_HEADER_SIZE;
+    offset = song_project_get_u16(wire + 6u);
     for (i = 0; i < work->generated_section_count; ++i) {
         song_project_write_section(section, &work->generated_sections[i]);
         if (offset + SONG_PROJECT_SECTION_SIZE > length ||
@@ -10124,7 +10167,7 @@ static int song_project_save_director_settings(void)
         backup_hold || pbuf_busy) return 0;
     n = plat_store_size(patch_obj((int)selected_project));
     if (plat_store_status(patch_obj((int)selected_project)) != PLAT_STORE_PRESENT ||
-        n < (int)SONG_PROJECT_HEADER_SIZE || n > (int)SONG_PROJECT_MAX_SIZE ||
+        n < (int)SONG_PROJECT_HEADER_SIZE_V3 || n > (int)SONG_PROJECT_MAX_SIZE ||
         n > (int)sizeof pbuf) return 0;
     got = plat_store_load(patch_obj((int)selected_project), &pbuf, (uint32_t)sizeof pbuf);
     if (got != n || !song_project_wire_valid(wire, (size_t)n) ||
@@ -10177,7 +10220,7 @@ static int song_project_save(int slot)
     status = plat_store_status(patch_obj(slot));
     n = plat_store_size(patch_obj(slot));
     if (status != PLAT_STORE_PRESENT ||
-        n < (int)SONG_PROJECT_HEADER_SIZE ||
+        n < (int)SONG_PROJECT_HEADER_SIZE_V3 ||
         n > (int)SONG_PROJECT_MAX_SIZE || n > (int)sizeof pbuf) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Project changed", "save refused");
@@ -10638,7 +10681,7 @@ static void song_project_select(int slot)
         return;
     }
     n = plat_store_size(patch_obj(slot));
-    if (n < (int)SONG_PROJECT_HEADER_SIZE || n > (int)SONG_PROJECT_MAX_SIZE ||
+    if (n < (int)SONG_PROJECT_HEADER_SIZE_V3 || n > (int)SONG_PROJECT_MAX_SIZE ||
         n > (int)sizeof pbuf) {
         slot_inventory_set(slot, SLOT_INVALID);
         app_say("Invalid project", "selection refused");
@@ -10678,6 +10721,9 @@ static void song_project_select(int slot)
     }
     selected_project = -1;
     selected_project_source_slot = source_slot;
+
+    /* Project sample settings are independent of its source patch. */
+    pbuf.sample_config = song_project_work.sample_config;
 
     /* Load the verified source patch using the ordinary whole-patch path. */
     if (!load_from(&pbuf, 1)) {

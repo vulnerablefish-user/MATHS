@@ -76,9 +76,6 @@ static int candidate_targets_conflict(const song_gesture_target_set_t *targets,
         return 1;
     if (targets->layer_mask & owned->layer_mask)
         return 1;
-    if ((targets->noise_mask[0] & owned->noise_mask[0]) ||
-        (targets->noise_mask[1] & owned->noise_mask[1]))
-        return 1;
     if (targets->mod_bypass_mask & owned->mod_bypass_mask)
         return 1;
     if (targets->seq_setting_mask & owned->seq_setting_mask)

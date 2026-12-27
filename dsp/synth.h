@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include "fmath.h"
 #include "sample_playback.h"
+#include "sample_config.h"
 
 #ifndef SR
 #define SR            44100.0f    /* the platform's rate (fm1-base main_fm1.c FS) */
@@ -404,14 +405,7 @@ typedef struct {
     int32_t qt[DQ]; float qv[DQ]; int16_t qn[DQ]; int nq;   /* the queue: samples from now, velocity, note (unused) */
 } DrumV;
 typedef struct {
-    uint32_t rng;              /* independent xorshift state */
-    float env, lp, vel;        /* noise envelope, one-pole filter, trigger velocity */
-    uint8_t layer, off, pending, reserved;
-    uint8_t amount, tone, decay;   /* patch-controlled, compact 0..255 settings */
-} DrumNoise;
-typedef struct {
     DrumV v[NUM_DRUMS];
-    DrumNoise noise[2];        /* runtime-only: snare and hi-hat; never saved in patches */
     uint32_t hits;             /* hits so far (the tests watch it) */
     float flash[NUM_DRUMS];    /* the screen: a hit's light */
     float shape, shape_tgt;    /* Shape by: the layer's envelope, glided */
@@ -651,8 +645,11 @@ typedef struct Synth {
     /* Keyboard percussion event tracking; appended to preserve existing Synth offsets. */
     uint8_t key_hq, key_hd;           /* event count and most recently struck drum */
     uint8_t key_seen[NUM_LAYERS];     /* last key event consumed by each Percussion layer */
-    /* Stage 3A: one sample one-shot cache/state, in the existing .pool Synth object. */
-    MathsSamplePlayback sample_playback;
+    /* Stage 3D: shared decoder cache plus four 48-byte drum lane states. */
+    maths_sample_playback_cache_t sample_playback_cache;
+    MathsSamplePlayback sample_playback[4];
+    /* Stage 4A: persistent sample-drum controls, appended to preserve existing offsets. */
+    maths_sample_config_t sample_config;
 } Synth;
 
 /* API */

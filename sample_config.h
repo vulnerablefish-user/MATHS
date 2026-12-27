@@ -17,6 +17,10 @@
 #define MATHS_SAMPLE_POSITION_MIN     0u
 #define MATHS_SAMPLE_POSITION_MAX     65535u
 
+enum { MATHS_SAMPLE_FIELD_SLOT, MATHS_SAMPLE_FIELD_LEVEL, MATHS_SAMPLE_FIELD_PITCH,
+       MATHS_SAMPLE_FIELD_LOW_CUT, MATHS_SAMPLE_FIELD_HIGH_CUT,
+       MATHS_SAMPLE_FIELD_START, MATHS_SAMPLE_FIELD_END };
+
 typedef struct {
     uint8_t slot;             /* 0..31; 0xFF means disabled */
     uint8_t level;            /* 0..127 */
@@ -57,5 +61,19 @@ static inline int maths_sample_lane_config_valid(const maths_sample_lane_config_
         return 0;
     return 1;
 }
+
+static inline int maths_sample_config_valid(const maths_sample_config_t *config)
+{
+    unsigned i;
+    if (!config) return 0;
+    for (i = 0; i < MATHS_SAMPLE_LANE_COUNT; ++i)
+        if (!maths_sample_lane_config_valid(&config->lane[i])) return 0;
+    return 1;
+}
+
+_Static_assert(sizeof(maths_sample_lane_config_t) == MATHS_SAMPLE_LANE_CONFIG_BYTES,
+               "sample lane config must remain 10 bytes");
+_Static_assert(sizeof(maths_sample_config_t) == MATHS_SAMPLE_CONFIG_BYTES,
+               "sample config must remain 40 bytes");
 
 #endif

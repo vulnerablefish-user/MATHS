@@ -27,7 +27,6 @@ typedef struct {
     uint32_t param[SONG_GESTURE_TARGET_PARAM_WORDS];
     uint8_t macro_mask;
     uint8_t layer_mask;
-    uint8_t noise_mask[2];       /* amount, tone and decay for snare/hat */
     uint32_t mod_route[SONG_GESTURE_TARGET_MOD_ROUTE_WORDS];
     uint8_t mod_bypass_mask;
     uint8_t seq_setting_mask;    /* formula, voicing, and per-layer arpeggiator */

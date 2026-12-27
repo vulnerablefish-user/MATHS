@@ -87,3 +87,8 @@ jobs:
             song_scheduler.c tests/song_scheduler_test.c \
             -o build/song_scheduler_test
           build/song_scheduler_test
+
+      - name: Verify retired Event 25 is unavailable
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I. song_event_catalog.c tests/song_event_catalog_retirement_test.c -o build/song_event_catalog_retirement_test
+          build/song_event_catalog_retirement_test

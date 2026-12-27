@@ -7,6 +7,7 @@
 static void make_project(song_project_t *p)
 {
     song_project_bytes_zero((uint8_t *)p, sizeof *p);
+    maths_sample_config_defaults(&p->sample_config);
     p->source_slot = 0u;
     p->page_count = 2u;
     p->section_count = 2u;

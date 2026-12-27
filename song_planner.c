@@ -289,6 +289,7 @@ int song_planner_generate(const song_planner_brief_t *b, song_project_t *project
     planner_lengths(b->length_bars, count, &rng, lengths);
 
     song_project_bytes_zero((uint8_t *)&out, sizeof(out));
+    maths_sample_config_defaults(&out.sample_config);
     out.source_slot = b->source_slot;
     out.source_fingerprint = b->source_fingerprint;
     out.seed = b->seed;

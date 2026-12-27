@@ -4,7 +4,8 @@
  * Copyright (C) 2026 Charles Vestal). */
 #define MANIFOLD_DSP_UNIT
 #include "synth.h"
-#include <string.h>
+#include "sample_config.h"
+#include "sample_filter_coeffs.h"
 
 static const int16_t MATHS_IMA_STEP[89] = {
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
@@ -20,6 +21,54 @@ static const int8_t MATHS_IMA_INDEX[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
 static uint16_t sample_playback_rd16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | (uint16_t)p[1] << 8);
+}
+
+/* Select precomputed Butterworth coefficients. This may run in the audio
+ * interrupt when controls or a patch change, so it performs table copies only. */
+void maths_sample_playback_set_filter(MathsSamplePlayback *p,
+                                      uint8_t low_cut, uint8_t high_cut)
+{
+    const maths_sample_filter_coeff_t *c;
+    if (!p) return;
+    if (low_cut > MATHS_SAMPLE_CUTOFF_MAX) low_cut = MATHS_SAMPLE_CUTOFF_MAX;
+    if (high_cut > MATHS_SAMPLE_CUTOFF_MAX) high_cut = MATHS_SAMPLE_CUTOFF_MAX;
+    if (p->low_cut != low_cut) {
+        if (low_cut) {
+            c = &MATHS_SAMPLE_HPF_COEFFS[low_cut - 1u];
+            p->hpf_b0 = c->b0; p->hpf_b1 = c->b1; p->hpf_b2 = c->b0;
+            p->hpf_a1 = c->a1; p->hpf_a2 = c->a2;
+        }
+        p->low_cut = low_cut;
+        p->hpf_enabled = (uint8_t)(low_cut != 0u);
+        p->hpf_z1 = p->hpf_z2 = 0.f;
+    }
+    if (p->high_cut != high_cut) {
+        if (high_cut) {
+            c = &MATHS_SAMPLE_LPF_COEFFS[high_cut - 1u];
+            p->lpf_b0 = c->b0; p->lpf_b1 = c->b1; p->lpf_b2 = c->b0;
+            p->lpf_a1 = c->a1; p->lpf_a2 = c->a2;
+        }
+        p->high_cut = high_cut;
+        p->lpf_enabled = (uint8_t)(high_cut != 0u);
+        p->lpf_z1 = p->lpf_z2 = 0.f;
+    }
+}
+
+static float sample_playback_filter(MathsSamplePlayback *p, float x)
+{
+    if (p->hpf_enabled) {
+        float y = p->hpf_b0 * x + p->hpf_z1;
+        p->hpf_z1 = p->hpf_b1 * x - p->hpf_a1 * y + p->hpf_z2;
+        p->hpf_z2 = p->hpf_b2 * x - p->hpf_a2 * y;
+        x = y;
+    }
+    if (p->lpf_enabled) {
+        float y = p->lpf_b0 * x + p->lpf_z1;
+        p->lpf_z1 = p->lpf_b1 * x - p->lpf_a1 * y + p->lpf_z2;
+        p->lpf_z2 = p->lpf_b2 * x - p->lpf_a2 * y;
+        x = y;
+    }
+    return x;
 }
 
 static int16_t sample_playback_ima(uint8_t code, int32_t *predictor, int32_t *index)
@@ -42,13 +91,16 @@ static int16_t sample_playback_ima(uint8_t code, int32_t *predictor, int32_t *in
  * windows continue from the cached IMA state; jumps restart at a checkpoint.
  * Keep this decoder in XIP flash: the audio loop may call flash code, and
  * preserving the scarce .c1_text allocation is more important than a RAM copy. */
-static int sample_playback_cache_fill(MathsSamplePlayback *p, uint32_t window)
+static int sample_playback_cache_fill(MathsSamplePlayback *p,
+                                      maths_sample_playback_cache_t *c,
+                                      uint32_t window)
 {
     uint8_t checkpoint[4];
     uint8_t packed[17];
     uint32_t block, skip, count, bytes, i;
     int32_t predictor, index;
-    maths_sample_playback_cache_t *c = &p->cache;
+    if (!c)
+        return 0;
 
     if (c->valid && c->slot == p->slot && c->window == window)
         return 1;
@@ -57,12 +109,11 @@ static int sample_playback_cache_fill(MathsSamplePlayback *p, uint32_t window)
     if (count > MATHS_SAMPLE_PLAYBACK_CACHE_SAMPLES)
         count = MATHS_SAMPLE_PLAYBACK_CACHE_SAMPLES;
 
-    if (c->valid && c->slot == p->slot &&
-        c->window + MATHS_SAMPLE_PLAYBACK_WINDOW == window) {
-        /* The previous window's final sample is this window's first. */
-        predictor = c->predictor;
-        index = c->index;
-        c->pcm[0] = c->pcm[MATHS_SAMPLE_PLAYBACK_WINDOW];
+    if (p->decoder_valid && p->decoder_next_window == window) {
+        /* Continue this lane's IMA stream after another lane used the shared cache. */
+        predictor = p->decoder_predictor;
+        index = p->decoder_index;
+        c->pcm[0] = p->decoder_last_sample;
         bytes = count > 1u ? (count + 1u) / 2u : 0u;
         if (bytes && !maths_sample_bank_read(p->entry.adpcm_offset + window / 2u,
                                              packed, bytes))
@@ -115,17 +166,39 @@ static int sample_playback_cache_fill(MathsSamplePlayback *p, uint32_t window)
     c->slot = p->slot;
     c->predictor = (int16_t)predictor;
     c->index = (uint8_t)index;
+    p->decoder_next_window = window + MATHS_SAMPLE_PLAYBACK_WINDOW;
+    p->decoder_predictor = (int16_t)predictor;
+    p->decoder_index = (uint8_t)index;
+    p->decoder_last_sample = c->pcm[MATHS_SAMPLE_PLAYBACK_WINDOW];
+    p->decoder_valid = 1u;
     c->valid = 1u;
     return 1;
+}
+
+void maths_sample_playback_cache_init(maths_sample_playback_cache_t *c)
+{
+    if (!c) return;
+    c->window = 0xFFFFFFFFu;
+    c->slot = 0xFFFFFFFFu;
+    c->predictor = 0;
+    c->index = 0u;
+    c->valid = 0u;
 }
 
 void maths_sample_playback_init(MathsSamplePlayback *p)
 {
     if (!p)
         return;
-    memset(p, 0, sizeof *p);
-    p->cache.window = 0xFFFFFFFFu;
-    p->cache.slot = 0xFFFFFFFFu;
+    {
+        uint8_t *bytes = (uint8_t *)p;
+        uint32_t i;
+        for (i = 0; i < (uint32_t)sizeof *p; ++i)
+            bytes[i] = 0u;
+    }
+    p->slot = 0xFFu;
+    p->low_cut = 0xFFu;
+    p->high_cut = 0xFFu;
+    maths_sample_playback_set_filter(p, 0u, 0u);
 }
 
 void maths_sample_playback_stop(MathsSamplePlayback *p)
@@ -134,20 +207,26 @@ void maths_sample_playback_stop(MathsSamplePlayback *p)
         return;
     p->active = 0u;
     p->delay = 0u;
-    p->cache.valid = 0u;
+    p->decoder_valid = 0u;
 }
 
 void maths_sample_playback_trigger(MathsSamplePlayback *p, uint8_t slot,
                                    float velocity, int delay,
-                                   int16_t pitch_cents, float level)
+                                   int16_t pitch_cents, float level,
+                                   uint16_t start, uint16_t end)
 {
+    maths_sample_entry_t entry;
     if (!p)
         return;
     maths_sample_playback_stop(p);
     if (slot >= MATHS_SAMPLE_BANK_SLOTS ||
-        !maths_sample_bank_get(slot, &p->entry) ||
-        !p->entry.sample_count || !p->entry.sample_rate)
+        !maths_sample_bank_get(slot, &entry) ||
+        !entry.sample_count || !entry.sample_rate)
         return;
+    p->entry.adpcm_offset = entry.adpcm_offset;
+    p->entry.checkpoint_offset = entry.checkpoint_offset;
+    p->entry.sample_count = entry.sample_count;
+    p->entry.sample_rate = entry.sample_rate;
 
     if (velocity < 0.f) velocity = 0.f;
     if (velocity > 1.f) velocity = 1.f;
@@ -158,18 +237,31 @@ void maths_sample_playback_trigger(MathsSamplePlayback *p, uint8_t slot,
     if (delay < 0) delay = 0;
     if (delay >= SUB) delay = SUB - 1;
 
+    {
+        uint32_t whole = entry.sample_count / 65535u;
+        uint32_t remainder = entry.sample_count % 65535u;
+        uint32_t first = whole * start + (remainder * start) / 65535u;
+        uint32_t last = end == 0xFFFFu ? entry.sample_count :
+            whole * end + (remainder * end) / 65535u;
+        if (first >= entry.sample_count) first = entry.sample_count - 1u;
+        if (last > entry.sample_count) last = entry.sample_count;
+        if (last <= first) last = first + 1u;
+        p->position = (float)first;
+        p->entry.sample_count = last;
+    }
     p->slot = slot;
-    p->position = 0.f;
     p->increment = ((float)p->entry.sample_rate / SR) *
                    powf(2.f, (float)pitch_cents / 1200.f);
     p->gain = velocity * level;
     p->delay = (uint32_t)delay;
+    p->hpf_z1 = p->hpf_z2 = 0.f;
+    p->lpf_z1 = p->lpf_z2 = 0.f;
     p->active = (uint8_t)(p->increment > 0.f && p->gain > 0.f);
-    p->cache.valid = 0u;
 }
 
 void maths_sample_playback_mix(MathsSamplePlayback *p,
-                                       float *left, float *right,
+                               maths_sample_playback_cache_t *cache,
+                               float *left, float *right,
                                        float *drum_left, float *drum_right, int n)
 {
     int i;
@@ -189,19 +281,22 @@ void maths_sample_playback_mix(MathsSamplePlayback *p,
         }
         sample_index = (uint32_t)p->position;
         window = sample_index & ~(MATHS_SAMPLE_PLAYBACK_WINDOW - 1u);
-        if (!sample_playback_cache_fill(p, window)) {
+        if (!sample_playback_cache_fill(p, cache, window)) {
             p->active = 0u;
             break;
         }
-        offset = sample_index - p->cache.window;
+        offset = sample_index - cache->window;
         if (offset >= MATHS_SAMPLE_PLAYBACK_WINDOW) {
             p->active = 0u;
             break;
         }
         fraction = p->position - (float)sample_index;
-        a = (float)p->cache.pcm[offset];
-        b = (float)p->cache.pcm[offset + 1u];
-        value = (a + (b - a) * fraction) * (1.f / 32768.f) * p->gain;
+        a = (float)cache->pcm[offset];
+        b = (float)cache->pcm[offset + 1u];
+        value = (a + (b - a) * fraction) * (1.f / 32768.f);
+        if (p->hpf_enabled || p->lpf_enabled)
+            value = sample_playback_filter(p, value);
+        value *= p->gain;
         left[i] += value;
         right[i] += value;
         if (drum_left) drum_left[i] += value;

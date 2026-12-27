@@ -111,6 +111,25 @@ jobs:
             dsp/sample_playback.c tests/sample_playback_test.c -lm
           "$RUNNER_TEMP/sample_playback_test"
 
+      - name: Run MATHS Song Project v4 / v3 compatibility host test
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror -I. \
+            tests/song_project_test.c -o "$RUNNER_TEMP/song_project_test"
+          "$RUNNER_TEMP/song_project_test"
+
+      - name: Run MATHS Song Planner sample-config defaults test
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror -I. \
+            song_planner.c tests/song_planner_test.c -o "$RUNNER_TEMP/song_planner_test"
+          "$RUNNER_TEMP/song_planner_test"
+
+      - name: Run MATHS Song Blueprint sample-config preservation test
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror -I. \
+            song_event_catalog.c song_blueprint.c song_planner.c tests/song_blueprint_test.c \
+            -o "$RUNNER_TEMP/song_blueprint_test"
+          "$RUNNER_TEMP/song_blueprint_test"
+
       - name: Run MATHS sample-bank firmware access host test
         run: |
           cc -O2 -std=c99 -Wall -Wextra -Werror \

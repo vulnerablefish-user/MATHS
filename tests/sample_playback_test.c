@@ -12,6 +12,7 @@
 #define TEST_ADPCM_OFFSET (TEST_CHECKPOINTS * 4u)
 static uint8_t bank_data[TEST_ADPCM_OFFSET + TEST_ADPCM_BYTES];
 static int bank_ready;
+static unsigned checkpoint_read_count;
 static maths_sample_entry_t bank_entry;
 static int16_t reference_samples[TEST_SAMPLES];
 
@@ -28,7 +29,7 @@ int maths_sample_bank_ready(void) { return bank_ready; }
 uint8_t maths_sample_bank_count(void) { return bank_ready ? 1u : 0u; }
 int maths_sample_bank_get(uint8_t slot, maths_sample_entry_t *entry)
 {
-    if (!bank_ready || slot != 0u || !entry) return 0;
+    if (!bank_ready || slot > 3u || !entry) return 0;
     *entry = bank_entry;
     return 1;
 }
@@ -36,6 +37,7 @@ int maths_sample_bank_read(uint32_t offset, uint8_t *dst, uint32_t length)
 {
     if (!bank_ready || !dst || offset > sizeof bank_data ||
         length > sizeof bank_data - offset) return 0;
+    if (offset < TEST_ADPCM_OFFSET) checkpoint_read_count++;
     memcpy(dst, bank_data + offset, length);
     return 1;
 }
@@ -92,14 +94,16 @@ static void expect_near(float actual, float expected)
 static void test_decoder_and_cache_windows(void)
 {
     MathsSamplePlayback p;
+    maths_sample_playback_cache_t cache;
     float left[140] = {0}, right[140] = {0};
     static const uint32_t probes[] = {0u, 1u, 31u, 32u, 63u, 64u, 95u, 96u, 127u, 128u, 129u, 139u};
     unsigned k;
     install_test_sample(TEST_SAMPLES, 44100u);
+    maths_sample_playback_cache_init(&cache);
     maths_sample_playback_init(&p);
-    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
     assert(p.active);
-    maths_sample_playback_mix(&p, left, right, 0, 0, 140);
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 140);
     for (k = 0u; k < sizeof probes / sizeof probes[0]; ++k) {
         uint32_t i = probes[k];
         expect_near(left[i], (float)reference_samples[i] / 32768.f);
@@ -111,26 +115,49 @@ static void test_decoder_and_cache_windows(void)
 static void test_checkpoint_seek(void)
 {
     MathsSamplePlayback p;
+    maths_sample_playback_cache_t cache;
     float left[1] = {0}, right[1] = {0};
     install_test_sample(TEST_SAMPLES, 44100u);
+    maths_sample_playback_cache_init(&cache);
     maths_sample_playback_init(&p);
-    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
     p.position = 128.f;             /* force a non-sequential checkpoint refill */
-    p.cache.valid = 0u;
-    maths_sample_playback_mix(&p, left, right, 0, 0, 1);
+    cache.valid = 0u;
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 1);
     expect_near(left[0], (float)reference_samples[128] / 32768.f);
+}
+
+static void test_start_end_trim(void)
+{
+    MathsSamplePlayback p;
+    maths_sample_playback_cache_t cache;
+    float left[4] = {0}, right[4] = {0};
+    uint32_t first;
+    install_test_sample(TEST_SAMPLES, 44100u);
+    maths_sample_playback_cache_init(&cache);
+    maths_sample_playback_init(&p);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f, 16384u, 32768u);
+    assert(p.active);
+    first = (uint32_t)p.position;
+    assert(first >= 74u && first <= 75u);
+    assert(p.entry.sample_count >= 149u && p.entry.sample_count <= 151u);
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 4);
+    expect_near(left[0], (float)reference_samples[first] / 32768.f);
+    expect_near(left[1], (float)reference_samples[first + 1u] / 32768.f);
 }
 
 static void test_fractional_pitch_interpolation_and_stem_mix(void)
 {
     MathsSamplePlayback p;
+    maths_sample_playback_cache_t cache;
     float left[4] = {0}, right[4] = {0}, drum_l[4] = {0}, drum_r[4] = {0};
     float s0, s1, s2;
     install_test_sample(TEST_SAMPLES, 22050u);
+    maths_sample_playback_cache_init(&cache);
     maths_sample_playback_init(&p);
-    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
     assert(p.increment > 0.499f && p.increment < 0.501f);
-    maths_sample_playback_mix(&p, left, right, drum_l, drum_r, 4);
+    maths_sample_playback_mix(&p, &cache, left, right, drum_l, drum_r, 4);
     s0 = (float)reference_samples[0] / 32768.f;
     s1 = (float)reference_samples[1] / 32768.f;
     s2 = (float)reference_samples[2] / 32768.f;
@@ -142,43 +169,217 @@ static void test_fractional_pitch_interpolation_and_stem_mix(void)
     expect_near(drum_l[1], left[1]);
     expect_near(drum_r[1], left[1]);
 
-    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 1200, 1.f);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 1200, 1.f, 0u, 0xFFFFu);
     assert(p.increment > 0.999f && p.increment < 1.001f);
+}
+
+static void test_sample_lane_filters(void)
+{
+    MathsSamplePlayback dry, wet;
+    maths_sample_playback_cache_t dry_cache, wet_cache;
+    float dry_l[64] = {0}, dry_r[64] = {0};
+    float wet_l[64] = {0}, wet_r[64] = {0};
+    float stem_l[64] = {0}, stem_r[64] = {0};
+    float difference = 0.f;
+    float hpf_state, lpf_state;
+    unsigned i;
+
+    install_test_sample(TEST_SAMPLES, 44100u);
+    maths_sample_playback_cache_init(&dry_cache);
+    maths_sample_playback_cache_init(&wet_cache);
+    maths_sample_playback_init(&dry);
+    maths_sample_playback_init(&wet);
+    maths_sample_playback_set_filter(&wet, 48u, 96u);
+    assert(wet.hpf_enabled && wet.lpf_enabled);
+    assert(isfinite(wet.hpf_b0) && isfinite(wet.hpf_a2));
+    assert(isfinite(wet.lpf_b0) && isfinite(wet.lpf_a2));
+    assert(wet.hpf_a2 > 0.f && wet.hpf_a2 < 1.f);
+    assert(wet.lpf_a2 > 0.f && wet.lpf_a2 < 1.f);
+
+    maths_sample_playback_trigger(&dry, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_trigger(&wet, 1u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_mix(&dry, &dry_cache, dry_l, dry_r, 0, 0, 64);
+    maths_sample_playback_mix(&wet, &wet_cache, wet_l, wet_r, stem_l, stem_r, 64);
+    for (i = 0u; i < 64u; ++i) {
+        difference += fabsf(wet_l[i] - dry_l[i]);
+        expect_near(wet_r[i], wet_l[i]);
+        expect_near(stem_l[i], wet_l[i]);
+        expect_near(stem_r[i], wet_l[i]);
+        assert(isfinite(wet_l[i]));
+    }
+    assert(difference > 0.001f);
+    hpf_state = wet.hpf_z1;
+    lpf_state = wet.lpf_z1;
+    assert(hpf_state != 0.f || wet.hpf_z2 != 0.f);
+    assert(lpf_state != 0.f || wet.lpf_z2 != 0.f);
+    maths_sample_playback_set_filter(&wet, 48u, 96u);
+    expect_near(wet.hpf_z1, hpf_state); /* same values do not rebuild/reset coefficients */
+    expect_near(wet.lpf_z1, lpf_state);
+    maths_sample_playback_set_filter(&wet, 49u, 96u);
+    assert(wet.hpf_z1 == 0.f && wet.hpf_z2 == 0.f);
+    expect_near(wet.lpf_z1, lpf_state); /* changing HPF leaves LPF state independent */
+
+    /* Zero is a true bypass; it must return to the decoder's unfiltered output. */
+    maths_sample_playback_set_filter(&wet, 0u, 0u);
+    assert(!wet.hpf_enabled && !wet.lpf_enabled);
+    memset(wet_l, 0, sizeof wet_l);
+    memset(wet_r, 0, sizeof wet_r);
+    memset(stem_l, 0, sizeof stem_l);
+    memset(stem_r, 0, sizeof stem_r);
+    maths_sample_playback_trigger(&wet, 1u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_mix(&wet, &wet_cache, wet_l, wet_r, stem_l, stem_r, 64);
+    for (i = 0u; i < 64u; ++i)
+        expect_near(wet_l[i], dry_l[i]);
+}
+
+static void test_four_lane_filter_state_isolation(void)
+{
+    MathsSamplePlayback lane[4];
+    maths_sample_playback_cache_t cache;
+    float left[4][64] = {{0}};
+    float right[4][64] = {{0}};
+    static const uint8_t cutoff[4] = {16u, 32u, 48u, 64u};
+    unsigned i, j;
+
+    install_test_sample(TEST_SAMPLES, 44100u);
+    maths_sample_playback_cache_init(&cache);
+    for (i = 0u; i < 4u; ++i) {
+        maths_sample_playback_init(&lane[i]);
+        maths_sample_playback_set_filter(&lane[i], cutoff[i], 0u);
+        maths_sample_playback_trigger(&lane[i], (uint8_t)i, 1.f, 0, 0, 1.f,
+                                      0u, 0xFFFFu);
+        maths_sample_playback_mix(&lane[i], &cache, left[i], right[i], 0, 0, 64);
+        assert(lane[i].hpf_enabled && !lane[i].lpf_enabled);
+        assert(lane[i].hpf_z1 != 0.f || lane[i].hpf_z2 != 0.f);
+    }
+    for (i = 0u; i < 4u; ++i) {
+        for (j = i + 1u; j < 4u; ++j) {
+            assert(lane[i].hpf_z1 != lane[j].hpf_z1 ||
+                   lane[i].hpf_z2 != lane[j].hpf_z2);
+            assert(left[i][20] != left[j][20]);
+        }
+    }
+}
+
+static void test_filter_coefficient_table_and_updates(void)
+{
+    MathsSamplePlayback p;
+    unsigned value;
+    maths_sample_playback_init(&p);
+    for (value = 1u; value <= 127u; ++value) {
+        maths_sample_playback_set_filter(&p, (uint8_t)value, (uint8_t)value);
+        assert(p.hpf_enabled && p.lpf_enabled);
+        assert(isfinite(p.hpf_b0) && isfinite(p.hpf_b1));
+        assert(isfinite(p.hpf_a1) && isfinite(p.hpf_a2));
+        assert(isfinite(p.lpf_b0) && isfinite(p.lpf_b1));
+        assert(isfinite(p.lpf_a1) && isfinite(p.lpf_a2));
+        assert(p.hpf_a2 > -1.f && p.hpf_a2 < 1.f);
+        assert(p.lpf_a2 > -1.f && p.lpf_a2 < 1.f);
+    }
+    p.hpf_z1 = 0.25f; p.hpf_z2 = -0.5f;
+    p.lpf_z1 = 0.75f; p.lpf_z2 = -0.125f;
+    maths_sample_playback_set_filter(&p, 127u, 127u);
+    assert(p.hpf_z1 == 0.25f && p.hpf_z2 == -0.5f);
+    assert(p.lpf_z1 == 0.75f && p.lpf_z2 == -0.125f);
+    maths_sample_playback_set_filter(&p, 126u, 127u);
+    assert(p.hpf_z1 == 0.f && p.hpf_z2 == 0.f);
+    assert(p.lpf_z1 == 0.75f && p.lpf_z2 == -0.125f);
+    maths_sample_playback_set_filter(&p, 0u, 0u);
+    assert(!p.hpf_enabled && !p.lpf_enabled);
 }
 
 static void test_delay_retrigger_and_one_shot_end(void)
 {
     MathsSamplePlayback p;
+    maths_sample_playback_cache_t cache;
     float left[20] = {0}, right[20] = {0};
     float first;
     install_test_sample(8u, 44100u);
+    maths_sample_playback_cache_init(&cache);
     maths_sample_playback_init(&p);
-    maths_sample_playback_trigger(&p, 0u, 1.f, 3, 0, 1.f);
-    maths_sample_playback_mix(&p, left, right, 0, 0, 5);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 3, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 5);
     assert(left[0] == 0.f && left[1] == 0.f && left[2] == 0.f);
     expect_near(left[3], (float)reference_samples[0] / 32768.f);
     first = left[3];
-    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
     memset(left, 0, sizeof left);
     memset(right, 0, sizeof right);
-    maths_sample_playback_mix(&p, left, right, 0, 0, 1);
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 1);
     expect_near(left[0], first);
     memset(left, 0, sizeof left);
     memset(right, 0, sizeof right);
-    maths_sample_playback_mix(&p, left, right, 0, 0, 20);
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 20);
     assert(!p.active);
     for (int i = 7; i < 20; ++i) assert(left[i] == 0.f);
+}
+
+
+static void test_four_simultaneous_lanes_share_cache(void)
+{
+    MathsSamplePlayback kick, snare, hat, tom;
+    maths_sample_playback_cache_t cache;
+    float left[128] = {0}, right[128] = {0};
+    float drum_l[128] = {0}, drum_r[128] = {0};
+    uint32_t i;
+
+    install_test_sample(TEST_SAMPLES, 44100u);
+    maths_sample_playback_cache_init(&cache);
+    maths_sample_playback_init(&kick);
+    maths_sample_playback_init(&snare);
+    maths_sample_playback_init(&hat);
+    maths_sample_playback_init(&tom);
+    maths_sample_playback_trigger(&kick, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_trigger(&snare, 1u, 0.5f, 0, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_trigger(&hat, 2u, 0.25f, 0, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_trigger(&tom, 3u, 0.125f, 0, 0, 1.f, 0u, 0xFFFFu);
+    assert(kick.active && snare.active && hat.active && tom.active);
+
+    maths_sample_playback_mix(&kick, &cache, left, right, drum_l, drum_r, 64);
+    maths_sample_playback_mix(&snare, &cache, left, right, drum_l, drum_r, 64);
+    maths_sample_playback_mix(&hat, &cache, left, right, drum_l, drum_r, 64);
+    maths_sample_playback_mix(&tom, &cache, left, right, drum_l, drum_r, 64);
+    for (i = 0u; i < 64u; ++i) {
+        float expected = 1.875f * (float)reference_samples[i] / 32768.f;
+        expect_near(left[i], expected);
+        expect_near(right[i], expected);
+        expect_near(drum_l[i], expected);
+        expect_near(drum_r[i], expected);
+    }
+
+    /* Restarting kick must not steal any of the three continuing decoder states. */
+    checkpoint_read_count = 0u;
+    maths_sample_playback_trigger(&kick, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
+    maths_sample_playback_mix(&kick, &cache, left + 64, right + 64,
+                              drum_l + 64, drum_r + 64, 64);
+    maths_sample_playback_mix(&snare, &cache, left + 64, right + 64,
+                              drum_l + 64, drum_r + 64, 64);
+    maths_sample_playback_mix(&hat, &cache, left + 64, right + 64,
+                              drum_l + 64, drum_r + 64, 64);
+    maths_sample_playback_mix(&tom, &cache, left + 64, right + 64,
+                              drum_l + 64, drum_r + 64, 64);
+    assert(checkpoint_read_count == 1u); /* only restarted kick needs a checkpoint */
+    for (i = 64u; i < 128u; ++i) {
+        float expected = ((float)reference_samples[i - 64u] +
+                          0.875f * (float)reference_samples[i]) / 32768.f;
+        expect_near(left[i], expected);
+        expect_near(right[i], expected);
+        expect_near(drum_l[i], expected);
+        expect_near(drum_r[i], expected);
+    }
 }
 
 static void test_missing_bank_is_silent(void)
 {
     MathsSamplePlayback p;
+    maths_sample_playback_cache_t cache;
     float left[4] = {0}, right[4] = {0};
     bank_ready = 0;
+    maths_sample_playback_cache_init(&cache);
     maths_sample_playback_init(&p);
-    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
     assert(!p.active);
-    maths_sample_playback_mix(&p, left, right, 0, 0, 4);
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 4);
     for (int i = 0; i < 4; ++i) assert(left[i] == 0.f && right[i] == 0.f);
 }
 
@@ -186,9 +387,14 @@ int main(void)
 {
     test_decoder_and_cache_windows();
     test_checkpoint_seek();
+    test_start_end_trim();
     test_fractional_pitch_interpolation_and_stem_mix();
+    test_sample_lane_filters();
+    test_four_lane_filter_state_isolation();
+    test_filter_coefficient_table_and_updates();
     test_delay_retrigger_and_one_shot_end();
+    test_four_simultaneous_lanes_share_cache();
     test_missing_bank_is_silent();
-    puts("MATHS sample playback Stage 3A: OK");
+    puts("MATHS sample playback Stage 4B filters: OK");
     return 0;
 }

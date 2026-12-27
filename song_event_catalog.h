@@ -58,7 +58,7 @@ enum {
     SONG_EVENT_ID_22 = 22, /* Family C: Build percussion intensity */
     SONG_EVENT_ID_23 = 23, /* Family C: Break groove */
     SONG_EVENT_ID_24 = 24, /* Family C: Return with impact */
-    SONG_EVENT_ID_25 = 25, /* Family C: Noise texture */
+    SONG_EVENT_ID_25 = 25, /* Reserved: retired snare/hat noise texture; never reuse. */
     SONG_EVENT_ID_26 = 26, /* Family C: Pattern change */
     SONG_EVENT_ID_27 = 27, /* Family D: Layer presence */
     SONG_EVENT_ID_28 = 28, /* Family D: Layer prominence */

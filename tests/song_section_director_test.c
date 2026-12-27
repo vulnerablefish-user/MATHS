@@ -9,6 +9,7 @@ static song_project_t project_make(void)
 {
     song_project_t p;
     memset(&p, 0, sizeof p);
+    maths_sample_config_defaults(&p.sample_config);
     p.source_slot = 2u;
     p.page_count = 8u;
     p.section_count = 3u;

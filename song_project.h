@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* MSP1 v3 Song Project persistent byte format. */
+/* MSP1 v4 Song Project persistent byte format; v3 remains readable. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "sample_config.h"
 
 #define SONG_PROJECT_MAGIC "MSP1"
-#define SONG_PROJECT_VERSION 3u
+#define SONG_PROJECT_VERSION 4u
+#define SONG_PROJECT_VERSION_V3 3u
 #define SONG_PROJECT_ACTIVITY_SPARSE 0u
 #define SONG_PROJECT_ACTIVITY_MODERATE 1u
 #define SONG_PROJECT_ACTIVITY_BUSY 2u
@@ -18,7 +20,8 @@
 #define SONG_PROJECT_FAMILY_VOICE1   0x20u
 #define SONG_PROJECT_FAMILY_VOICE2   0x40u
 #define SONG_PROJECT_FAMILY_MASK     0x7Fu
-#define SONG_PROJECT_HEADER_SIZE 64u
+#define SONG_PROJECT_HEADER_SIZE_V3 64u
+#define SONG_PROJECT_HEADER_SIZE 104u
 #define SONG_PROJECT_PAGE_SIZE 4u
 #define SONG_PROJECT_EVENT_SIZE 7u
 #define SONG_PROJECT_SECTION_SIZE 8u
@@ -28,6 +31,10 @@
 #define SONG_PROJECT_EVENTS_PER_PAGE 16u
 #define SONG_PROJECT_MAX_EVENTS (SONG_PROJECT_MAX_PAGES * SONG_PROJECT_EVENTS_PER_PAGE)
 #define SONG_PROJECT_MAX_SECTIONS 24u
+#define SONG_PROJECT_MAX_SIZE_V3 (SONG_PROJECT_HEADER_SIZE_V3 + \
+    2u * SONG_PROJECT_MAX_SECTIONS * SONG_PROJECT_SECTION_SIZE + \
+    SONG_PROJECT_MAX_PAGES * SONG_PROJECT_PAGE_SIZE + \
+    SONG_PROJECT_MAX_EVENTS * SONG_PROJECT_EVENT_SIZE)
 #define SONG_PROJECT_MAX_SIZE (SONG_PROJECT_HEADER_SIZE + \
     2u * SONG_PROJECT_MAX_SECTIONS * SONG_PROJECT_SECTION_SIZE + \
     SONG_PROJECT_MAX_PAGES * SONG_PROJECT_PAGE_SIZE + \
@@ -93,6 +100,7 @@ typedef struct {
     song_project_section_t sections[SONG_PROJECT_MAX_SECTIONS];
     song_project_page_t pages[SONG_PROJECT_MAX_PAGES];
     song_project_event_t events[SONG_PROJECT_MAX_EVENTS];
+    maths_sample_config_t sample_config;
 } song_project_t;
 
 static inline void song_project_bytes_zero(uint8_t *dst, size_t length)
@@ -221,7 +229,8 @@ static inline int song_project_validate(const song_project_t *p)
     if (!p || p->source_slot >= 64u || p->flags != 0u ||
         p->archetype > SONG_PROJECT_ARCHETYPE_MAX || p->generation_flags != 0u ||
         (p->muted_families & (uint8_t)~SONG_PROJECT_FAMILY_MASK) != 0u ||
-        p->mute_all > 1u || p->activity_level > SONG_PROJECT_ACTIVITY_DENSE)
+        p->mute_all > 1u || p->activity_level > SONG_PROJECT_ACTIVITY_DENSE ||
+        !maths_sample_config_valid(&p->sample_config))
         return 0;
     n = song_project_encoded_size(p->page_count, p->generated_section_count, p->section_count);
     if (!n || n > SONG_PROJECT_STORAGE_MAX ||
@@ -260,6 +269,36 @@ static inline size_t song_project_encoded_size_for(const song_project_t *p)
 {
     return p ? song_project_encoded_size(p->page_count, p->generated_section_count,
                                          p->section_count) : 0u;
+}
+
+static inline void song_project_write_sample_config(uint8_t *out,
+                                                       const maths_sample_config_t *config)
+{
+    unsigned i;
+    for (i = 0u; i < MATHS_SAMPLE_LANE_COUNT; ++i) {
+        const maths_sample_lane_config_t *lane = &config->lane[i];
+        uint8_t *dst = out + i * MATHS_SAMPLE_LANE_CONFIG_BYTES;
+        dst[0] = lane->slot; dst[1] = lane->level;
+        song_project_put_u16(dst + 2u, (uint16_t)lane->pitch_cents);
+        dst[4] = lane->low_cut; dst[5] = lane->high_cut;
+        song_project_put_u16(dst + 6u, lane->start);
+        song_project_put_u16(dst + 8u, lane->end);
+    }
+}
+
+static inline void song_project_read_sample_config(maths_sample_config_t *config,
+                                                      const uint8_t *in)
+{
+    unsigned i;
+    for (i = 0u; i < MATHS_SAMPLE_LANE_COUNT; ++i) {
+        maths_sample_lane_config_t *lane = &config->lane[i];
+        const uint8_t *src = in + i * MATHS_SAMPLE_LANE_CONFIG_BYTES;
+        lane->slot = src[0]; lane->level = src[1];
+        lane->pitch_cents = (int16_t)song_project_get_u16(src + 2u);
+        lane->low_cut = src[4]; lane->high_cut = src[5];
+        lane->start = song_project_get_u16(src + 6u);
+        lane->end = song_project_get_u16(src + 8u);
+    }
 }
 
 static inline int song_project_encode(const song_project_t *p, uint8_t *out,
@@ -309,6 +348,7 @@ static inline int song_project_encode(const song_project_t *p, uint8_t *out,
         song_project_put_u16(out + offset + 3u, e->duration);
         out[offset + 5u] = e->param_a; out[offset + 6u] = e->param_b;
     }
+    song_project_write_sample_config(out + SONG_PROJECT_HEADER_SIZE_V3, &p->sample_config);
     song_project_put_u32(out + 28u, song_project_crc32(out, length));
     if (written) *written = length;
     return 1;
@@ -318,12 +358,15 @@ static inline int song_project_wire_valid(const uint8_t *data, size_t length)
 {
     size_t expected, i, offset, event_count;
     uint8_t pages, generated, sections;
-    if (!data || length < SONG_PROJECT_HEADER_SIZE || length > SONG_PROJECT_STORAGE_MAX)
+    uint16_t version, header_size;
+    if (!data || length < SONG_PROJECT_HEADER_SIZE_V3 || length > SONG_PROJECT_STORAGE_MAX)
         return 0;
+    version = song_project_get_u16(data + 4u);
+    header_size = song_project_get_u16(data + 6u);
     if (!song_project_bytes_equal(data, (const uint8_t *)SONG_PROJECT_MAGIC, 4u) ||
-        song_project_get_u16(data + 4u) != SONG_PROJECT_VERSION ||
-        song_project_get_u16(data + 6u) != SONG_PROJECT_HEADER_SIZE ||
-        data[9] != 0u || data[19] != SONG_PROJECT_EVENT_SIZE)
+        !((version == SONG_PROJECT_VERSION_V3 && header_size == SONG_PROJECT_HEADER_SIZE_V3) ||
+          (version == SONG_PROJECT_VERSION && header_size == SONG_PROJECT_HEADER_SIZE)) ||
+        data[9] != 0u || data[19] != SONG_PROJECT_EVENT_SIZE || length < header_size)
         return 0;
     pages = data[18]; generated = data[35]; sections = data[36];
     if (data[8] >= 64u || pages == 0u || pages > SONG_PROJECT_MAX_PAGES ||
@@ -331,7 +374,7 @@ static inline int song_project_wire_valid(const uint8_t *data, size_t length)
         sections > SONG_PROJECT_MAX_SECTIONS || data[32] > SONG_PROJECT_ARCHETYPE_MAX ||
         data[37] != 0u)
         return 0;
-    expected = song_project_encoded_size(pages, generated, sections);
+    expected = song_project_encoded_size(pages, generated, sections) - SONG_PROJECT_HEADER_SIZE + header_size;
     if (length != expected ||
         song_project_get_u16(data + 20u) != (uint16_t)(pages * SONG_PROJECT_EVENTS_PER_PAGE) ||
         song_project_get_u16(data + 22u) != expected ||
@@ -339,8 +382,14 @@ static inline int song_project_wire_valid(const uint8_t *data, size_t length)
         return 0;
     if ((data[56] & (uint8_t)~SONG_PROJECT_FAMILY_MASK) != 0u ||
         data[57] > 1u || data[58] > SONG_PROJECT_ACTIVITY_DENSE) return 0;
-    for (i = 59u; i < SONG_PROJECT_HEADER_SIZE; ++i) if (data[i] != 0u) return 0;
-    offset = SONG_PROJECT_HEADER_SIZE;
+    for (i = 59u; i < SONG_PROJECT_HEADER_SIZE_V3; ++i)
+        if (data[i] != 0u) return 0;
+    if (version == SONG_PROJECT_VERSION) {
+        maths_sample_config_t config;
+        song_project_read_sample_config(&config, data + SONG_PROJECT_HEADER_SIZE_V3);
+        if (!maths_sample_config_valid(&config)) return 0;
+    }
+    offset = header_size;
     for (i = 0; i < (size_t)generated + sections; ++i, offset += SONG_PROJECT_SECTION_SIZE) {
         unsigned end = (unsigned)data[offset] + (unsigned)data[offset + 1u];
         size_t local = (i < generated) ? i : i - generated;
@@ -406,7 +455,10 @@ static inline int song_project_decode(const uint8_t *data, size_t length,
     p->muted_families = data[56];
     p->mute_all = data[57];
     p->activity_level = data[58];
-    offset = SONG_PROJECT_HEADER_SIZE;
+    maths_sample_config_defaults(&p->sample_config);
+    if (song_project_get_u16(data + 4u) == SONG_PROJECT_VERSION)
+        song_project_read_sample_config(&p->sample_config, data + SONG_PROJECT_HEADER_SIZE_V3);
+    offset = song_project_get_u16(data + 6u);
     for (i = 0; i < generated; ++i, offset += SONG_PROJECT_SECTION_SIZE)
         song_project_read_section(&p->generated_sections[i], data + offset);
     for (i = 0; i < sections; ++i, offset += SONG_PROJECT_SECTION_SIZE)
