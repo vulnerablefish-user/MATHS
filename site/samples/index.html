@@ -205,10 +205,27 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
 
   function onMidiMessage(event) {
     const d=event.data;
-    if(!pending||d.length<7||d[0]!==0xF0||d[d.length-1]!==0xF7||
-      d[1]!==BANK.manufacturer||d[2]!==BANK.product0||d[3]!==BANK.product1||d[4]!==pending.command)return;
+    /* Ignore ordinary MIDI, but never silently discard an incoming SysEx frame. */
+    if(!d.length || d[0]!==0xF0)return;
+    const command=d.length>4?d[4]:null;
+    const isFrame=d.length>=7 && d[d.length-1]===0xF7 &&
+      d[1]===BANK.manufacturer && d[2]===BANK.product0 && d[3]===BANK.product1;
+    const matches=!!(pending && isFrame && command===pending.command);
+    const preview=Array.from(d.slice(0,Math.min(d.length,16)))
+      .map(value=>value.toString(16).padStart(2,"0")).join(" ");
+    log("RX SysEx len="+d.length+" cmd="+(command===null?"?":command)+
+      " pending="+(pending?pending.command:"none")+" match="+(matches?"yes":"no")+
+      " bytes="+preview+(d.length>16?" …":""));
+    if(!matches)return;
     const payload=Array.from(d.slice(5,d.length-1)),current=pending;pending=null;clearTimeout(current.timer);
-    try{current.resolve(current.check(payload));}catch(error){current.reject(error);}
+    try{
+      const result=current.check(payload);
+      log("ACK cmd="+command+" accepted; payload="+payload.join(","));
+      current.resolve(result);
+    }catch(error){
+      log("ACK cmd="+command+" rejected: "+error.message+"; payload="+payload.join(","));
+      current.reject(error);
+    }
   }
   function frame(command,args) {
     const bytes=[0xF0,BANK.manufacturer,BANK.product0,BANK.product1,command];
@@ -236,9 +253,21 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
     if(!midiOutput||!midiInput)return Promise.reject(new Error("MIDI is not connected."));
     if(pending)return Promise.reject(new Error("A MIDI request is already pending."));
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{if(pending&&pending.command===command){pending=null;reject(new Error("Timed out waiting for device acknowledgement (command "+command+")."));}},timeoutMs||8000);
-      pending={command,resolve,reject,check,timer};
-      try{midiOutput.send(frame(command,args));}catch(error){clearTimeout(timer);pending=null;reject(error);}
+      const sentAt=Date.now();
+      const waitMs=timeoutMs||8000;
+      const timer=setTimeout(()=>{
+        if(pending&&pending.command===command){
+          const elapsed=Date.now()-pending.sentAt;
+          pending=null;
+          log("TIMEOUT waiting for ACK cmd="+command+" after "+elapsed+" ms.");
+          reject(new Error("Timed out waiting for device acknowledgement (command "+command+")."));
+        }
+      },waitMs);
+      pending={command,resolve,reject,check,timer,sentAt};
+      log("TX SysEx cmd="+command+" args="+args.length+" frame="+(args.length+6)+
+        " bytes; ACK timeout="+waitMs+" ms.");
+      try{midiOutput.send(frame(command,args));}
+      catch(error){clearTimeout(timer);pending=null;log("TX failed cmd="+command+": "+error.message);reject(error);}
     });
   }
   async function getInfo() {
