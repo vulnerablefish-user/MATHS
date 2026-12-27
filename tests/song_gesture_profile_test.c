@@ -15,6 +15,10 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_REVERB_SIZE,
         SONG_GESTURE_PROFILE_ID_REVERB_MOD,
         SONG_GESTURE_PROFILE_ID_DELAY_TONE,
+        SONG_GESTURE_PROFILE_ID_REVERB_PREDELAY,
+        SONG_GESTURE_PROFILE_ID_FILTER_MORPH,
+        SONG_GESTURE_PROFILE_ID_FUZZ_MIX,
+        SONG_GESTURE_PROFILE_ID_DELAY_TO_REVERB,
         SONG_GESTURE_PROFILE_ID_LFO1_RATE,
         SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY,
         SONG_GESTURE_PROFILE_ID_DRUM2_SNAP,
@@ -170,6 +174,57 @@ static void test_new_spatial_fx_profiles(void)
     assert(tone->completion == SONG_GESTURE_COMPLETION_RESTORE);
     assert(tone->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE && tone->minimum_spacing_bars == 0u);
 }
+static void test_new_fx_profiles_9_to_12(void)
+{
+    const song_gesture_profile_t *predelay = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_REVERB_PREDELAY);
+    const song_gesture_profile_t *morph = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FILTER_MORPH);
+    const song_gesture_profile_t *fuzz = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FUZZ_MIX);
+    const song_gesture_profile_t *to_reverb = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DELAY_TO_REVERB);
+    const uint32_t opportunities = SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    assert(predelay && morph && fuzz && to_reverb);
+    assert(predelay->role_mask == 0x00FEu && predelay->start_opportunity_mask == opportunities);
+    assert(predelay->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(predelay->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(predelay->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(predelay->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(predelay->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(predelay->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(predelay->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+    assert(predelay->minimum_spacing_bars == 0u);
+
+    assert(morph->role_mask == 0x00FEu && morph->start_opportunity_mask == opportunities);
+    assert(morph->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(morph->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(morph->effects[1].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(morph->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(morph->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(morph->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(morph->interaction == SONG_GESTURE_INTERACTION_DEPENDENT);
+    assert(morph->prerequisite_profile_id == SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF);
+
+    assert(fuzz->role_mask == 0x00FFu && fuzz->start_opportunity_mask == opportunities);
+    assert(fuzz->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(fuzz->effects[0].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(fuzz->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(fuzz->transition == SONG_GESTURE_TRANSITION_INSTANT);
+    assert(fuzz->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(fuzz->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(fuzz->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+    assert(fuzz->minimum_spacing_bars == 1u);
+
+    assert(to_reverb->role_mask == 0x00FEu && to_reverb->start_opportunity_mask == opportunities);
+    assert(to_reverb->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(to_reverb->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(to_reverb->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(to_reverb->effects[2].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(to_reverb->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(to_reverb->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(to_reverb->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(to_reverb->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(to_reverb->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+    assert(to_reverb->minimum_spacing_bars == 0u);
+}
+
 static void test_validation_rejects_malformed_profiles(void)
 {
     song_gesture_profile_t bad;
@@ -320,6 +375,7 @@ int main(void)
     test_profile_lifecycle_and_role_settings();
     test_new_fx_profiles();
     test_new_spatial_fx_profiles();
+    test_new_fx_profiles_9_to_12();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
