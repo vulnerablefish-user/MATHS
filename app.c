@@ -13396,56 +13396,61 @@ static int home_env_active(void)
            (uint32_t)(now - home_env_last_signal_ms) < 1200u;
 }
 
-static void draw_home_envelope_traces(int update_history)
+static void home_env_sample(int live)
 {
     uint32_t now = plat_ms();
+    uint32_t interval = live ? HOME_ENV_INTERVAL_MS : 100u;
+    int l, j;
+    int mi;
+
+    /* A long absence from Home starts a fresh, clean history. */
+    if (home_env_clear || !home_env_last_visible_ms || now - home_env_last_visible_ms > 300u) {
+        for (l = 0; l < NUM_LAYERS; l++) {
+            home_env_reset_layer(l);
+            home_env_npts[l] = 0xFFu;
+        }
+        home_env_last_sample_ms = now - interval;
+        home_env_clear = 0;
+    }
+    home_env_last_visible_ms = now;
+
+    /* Clear a layer's history if its active point count changes. */
+    for (l = 0; l < NUM_LAYERS; l++) {
+        int n = S.layer[l].g.npts;
+        if (n > MAX_PTS) n = MAX_PTS;
+        if (home_env_npts[l] != (uint8_t)n) {
+            home_env_reset_layer(l);
+            home_env_npts[l] = (uint8_t)n;
+        }
+    }
+
+    /* Keep the original 100 Hz live sampling cadence even though the screen is drawn at 10 Hz. */
+    if ((uint32_t)(now - home_env_last_sample_ms) < interval)
+        return;
+    mi = gen_modulator(&S);
+    for (l = 0; l < NUM_LAYERS; l++) {
+        const GenSt *g = &S.layer[l].g;
+        int n = g->npts;
+        if (n > MAX_PTS) n = MAX_PTS;
+        for (j = 0; j < n; j++) {
+            float v = mi == l ? g->em[j] : g->e[j];
+            int q;
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+            q = (int)(v * 255.0f + 0.5f);
+            home_env_hist[l][j][home_env_head[l]] = (uint8_t)q;
+        }
+        home_env_head[l] = (uint8_t)((home_env_head[l] + 1u) % HOME_ENV_SAMPLES);
+        if (home_env_count[l] < HOME_ENV_SAMPLES)
+            home_env_count[l]++;
+    }
+    home_env_last_sample_ms = now;
+}
+
+static void draw_home_envelope_traces(int32_t top, int32_t height)
+{
     int l, j, k;
     int mi = gen_modulator(&S);
-
-    if (update_history) {
-        /* A long absence from Home starts a fresh, clean history. */
-        if (home_env_clear || !home_env_last_visible_ms || now - home_env_last_visible_ms > 300u) {
-            for (l = 0; l < NUM_LAYERS; l++) {
-                home_env_reset_layer(l);
-                home_env_npts[l] = 0xFFu;
-            }
-            home_env_last_sample_ms = now - HOME_ENV_INTERVAL_MS;
-            home_env_clear = 0;
-        }
-        home_env_last_visible_ms = now;
-
-        /* Clear a layer's history if its active point count changes. */
-        for (l = 0; l < NUM_LAYERS; l++) {
-            int n = S.layer[l].g.npts;
-            if (n > MAX_PTS) n = MAX_PTS;
-            if (home_env_npts[l] != (uint8_t)n) {
-                home_env_reset_layer(l);
-                home_env_npts[l] = (uint8_t)n;
-            }
-        }
-
-        /* One UI sample every 10 ms; no DSP work or audio-path changes. */
-        if ((uint32_t)(now - home_env_last_sample_ms) >= HOME_ENV_INTERVAL_MS) {
-            for (l = 0; l < NUM_LAYERS; l++) {
-                const GenSt *g = &S.layer[l].g;
-                int n = g->npts;
-                if (n > MAX_PTS) n = MAX_PTS;
-                for (j = 0; j < n; j++) {
-                    float v = mi == l ? g->em[j] : g->e[j];
-                    int q;
-                    if (v < 0.0f) v = 0.0f;
-                    if (v > 1.0f) v = 1.0f;
-                    q = (int)(v * 255.0f + 0.5f);
-                    home_env_hist[l][j][home_env_head[l]] = (uint8_t)q;
-                }
-                home_env_head[l] = (uint8_t)((home_env_head[l] + 1u) % HOME_ENV_SAMPLES);
-                if (home_env_count[l] < HOME_ENV_SAMPLES)
-                    home_env_count[l]++;
-            }
-            home_env_last_sample_ms = now;
-        }
-
-    }
 
     /*
      * Four rows of four wide traces:
@@ -13468,6 +13473,8 @@ static void draw_home_envelope_traces(int update_history)
             int pixels = (count * HOME_ENV_WIDTH + HOME_ENV_SAMPLES - 1) /
                          HOME_ENV_SAMPLES;
 
+            if (row_y + HOME_ENV_HEIGHT <= top || row_y >= top + height)
+                continue;
             for (k = 0; k < pixels; k++) {
                 int a = (k * count) / pixels;
                 int b = ((k + 1) * count) / pixels;
@@ -13488,7 +13495,7 @@ static void draw_home_envelope_traces(int update_history)
     }
 }
 
-static void draw_home_sequences(void)
+static void draw_home_sequences(int32_t top, int32_t height)
 {
     static const int32_t ROW_Y[4] = { 12, 34, 62, 84 };
     uint32_t now = plat_ms();
@@ -13500,13 +13507,16 @@ static void draw_home_sequences(void)
         for (row = 0; row < 2; row++) {
             int first = row * 8;
             int count = (int)L->vocab_count - first;
+            int32_t y = ROW_Y[l * 2 + row];
             int32_t x = 26;
+            if (y < top || y >= top + height)
+                continue;
             if (count < 0) count = 0;
             if (count > 8) count = 8;
             if (row == 0)
-                cv_text(3, ROW_Y[l * 2 + row], &FONT_T, l == 0 ? "L1" : "L2", base);
+                cv_text(3, y, &FONT_T, l == 0 ? "L1" : "L2", base);
             else
-                cv_text(3, ROW_Y[l * 2 + row], &FONT_T, "  ", base);
+                cv_text(3, y, &FONT_T, "  ", base);
             for (i = 0; i < count; i++) {
                 int node = (int)L->vocab_notes[first + i];
                 int pc = 0;
@@ -13521,16 +13531,87 @@ static void draw_home_sequences(void)
                         colour = C_WHITE;
                 }
                 text_cpy(note, SEQ_NOTE_N[pc], sizeof note);
-                cv_text(x, ROW_Y[l * 2 + row], &FONT_B, note, colour);
+                cv_text(x, y, &FONT_B, note, colour);
                 x += 26;
             }
         }
     }
 }
 
-static void draw_home(void)
+static void draw_home_chips(void)
 {
     int i;
+    /* Nine uniform slots; the scene indicator occupies the centre position. */
+    {
+        static const char *const CH[] = {
+            "L1", "L2", "DRM", "GEN", "SCN", "FILL", "LAT", "FRZ", "LOCK"
+        };
+        int32_t x = 4;
+        for (i = 0; i < 9; i++) {
+            int off = 0;
+            int recording = 0;
+            int constrained = 0;
+            float fl = 0.0f;
+            uint16_t colour;
+            const char *label = CH[i];
+
+            if (i == 0) off = ui.mute[0];
+            else if (i == 1) off = ui.mute[1];
+            else if (i == 2) {
+                int d;
+                off = !pint(&S, P_DR_ON);
+                for (d = 0; d < NUM_DRUMS; d++)
+                    if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
+            } else if (i == 3) off = ui.mute[2];
+            else if (i == 4) off = scene_cur >= NSCENE;
+            else if (i == 5) off = !ui.fill;
+            else if (i == 6) off = !ui.latch;
+            else if (i == 7) off = S.target[P_RV_FREEZE] < 0.5f;
+            else off = pint(&S, P_RH_ENGINE) != RH_LOCK;
+
+            if (i < NUM_LAYERS) {
+                int m = i;
+                recording = ui.vocab_recording &&
+                            (ui.vocab_targets & (1u << m));
+                constrained = !recording && S.layer[m].vocab_on;
+            }
+
+            if (i == 4 && scene_cur < NSCENE) {
+                static char scene_label[5];
+                scene_label[0] = 'S';
+                scene_label[1] = 'C';
+                scene_label[2] = 'N';
+                scene_label[3] = (char)('1' + scene_cur);
+                scene_label[4] = 0;
+                label = scene_label;
+            }
+
+            colour = recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
+                     constrained ? C_WHITE :
+                     fl > 0.5f ? C_HI :
+                     i <= 3 ? C_AMB : C_HI;
+
+            if (off) {
+                /* Inactive: black interior, inset grey outline, grey text. */
+                cv_rect(x, 120, 24, 14, C_BLACK);
+                cv_rect(x, 120, 24, 1, C_LINE);
+                cv_rect(x, 133, 24, 1, C_LINE);
+                cv_rect(x, 120, 1, 14, C_LINE);
+                cv_rect(x + 23, 120, 1, 14, C_LINE);
+                cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
+                        &FONT_T, label, C_GRAY);
+            } else {
+                cv_rect(x, 120, 24, 14, colour);
+                cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
+                        &FONT_T, label, C_BLACK);
+            }
+            x += 26;
+        }
+    }
+}
+
+static void draw_home(void)
+{
     char t[48];
     if (ui.perf_mode == 3u) {
         draw_items(&SUB_METER[0]);
@@ -13540,9 +13621,9 @@ static void draw_home(void)
         cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
 
         if (ui.perf_mode == 1u)
-            draw_home_envelope_traces(band_ == 0);
+            draw_home_envelope_traces(band_, SMALL_BAND);
         else if (ui.perf_mode == 2u)
-            draw_home_sequences();
+            draw_home_sequences(band_, SMALL_BAND);
 
         /* Rotating information stripe, centred above the performance-key chips. */
         if (home_info_index == 0) {
@@ -13570,76 +13651,41 @@ static void draw_home(void)
                       (ui.mute[2] ? C_DIM : C_AMB));
         }
 
-        /* Nine uniform slots; the scene indicator occupies the centre position. */
-        {
-            static const char *const CH[] = {
-                "L1", "L2", "DRM", "GEN", "SCN", "FILL", "LAT", "FRZ", "LOCK"
-            };
-            int32_t x = 4;
-            for (i = 0; i < 9; i++) {
-                int off = 0;
-                int recording = 0;
-                int constrained = 0;
-                float fl = 0.0f;
-                uint16_t colour;
-                const char *label = CH[i];
-
-                if (i == 0) off = ui.mute[0];
-                else if (i == 1) off = ui.mute[1];
-                else if (i == 2) {
-                    int d;
-                    off = !pint(&S, P_DR_ON);
-                    for (d = 0; d < NUM_DRUMS; d++)
-                        if (S.dr.flash[d] > fl) fl = S.dr.flash[d];
-                } else if (i == 3) off = ui.mute[2];
-                else if (i == 4) off = scene_cur >= NSCENE;
-                else if (i == 5) off = !ui.fill;
-                else if (i == 6) off = !ui.latch;
-                else if (i == 7) off = S.target[P_RV_FREEZE] < 0.5f;
-                else off = pint(&S, P_RH_ENGINE) != RH_LOCK;
-
-                if (i < NUM_LAYERS) {
-                    int m = i;
-                    recording = ui.vocab_recording &&
-                                (ui.vocab_targets & (1u << m));
-                    constrained = !recording && S.layer[m].vocab_on;
-                }
-
-                if (i == 4 && scene_cur < NSCENE) {
-                    static char scene_label[5];
-                    scene_label[0] = 'S';
-                    scene_label[1] = 'C';
-                    scene_label[2] = 'N';
-                    scene_label[3] = (char)('1' + scene_cur);
-                    scene_label[4] = 0;
-                    label = scene_label;
-                }
-
-                colour = recording ? ((plat_ms() / 250u) & 1u ? C_WHITE : C_HI) :
-                         constrained ? C_WHITE :
-                         fl > 0.5f ? C_HI :
-                         i <= 3 ? C_AMB : C_HI;
-
-                if (off) {
-                    /* Inactive: black interior, inset grey outline, grey text. */
-                    cv_rect(x, 120, 24, 14, C_BLACK);
-                    cv_rect(x, 120, 24, 1, C_LINE);
-                    cv_rect(x, 133, 24, 1, C_LINE);
-                    cv_rect(x, 120, 1, 14, C_LINE);
-                    cv_rect(x + 23, 120, 1, 14, C_LINE);
-                    cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
-                            &FONT_T, label, C_GRAY);
-                } else {
-                    cv_rect(x, 120, 24, 14, colour);
-                    cv_text(x + (24 - text_w(&FONT_T, label)) / 2, 121,
-                            &FONT_T, label, C_BLACK);
-                }
-                x += 26;
-            }
-        }
+        draw_home_chips();
 
         cv_blit_local_band(0, (uint32_t)(36 + band_));
     }
+}
+
+/* Redraw only the moving parts of Home Perform. The envelope/sequence field occupies
+ * y=0..95; the information stripe at y=101 and chips at y=120 remain untouched. */
+static int draw_home_anim(void)
+{
+    if (ui.perf_mode == 3u)
+        return 0;                       /* the meter page still needs its full renderer */
+
+    if (ui.perf_mode == 1u || ui.perf_mode == 2u) {
+        cv_begin_local_band(0u, 72u, C_BLACK);
+        if (ui.perf_mode == 1u)
+            draw_home_envelope_traces(0, 72);
+        else
+            draw_home_sequences(0, 72);
+        cv_blit_local_band(0u, 36u);
+
+        cv_begin_local_band(72u, 24u, C_BLACK);
+        if (ui.perf_mode == 1u)
+            draw_home_envelope_traces(72, 24);
+        else
+            draw_home_sequences(72, 24);
+        cv_blit_local_band(0u, 108u);
+    }
+
+    /* Drum flashes and other performance-key states are the only moving Home
+     * elements in the ordinary Perform view. */
+    cv_begin_local_band(120u, 14u, C_BLACK);
+    draw_home_chips();
+    cv_blit_local_band(0u, 156u);
+    return 1;
 }
 
 static void draw_full_map(void)          /* full-screen map, rendered in three RAM-safe strips */
@@ -14700,11 +14746,13 @@ void app_frame(void)
             else if (S.cap_pad_voices < (int)set.cap_pad) { S.cap_pad_voices++; gov_step = t; }
         }
     }
-    static uint32_t last_draw, last_bt;
+    static uint32_t last_draw, last_bt, last_full;
     static uint32_t home_info_t;
+    static uint8_t header_pending;
     static uint8_t home_info_active;
     uint32_t now = plat_ms();
     uint8_t home_info_changed = 0;
+    uint8_t home_env_live = 0;
     if (slot_inventory_pending && !pbuf_busy)
         slot_inventory_rebuild();
     {
@@ -14775,19 +14823,25 @@ void app_frame(void)
     song_runtime_director_tick();
     song_editor_follow_playback_page();
     ann_tick(now);
+    if (ui.page == PG_HOME && !ui.map_view && !perf_map_shown() &&
+        !song_editor_active && ui.perf_mode == 1u) {
+        home_env_live = (uint8_t)home_env_active();
+        if (home_env_live || S.transport)
+            home_env_sample(home_env_live); /* retain live/transport sampling cadence at 10/100 ms */
+    }
     /* C_SCENE changes S.macro on the audio thread; redraw only after that update is complete. */
     if (scene_redraw_pending && !scene_busy) {
         scene_redraw_pending = 0;
         ui.redraw = 1;
     }
-    if (ui.page == PG_HOME && !ui.map_view) {
+    if (ui.page == PG_HOME && !ui.map_view && !song_editor_active) {
         static uint32_t cpu_display_t;
         if ((uint32_t)(now - cpu_display_t) >= 250u) {
             uint32_t cpu = plat_cpu_pct();
             cpu_display_t = now;
             if (cpu != ui.pf_cpu) {
                 ui.pf_cpu = cpu;
-                ui.redraw = 1;
+                header_pending = 1;
             }
         }
     }
@@ -14805,8 +14859,8 @@ void app_frame(void)
             ui.redraw = 1;
         }
     }
-    /* the screen: everything when something changed; between, only what moves (the surface on Perform while it plays, 10 times a
-       second) and a knob's highlight going out */
+    /* The screen: full redraws on changes; between them, Home redraws only its moving graph/sequence and chips,
+       with a complete Home-main refresh at least once a second. Other animated pages retain their existing renderer. */
     {
         static uint8_t map_was, lfo_was;
         uint32_t k, hot = 0;
@@ -14831,6 +14885,8 @@ void app_frame(void)
         if (ui.redraw) {
             ui.redraw = 0;
             last_draw = now;
+            last_full = now;
+            header_pending = 0;
             if (slow && !ui.map_view)
                 parts = 7;
             else {
@@ -14838,16 +14894,21 @@ void app_frame(void)
                 draw();
             }
         } else if (home_info_changed) {
-            draw_main();                  /* only the Perform area; header and knobs stay untouched */
+            draw_main();                  /* the rotating information stripe changed */
+            last_draw = now;
+            last_full = now;
         } else if (parts && !ui.map_view) {
             if (parts & 1u) draw_header();
             else if (parts & 2u) draw_main();
             else draw_footer();
             parts &= (uint8_t)(parts - 1u);
+        } else if (header_pending) {
+            draw_header();                /* CPU readout: update the 36-pixel header only */
+            header_pending = 0;
         } else if ((lfo_overlay_shown() && now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map &&
-                    ui.perf_mode == 1u && home_env_active() &&
-                    now - last_draw >= (slow ? 250u : 10u)) ||
+                    ui.perf_mode == 1u && home_env_live &&
+                    now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_HOME && !ui.map_view && !map &&
                     (ui.perf_mode == 2u || ui.perf_mode == 3u) && S.transport &&
                     now - last_draw >= (slow ? 250u : 100u)) ||
@@ -14858,12 +14919,20 @@ void app_frame(void)
                     now - last_draw >= (slow ? 250u : 100u)) ||
                    (ui.page == PG_SEQ && ui.sub[PG_SEQ] == 0 && S.transport && now - last_draw >= (slow ? 250u : 100u)) ||
                    (hot && now - last_draw >= 100u)) {
+            int home_partial;
             last_draw = now;
-            if (lfo_overlay_shown() ||
-                (ui.page == PG_HOME && ui.map_view && !perf_map_shown()))
-                draw();
-            else
-                draw_main();
+            home_partial = ui.page == PG_HOME && !ui.map_view && !map &&
+                           !perf_map_shown() && !song_editor_active && !hot && !slow;
+            if (home_partial && now - last_full < 1000u && draw_home_anim()) {
+                /* Only the animated graph/sequence and performance chips were blitted. */
+            } else {
+                if (lfo_overlay_shown() ||
+                    (ui.page == PG_HOME && ui.map_view && !perf_map_shown()))
+                    draw();
+                else
+                    draw_main();
+                last_full = now;
+            }
         }
     }
     lights();
