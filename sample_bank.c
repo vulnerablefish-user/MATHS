@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* MATHS sample bank v1: read-only flash discovery and access. */
-#include <string.h>
+#include "dsp/mstring.h"
 #include "plat.h"
 #include "sample_bank.h"
 
