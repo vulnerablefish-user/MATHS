@@ -32,8 +32,9 @@ class SampleManagerTests(unittest.TestCase):
 
     def test_manager_requires_sysex_and_uses_acknowledged_transfers(self):
         for token in ('requestMIDIAccess({sysex:true})', "transact(CMD.ERASE",
-                      "transact(CMD.WRITE", "transact(CMD.HEADER",
-                      "transact(CMD.END", "transact(CMD.ABORT"):
+                      "transactRetry(CMD.WRITE", "transactRetry(CMD.HEADER",
+                      "transact(CMD.END", "transact(CMD.ABORT",
+                      "async function transactRetry"):
             self.assertIn(token, self.html)
 
     def test_manager_validates_bank_before_upload(self):
