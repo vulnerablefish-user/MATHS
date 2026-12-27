@@ -84,7 +84,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_VOICE2_PLUCK,
         SONG_GESTURE_PROFILE_ID_VOICE2_BLOOM,
         SONG_GESTURE_PROFILE_ID_VOICE2_STRIDE,
-        SONG_GESTURE_PROFILE_ID_VOICE2_ODDEVEN
+        SONG_GESTURE_PROFILE_ID_VOICE2_ODDEVEN,
+        SONG_GESTURE_PROFILE_ID_VOICE1_DEPTH,
+        SONG_GESTURE_PROFILE_ID_VOICE2_DEPTH,
+        SONG_GESTURE_PROFILE_ID_VOICE1_ODDEVEN,
+        SONG_GESTURE_PROFILE_ID_VOICE1_WEIGHT,
+        SONG_GESTURE_PROFILE_ID_VOICE2_WEIGHT,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_FORM
     };
     unsigned i;
 
@@ -872,6 +878,76 @@ static void test_voice2_tone_width_pluck_bloom_stride_oddeven_profiles(void)
     assert(odd_even->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
 }
 
+
+static void test_voice_depth_oddeven_weight_and_rhythm_form_profiles(void)
+{
+    const song_gesture_profile_t *v1_depth = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_DEPTH);
+    const song_gesture_profile_t *v2_depth = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_DEPTH);
+    const song_gesture_profile_t *v1_oe = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_ODDEVEN);
+    const song_gesture_profile_t *v1_weight = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_WEIGHT);
+    const song_gesture_profile_t *v2_weight = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_WEIGHT);
+    const song_gesture_profile_t *rh_form = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_RHYTHM_FORM);
+    const song_gesture_profile_t *profiles[] = {
+        v1_depth, v2_depth, v1_oe, v1_weight, v2_weight, rh_form
+    };
+    const uint32_t opportunities =
+        SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    unsigned i;
+
+    assert(SONG_GESTURE_PROFILE_ID_VOICE1_DEPTH == 65u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_DEPTH == 75u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE1_ODDEVEN == 77u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE1_WEIGHT == 78u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_WEIGHT == 82u);
+    assert(SONG_GESTURE_PROFILE_ID_RHYTHM_FORM == 83u);
+
+    for (i = 0u; i < 6u; ++i) {
+        assert(profiles[i] != 0);
+        assert(profiles[i]->role_mask == 0x00FEu);
+        assert(profiles[i]->start_opportunity_mask == opportunities);
+        assert(profiles[i]->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+        assert(profiles[i]->duration_mode == SONG_GESTURE_DURATION_SECTION);
+        assert(profiles[i]->duration_bars == 0u);
+        assert(profiles[i]->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(profiles[i]->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(profiles[i]->minimum_spacing_bars == 1u);
+        assert(profiles[i]->prerequisite_profile_id == 0u);
+    }
+
+    /* Both Depth profiles add undertones; Voice 2 has the more independent policy. */
+    assert(v1_depth->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(v1_depth->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(v1_depth->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(v1_depth->effects[3].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(v2_depth->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(v2_depth->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(v2_depth->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(v2_depth->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(v2_depth->character_mask & SONG_GESTURE_CHARACTER_ACCUMULATIVE);
+
+    /* Voice 1 Odd/Even is a moderate cyclical harmonic-colour gesture. */
+    assert(v1_oe->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(v1_oe->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(v1_oe->character_mask & SONG_GESTURE_CHARACTER_CYCLICAL);
+
+    /* Voice 2 Weight remains a restrained supporting-layer counterpart. */
+    assert(v1_weight->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(v1_weight->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(v1_weight->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(v2_weight->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(v2_weight->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(v2_weight->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(v2_weight->effects[3].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+
+    /* Form shapes long-cycle pulse weighting and timing behaviour, not density alone. */
+    assert(rh_form->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(rh_form->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(rh_form->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(rh_form->effects[2].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(rh_form->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(rh_form->character_mask & SONG_GESTURE_CHARACTER_CYCLICAL);
+}
+
 int main(void)
 {
     test_catalogue_shape_and_lookup();
@@ -888,6 +964,7 @@ int main(void)
     test_voice1_wave_phase_spin_tone_width_pluck_profiles();
     test_voice2_center_band_tilt_wave_phase_spin_profiles();
     test_voice2_tone_width_pluck_bloom_stride_oddeven_profiles();
+    test_voice_depth_oddeven_weight_and_rhythm_form_profiles();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
