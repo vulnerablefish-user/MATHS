@@ -96,6 +96,10 @@ jobs:
             tests/sample_bank_format_test.c
           "$RUNNER_TEMP/sample_bank_format_test"
 
+      - name: Run MATHS sample-bank builder tests
+        run: |
+          python -m unittest discover -s tests -p 'test_maths_sample_bank.py'
+
       - name: Configure Zig WebAssembly compiler
         if: github.ref == 'refs/heads/fx-preread-port'
         run: |
