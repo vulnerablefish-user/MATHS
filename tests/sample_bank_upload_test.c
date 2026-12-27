@@ -171,6 +171,29 @@ static void upload_valid_bank(int corrupt_crc)
     n = pack7(image + MATHS_SAMPLE_BANK_HEADER_SIZE, 5u, args + 3u);
     send_frame(MATHS_SAMPLE_CMD_WRITE, args, 3u + n);
     assert(reply[8] == 0u);
+    assert((uint32_t)reply[5] + ((uint32_t)reply[6] << 7) +
+           ((uint32_t)reply[7] << 14) == MATHS_SAMPLE_BANK_HEADER_SIZE + 5u);
+
+    /* A byte-identical retry is acknowledged without advancing the offset. */
+    send_frame(MATHS_SAMPLE_CMD_WRITE, args, 3u + n);
+    assert(reply[8] == 0u);
+    assert((uint32_t)reply[5] + ((uint32_t)reply[6] << 7) +
+           ((uint32_t)reply[7] << 14) == MATHS_SAMPLE_BANK_HEADER_SIZE + 5u);
+
+    /* A different payload at the same old offset must be rejected. */
+    {
+        uint8_t altered[5];
+        memcpy(altered, image + MATHS_SAMPLE_BANK_HEADER_SIZE, sizeof altered);
+        altered[0] ^= 1u;
+        send_number(args, MATHS_SAMPLE_BANK_HEADER_SIZE, 3u);
+        n = pack7(altered, sizeof altered, args + 3u);
+        send_frame(MATHS_SAMPLE_CMD_WRITE, args, 3u + n);
+        assert(reply[8] == 1u);
+        assert((uint32_t)reply[5] + ((uint32_t)reply[6] << 7) +
+               ((uint32_t)reply[7] << 14) == MATHS_SAMPLE_BANK_HEADER_SIZE + 5u);
+        assert(memcmp(plat_data(MATHS_SAMPLE_REGION0_BASE + MATHS_SAMPLE_BANK_HEADER_SIZE),
+                      image + MATHS_SAMPLE_BANK_HEADER_SIZE, 5u) == 0);
+    }
 
     for (off = 4u; off < MATHS_SAMPLE_BANK_HEADER_SIZE; off += 224u) {
         uint32_t chunk = MATHS_SAMPLE_BANK_HEADER_SIZE - off;
@@ -180,6 +203,27 @@ static void upload_valid_bank(int corrupt_crc)
         n = pack7(image + off, chunk, args + 2u);
         send_frame(MATHS_SAMPLE_CMD_HEADER, args, 2u + n);
         assert(reply[7] == 0u);
+        if (off == 4u) {
+            uint8_t altered[224];
+            uint32_t expected = off + chunk;
+            assert((uint32_t)reply[5] + ((uint32_t)reply[6] << 7) == expected);
+
+            /* The same header chunk may also be safely retried. */
+            send_frame(MATHS_SAMPLE_CMD_HEADER, args, 2u + n);
+            assert(reply[7] == 0u);
+            assert((uint32_t)reply[5] + ((uint32_t)reply[6] << 7) == expected);
+
+            /* Altered duplicate header data is rejected without changing flash. */
+            memcpy(altered, image + off, chunk);
+            altered[0] ^= 1u;
+            send_number(args, off, 2u);
+            n = pack7(altered, chunk, args + 2u);
+            send_frame(MATHS_SAMPLE_CMD_HEADER, args, 2u + n);
+            assert(reply[7] == 1u);
+            assert((uint32_t)reply[5] + ((uint32_t)reply[6] << 7) == expected);
+            assert(memcmp(plat_data(MATHS_SAMPLE_REGION0_BASE + off),
+                          image + off, chunk) == 0);
+        }
     }
 
     /* Until END commits the four-byte magic, the partially written image is not discoverable. */

@@ -217,12 +217,19 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
       " pending="+(pending?pending.command:"none")+" match="+(matches?"yes":"no")+
       " bytes="+preview+(d.length>16?" …":""));
     if(!matches)return;
-    const payload=Array.from(d.slice(5,d.length-1)),current=pending;pending=null;clearTimeout(current.timer);
+    const payload=Array.from(d.slice(5,d.length-1)),current=pending;
     try{
       const result=current.check(payload);
+      /* A delayed ACK for the previous chunk is harmless; keep waiting. */
+      if(result===false){
+        log("Ignoring stale ACK cmd="+command+"; payload="+payload.join(","));
+        return;
+      }
+      pending=null;clearTimeout(current.timer);
       log("ACK cmd="+command+" accepted; payload="+payload.join(","));
       current.resolve(result);
     }catch(error){
+      pending=null;clearTimeout(current.timer);
       log("ACK cmd="+command+" rejected: "+error.message+"; payload="+payload.join(","));
       current.reject(error);
     }
@@ -273,6 +280,21 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
       catch(error){clearTimeout(timer);pending=null;log("TX failed cmd="+command+": "+error.message);reject(error);}
     });
   }
+  async function transactRetry(command,args,check,timeoutMs) {
+    let attempt=0;
+    for(;;){
+      try{return await transact(command,args,check,timeoutMs);}
+      catch(error){
+        if(attempt>=1 || !/^Timed out waiting for device acknowledgement/.test(error.message))throw error;
+        attempt++;
+        const offsetText=command===CMD.WRITE && args.length>=3 ?
+          " offset="+(args[0]+(args[1]<<7)+(args[2]<<14)) :
+          (command===CMD.HEADER && args.length>=2 ? " offset="+(args[0]+(args[1]<<7)) : "");
+        log("Retrying SysEx cmd="+command+offsetText+" after missing ACK (attempt 2 of 2).");
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+    }
+  }
   async function getInfo() {
     return transact(CMD.INFO,[],p=>{
       if(p.length!==5)throw new Error("Malformed INFO response.");
@@ -311,9 +333,11 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
       }
       for(let offset=BANK.header;offset<bankImage.length;){
         const chunk=bankImage.subarray(offset,Math.min(offset+BANK.rawChunk,bankImage.length)),next=offset+chunk.length;
-        await transact(CMD.WRITE,[...number7(offset,3),...pack7(chunk)],p=>{
+        await transactRetry(CMD.WRITE,[...number7(offset,3),...pack7(chunk)],p=>{
           if(p.length!==4)throw new Error("Malformed WRITE acknowledgement.");expectRc(p,3,"WRITE");
-          const ack=p[0]|(p[1]<<7)|(p[2]<<14);if(ack!==next)throw new Error("WRITE offset acknowledgement mismatch.");
+          const ack=p[0]|(p[1]<<7)|(p[2]<<14);
+          if(ack<next){log("Ignoring stale WRITE ACK offset="+ack+"; expected="+next+".");return false;}
+          if(ack!==next)throw new Error("WRITE offset acknowledgement mismatch.");
         });
         /* Give the USB-MIDI receive path a short breather between flash writes. */
         await new Promise(resolve=>setTimeout(resolve,20));
@@ -322,9 +346,11 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
       }
       for(let offset=4;offset<BANK.header;){
         const chunk=bankImage.subarray(offset,Math.min(offset+BANK.rawChunk,BANK.header)),next=offset+chunk.length;
-        await transact(CMD.HEADER,[...number7(offset,2),...pack7(chunk)],p=>{
+        await transactRetry(CMD.HEADER,[...number7(offset,2),...pack7(chunk)],p=>{
           if(p.length!==3)throw new Error("Malformed HEADER acknowledgement.");expectRc(p,2,"HEADER");
-          const ack=p[0]|(p[1]<<7);if(ack!==next)throw new Error("HEADER offset acknowledgement mismatch.");
+          const ack=p[0]|(p[1]<<7);
+          if(ack<next){log("Ignoring stale HEADER ACK offset="+ack+"; expected="+next+".");return false;}
+          if(ack!==next)throw new Error("HEADER offset acknowledgement mismatch.");
         });
         await new Promise(resolve=>setTimeout(resolve,20));
         offset=next;done++;setProgress(done,total,"Writing bank header: "+(offset-4)+" / "+headerLength+" bytes…");

@@ -28,6 +28,13 @@ static struct {
     uint32_t header_next;
     uint32_t erased;
     uint8_t next_sector;
+    /* Remember only the most recent successful chunks; compare against flash on retry. */
+    uint32_t last_data_offset;
+    uint32_t last_data_length;
+    uint32_t last_header_offset;
+    uint32_t last_header_length;
+    uint8_t last_data_valid;
+    uint8_t last_header_valid;
 } sbx;
 
 static uint8_t sbx_reply[SBX_REPLY_MAX];
@@ -131,6 +138,38 @@ static int sbx_write_virtual(uint32_t off, const uint8_t *src, uint32_t n)
     return 1;
 }
 
+/* Compare an already-programmed physical flash range without allocating a cache. */
+static int sbx_matches_physical(uint32_t off, const uint8_t *src, uint32_t n)
+{
+    const uint8_t *flash = plat_data(off);
+    if (!flash)
+        return 0;
+    while (n--) {
+        if (*flash++ != *src++)
+            return 0;
+    }
+    return 1;
+}
+
+/* Compare a virtual bank range, splitting at the XDATA0/XDATA1 seam. */
+static int sbx_matches_virtual(uint32_t off, const uint8_t *src, uint32_t n)
+{
+    while (n) {
+        uint32_t physical, room, k;
+        if (!maths_sample_bank_physical(off, &physical))
+            return 0;
+        room = off < MATHS_SAMPLE_REGION0_SIZE ?
+               MATHS_SAMPLE_REGION0_SIZE - off : MATHS_SAMPLE_BANK_SIZE - off;
+        k = n < room ? n : room;
+        if (!sbx_matches_physical(physical, src, k))
+            return 0;
+        off += k;
+        src += k;
+        n -= k;
+    }
+    return 1;
+}
+
 static uint32_t sbx_data_length_from_header(void)
 {
     const uint8_t *p = plat_data(MATHS_SAMPLE_REGION0_BASE + MATHS_SAMPLE_HDR_DATA_LENGTH);
@@ -156,6 +195,8 @@ static uint32_t sbx_begin(const uint8_t *a, uint32_t na)
     sbx.header_next = 4u; /* the four-byte magic is deliberately programmed last */
     sbx.erased = 0u;
     sbx.next_sector = 0u;
+    sbx.last_data_valid = 0u;
+    sbx.last_header_valid = 0u;
     return 0u;
 }
 
@@ -188,11 +229,23 @@ static uint32_t sbx_write_data(const uint8_t *a, uint32_t na)
         return 1u;
     off = sbx_arg(a, 3u);
     n = sbx_unpack(a + 3u, na - 3u, decoded, sizeof decoded);
-    if (!n || off != sbx.data_next || off < MATHS_SAMPLE_BANK_HEADER_SIZE ||
+    if (!n || off < MATHS_SAMPLE_BANK_HEADER_SIZE ||
         off > sbx.image_length || n > sbx.image_length - off)
+        return 1u;
+
+    /* A timed-out ACK may cause the host to resend the last successful chunk.
+     * Accept only an exact byte-for-byte match already present in flash. */
+    if (sbx.last_data_valid && off == sbx.last_data_offset &&
+        n == sbx.last_data_length)
+        return sbx_matches_virtual(off, decoded, n) ? 0u : 1u;
+
+    if (off != sbx.data_next)
         return 1u;
     if (!sbx_write_virtual(off, decoded, n))
         return 3u;
+    sbx.last_data_offset = off;
+    sbx.last_data_length = n;
+    sbx.last_data_valid = 1u;
     sbx.data_next += n;
     return 0u;
 }
@@ -207,11 +260,22 @@ static uint32_t sbx_write_header(const uint8_t *a, uint32_t na)
         return 1u;
     off = sbx_arg(a, 2u);
     n = sbx_unpack(a + 2u, na - 2u, decoded, sizeof decoded);
-    if (!n || off != sbx.header_next || off < 4u || off > MATHS_SAMPLE_BANK_HEADER_SIZE ||
+    if (!n || off < 4u || off > MATHS_SAMPLE_BANK_HEADER_SIZE ||
         n > MATHS_SAMPLE_BANK_HEADER_SIZE - off)
+        return 1u;
+
+    /* Apply the same lost-ACK protection to header chunks. */
+    if (sbx.last_header_valid && off == sbx.last_header_offset &&
+        n == sbx.last_header_length)
+        return sbx_matches_physical(MATHS_SAMPLE_REGION0_BASE + off, decoded, n) ? 0u : 1u;
+
+    if (off != sbx.header_next)
         return 1u;
     if (!sbx_write_physical(MATHS_SAMPLE_REGION0_BASE + off, decoded, n))
         return 3u;
+    sbx.last_header_offset = off;
+    sbx.last_header_length = n;
+    sbx.last_header_valid = 1u;
     sbx.header_next += n;
     return 0u;
 }
@@ -249,6 +313,8 @@ static uint32_t sbx_end(void)
         sbx.header_next = 4u;
         sbx.erased = 0u;
         sbx.next_sector = 0u;
+        sbx.last_data_valid = 0u;
+        sbx.last_header_valid = 0u;
         return 0u;
     }
 
@@ -259,6 +325,8 @@ static uint32_t sbx_end(void)
     sbx.image_length = 0u;
     sbx.erased = 0u;
     sbx.next_sector = 0u;
+    sbx.last_data_valid = 0u;
+    sbx.last_header_valid = 0u;
     rc = 5u;
     return rc;
 }
@@ -323,6 +391,8 @@ int maths_sample_bank_sysex(const uint8_t *p, uint32_t n)
             sbx.header_next = 4u;
             sbx.erased = 0u;
             sbx.next_sector = 0u;
+            sbx.last_data_valid = 0u;
+            sbx.last_header_valid = 0u;
             maths_sample_bank_invalidate();
         }
         sbx_reply_byte(5u, rc);
