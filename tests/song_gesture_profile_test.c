@@ -66,7 +66,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_VOICE1_CENTER,
         SONG_GESTURE_PROFILE_ID_VOICE1_BAND,
         SONG_GESTURE_PROFILE_ID_VOICE1_TILT,
-        SONG_GESTURE_PROFILE_ID_VOICE1_STRIDE
+        SONG_GESTURE_PROFILE_ID_VOICE1_STRIDE,
+        SONG_GESTURE_PROFILE_ID_VOICE1_WAVE,
+        SONG_GESTURE_PROFILE_ID_VOICE1_PHASE,
+        SONG_GESTURE_PROFILE_ID_VOICE1_SPIN,
+        SONG_GESTURE_PROFILE_ID_VOICE1_TONE,
+        SONG_GESTURE_PROFILE_ID_VOICE1_WIDTH,
+        SONG_GESTURE_PROFILE_ID_VOICE1_PLUCK
     };
     unsigned i;
 
@@ -702,6 +708,62 @@ static void test_new_generator_and_voice_profiles_53_to_57_76(void)
     assert(stride->effects[2].strength == SONG_GESTURE_STRENGTH_SUBTLE);
 }
 
+
+static void test_voice1_wave_phase_spin_tone_width_pluck_profiles(void)
+{
+    const song_gesture_profile_t *wave = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_WAVE);
+    const song_gesture_profile_t *phase = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_PHASE);
+    const song_gesture_profile_t *spin = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_SPIN);
+    const song_gesture_profile_t *tone = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_TONE);
+    const song_gesture_profile_t *width = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_WIDTH);
+    const song_gesture_profile_t *pluck = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_PLUCK);
+    const song_gesture_profile_t *profiles[] = { wave, phase, spin, tone, width, pluck };
+    const uint32_t section_bar_phrase =
+        SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    unsigned i;
+
+    for (i = 0u; i < 6u; ++i) {
+        assert(profiles[i] != 0);
+        assert(profiles[i]->role_mask == 0x00FEu);
+        assert(profiles[i]->start_opportunity_mask == section_bar_phrase);
+        assert(profiles[i]->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+        assert(profiles[i]->duration_mode == SONG_GESTURE_DURATION_SECTION);
+        assert(profiles[i]->duration_bars == 0u);
+        assert(profiles[i]->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(profiles[i]->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(profiles[i]->minimum_spacing_bars == 1u);
+        assert(profiles[i]->prerequisite_profile_id == 0u);
+    }
+
+    /* Wave is a more noticeable tension-building timbral change. */
+    assert(wave->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(wave->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(wave->effects[1].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(wave->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+
+    /* Phase is explicitly cyclical. */
+    assert(phase->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(phase->character_mask & SONG_GESTURE_CHARACTER_CYCLICAL);
+
+    /* Spin is among the stronger Motion-generating voice gestures. */
+    assert(spin->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(spin->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(spin->effects[3].strength == SONG_GESTURE_STRENGTH_STRONG);
+
+    /* Tone remains a timbral gesture, without a direct Energy effect. */
+    assert(tone->effects[0].direction == SONG_GESTURE_EFFECT_NONE);
+
+    /* Width is a meaningful spatial-motion gesture. */
+    assert(width->effects[3].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(width->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+
+    /* Pluck includes both punctuating Pluck and sustaining/gradual Bow characters. */
+    assert(pluck->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(pluck->character_mask & SONG_GESTURE_CHARACTER_PUNCTUATING);
+    assert(pluck->character_mask & SONG_GESTURE_CHARACTER_SUSTAINING);
+    assert(pluck->character_mask & SONG_GESTURE_CHARACTER_GRADUAL);
+}
+
 int main(void)
 {
     test_catalogue_shape_and_lookup();
@@ -715,6 +777,7 @@ int main(void)
     test_new_drum_and_generator_profiles_40_to_45();
     test_new_generator_profiles_46_47_49_52();
     test_new_generator_and_voice_profiles_53_to_57_76();
+    test_voice1_wave_phase_spin_tone_width_pluck_profiles();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
