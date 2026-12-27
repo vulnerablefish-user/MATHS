@@ -52,6 +52,7 @@
 #include "song_gesture_director.c"
 /* Stage 1C: read-only sample-bank flash access and validation. */
 #include "sample_bank.c"
+#include "sample_bank_upload.c"
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));

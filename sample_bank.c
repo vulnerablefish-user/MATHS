@@ -161,6 +161,13 @@ static int sample_descriptor_valid(const uint8_t *e, uint32_t data_end)
     return 1;
 }
 
+void maths_sample_bank_invalidate(void)
+{
+    sample_bank_valid = 0;
+    sample_bank_entries = 0;
+    sample_bank_end = 0;
+}
+
 int maths_sample_bank_init(void)
 {
     const uint8_t *header;

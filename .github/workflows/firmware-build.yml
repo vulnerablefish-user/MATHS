@@ -107,6 +107,13 @@ jobs:
             sample_bank.c tests/sample_bank_access_test.c
           "$RUNNER_TEMP/sample_bank_access_test"
 
+      - name: Run MATHS sample-bank upload protocol host test
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror \
+            -Ifm1-base/include -I. -o "$RUNNER_TEMP/sample_bank_upload_test" \
+            sample_bank.c sample_bank_upload.c tests/sample_bank_upload_test.c
+          "$RUNNER_TEMP/sample_bank_upload_test"
+
       - name: Configure Zig WebAssembly compiler
         if: github.ref == 'refs/heads/fx-preread-port'
         run: |

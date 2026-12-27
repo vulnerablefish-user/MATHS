@@ -73,6 +73,7 @@ enum {
     MATHS_SAMPLE_CMD_SLOT_INFO = 15,
     MATHS_SAMPLE_CMD_HEADER = 16,
     MATHS_SAMPLE_CMD_READ = 17,
+    MATHS_SAMPLE_CMD_ABORT = 18,
     MATHS_SAMPLE_CMD_PING = 25
 };
 
@@ -107,10 +108,12 @@ typedef struct {
     uint8_t root_note;
 } maths_sample_entry_t;
 
+void maths_sample_bank_invalidate(void);
 int maths_sample_bank_init(void); /* 1: valid bank present, 0: absent or invalid */
 int maths_sample_bank_ready(void);
 uint8_t maths_sample_bank_count(void);
 int maths_sample_bank_get(uint8_t slot, maths_sample_entry_t *entry);
 int maths_sample_bank_read(uint32_t virtual_offset, uint8_t *dst, uint32_t length);
+int maths_sample_bank_sysex(const uint8_t *p, uint32_t n);
 
 #endif

@@ -91,5 +91,8 @@ void app_frame(void);
 void app_input_only(void);
 void app_say(const char *a, const char *b);
 
+#define APP_SYSEX /* MATHS sample-bank USB-MIDI SysEx */
+int app_sysex(const uint8_t *p, uint32_t n);
+
 #define APP_HOST_EXPECT
 int app_expect(const char *what, int *got);
