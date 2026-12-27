@@ -1,12 +1,18 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* MATHS sample bank v1: read-only flash discovery and access. */
-#include "dsp/mstring.h"
 #include "plat.h"
 #include "sample_bank.h"
 
 static uint8_t sample_bank_valid;
 static uint8_t sample_bank_entries;
 static uint32_t sample_bank_end;
+
+/* Avoid libc headers: the firmware toolchain is freestanding. */
+static void sample_copy_bytes(uint8_t *dst, const uint8_t *src, uint32_t length)
+{
+    while (length--)
+        *dst++ = *src++;
+}
 
 static uint16_t sample_rd16(const uint8_t *p)
 {
@@ -65,7 +71,7 @@ static int sample_read_raw(uint32_t virtual_offset, uint8_t *dst, uint32_t lengt
         src = plat_data(physical);
         if (!src)
             return 0;
-        memcpy(dst, src, chunk);
+        sample_copy_bytes(dst, src, chunk);
         dst += chunk;
         virtual_offset += chunk;
         length -= chunk;
@@ -235,7 +241,7 @@ int maths_sample_bank_get(uint8_t slot, maths_sample_entry_t *entry)
     samples = sample_rd32(e + MATHS_SAMPLE_ENTRY_SAMPLE_COUNT);
     if (!samples)
         return 0;
-    memcpy(entry->name, e + MATHS_SAMPLE_ENTRY_NAME, MATHS_SAMPLE_NAME_BYTES);
+    sample_copy_bytes(entry->name, e + MATHS_SAMPLE_ENTRY_NAME, MATHS_SAMPLE_NAME_BYTES);
     entry->adpcm_offset = sample_rd32(e + MATHS_SAMPLE_ENTRY_ADPCM_OFFSET);
     entry->checkpoint_offset = sample_rd32(e + MATHS_SAMPLE_ENTRY_CHECKPOINT_OFFSET);
     entry->sample_count = samples;
