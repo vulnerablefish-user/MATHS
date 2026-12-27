@@ -12,6 +12,9 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_FILTER_RESONANCE,
         SONG_GESTURE_PROFILE_ID_DELAY_SEND,
         SONG_GESTURE_PROFILE_ID_REVERB_SEND,
+        SONG_GESTURE_PROFILE_ID_REVERB_SIZE,
+        SONG_GESTURE_PROFILE_ID_REVERB_MOD,
+        SONG_GESTURE_PROFILE_ID_DELAY_TONE,
         SONG_GESTURE_PROFILE_ID_LFO1_RATE,
         SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY,
         SONG_GESTURE_PROFILE_ID_DRUM2_SNAP,
@@ -125,6 +128,48 @@ static void test_profile_lifecycle_and_role_settings(void)
         (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED));
 }
 
+static void test_new_spatial_fx_profiles(void)
+{
+    const song_gesture_profile_t *size =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_REVERB_SIZE);
+    const song_gesture_profile_t *mod =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_REVERB_MOD);
+    const song_gesture_profile_t *tone =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DELAY_TONE);
+    const uint32_t section_bar_phrase =
+        SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    assert(size && mod && tone);
+    assert(size->role_mask == 0x00FEu && size->start_opportunity_mask == section_bar_phrase);
+    assert(size->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(size->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(size->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(size->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(size->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(size->effects[2].direction == SONG_GESTURE_EFFECT_NONE && size->effects[3].direction == SONG_GESTURE_EFFECT_NONE);
+    assert(size->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(size->duration_mode == SONG_GESTURE_DURATION_SECTION && size->duration_bars == 0u);
+    assert(size->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(size->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE && size->minimum_spacing_bars == 0u);
+    assert(mod->role_mask == 0x00FEu && mod->start_opportunity_mask == section_bar_phrase);
+    assert(mod->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(mod->effects[0].direction == SONG_GESTURE_EFFECT_NONE);
+    assert(mod->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE && mod->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(mod->effects[2].direction == SONG_GESTURE_EFFECT_NONE);
+    assert(mod->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE && mod->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(mod->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(mod->duration_mode == SONG_GESTURE_DURATION_SECTION && mod->duration_bars == 0u);
+    assert(mod->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(mod->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE && mod->minimum_spacing_bars == 0u);
+    assert(tone->role_mask == 0x00FEu && tone->start_opportunity_mask == section_bar_phrase);
+    assert(tone->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(tone->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE && tone->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(tone->effects[1].direction == SONG_GESTURE_EFFECT_VARIABLE && tone->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(tone->effects[2].direction == SONG_GESTURE_EFFECT_NONE && tone->effects[3].direction == SONG_GESTURE_EFFECT_NONE);
+    assert(tone->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(tone->duration_mode == SONG_GESTURE_DURATION_SECTION && tone->duration_bars == 0u);
+    assert(tone->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(tone->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE && tone->minimum_spacing_bars == 0u);
+}
 static void test_validation_rejects_malformed_profiles(void)
 {
     song_gesture_profile_t bad;
@@ -274,6 +319,7 @@ int main(void)
     test_profiles_preserve_contextual_effects();
     test_profile_lifecycle_and_role_settings();
     test_new_fx_profiles();
+    test_new_spatial_fx_profiles();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
