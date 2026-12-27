@@ -96,4 +96,21 @@ static inline int maths_sample_bank_update_mark(uint32_t sector, uint32_t *physi
     return maths_sample_bank_physical(virtual_offset, physical_offset);
 }
 
+/* Firmware read-only interface. The bank is validated once during app_init;
+ * no flash erase/write or USB protocol is part of this stage. */
+typedef struct {
+    uint8_t name[MATHS_SAMPLE_NAME_BYTES];
+    uint32_t adpcm_offset;       /* virtual bank offset */
+    uint32_t checkpoint_offset; /* virtual bank offset */
+    uint32_t sample_count;
+    uint16_t sample_rate;
+    uint8_t root_note;
+} maths_sample_entry_t;
+
+int maths_sample_bank_init(void); /* 1: valid bank present, 0: absent or invalid */
+int maths_sample_bank_ready(void);
+uint8_t maths_sample_bank_count(void);
+int maths_sample_bank_get(uint8_t slot, maths_sample_entry_t *entry);
+int maths_sample_bank_read(uint32_t virtual_offset, uint8_t *dst, uint32_t length);
+
 #endif

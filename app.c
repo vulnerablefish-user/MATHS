@@ -50,6 +50,8 @@
 #include "song_grid.c"
 #include "song_scheduler.c"
 #include "song_gesture_director.c"
+/* Stage 1C: read-only sample-bank flash access and validation. */
+#include "sample_bank.c"
 
 /* ------------------------------------------------------------------ the engine --- */
 static Synth S __attribute__((section(".pool")));
@@ -8133,6 +8135,7 @@ void app_init(void)
     engine_build(&S);                    /* here, not in the render: the audio has not started */
     S.rebuild_pending = 0;
     S.duck = S.duck_tgt = 1.0f;
+    (void)maths_sample_bank_init(); /* validate an optional sample bank before audio starts */
     builds++;
 }
 
