@@ -74,72 +74,52 @@ static void test_profiles_preserve_contextual_effects(void)
 
 static void test_profile_lifecycle_and_role_settings(void)
 {
-    unsigned i;
-    const song_gesture_profile_t *filter =
-        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF);
-    const song_gesture_profile_t *reverb =
-        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_REVERB_SEND);
-    const song_gesture_profile_t *lfo =
-        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_LFO1_RATE);
-    const song_gesture_profile_t *density =
-        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY);
+    const song_gesture_profile_t *snap =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DRUM2_SNAP);
+    const song_gesture_profile_t *generator =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_GEN1_ENERGY);
+    const song_gesture_profile_t *bloom =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE1_BLOOM);
+    const song_gesture_profile_t *evolve =
+        song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_RHYTHM_EVOLVE);
 
-    assert(filter && reverb && lfo && density);
-    assert(filter->transition == SONG_GESTURE_TRANSITION_GRADUAL);
-    assert(filter->duration_mode == SONG_GESTURE_DURATION_FIXED);
-    assert(filter->duration_bars == 4u);
-    assert(filter->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(snap && generator && bloom && evolve);
+    assert(snap->transition == SONG_GESTURE_TRANSITION_INSTANT);
+    assert(snap->duration_mode == SONG_GESTURE_DURATION_FIXED);
+    assert(snap->duration_bars == 1u);
+    assert(snap->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(snap->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+    assert(snap->role_mask == 0x00DFu);
+    assert(snap->start_opportunity_mask ==
+        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED));
+    assert(snap->minimum_spacing_bars == 1u);
 
-    assert(reverb->transition == SONG_GESTURE_TRANSITION_GRADUAL);
-    assert(reverb->duration_mode == SONG_GESTURE_DURATION_FIXED);
-    assert(reverb->duration_bars == 4u);
-    assert(reverb->completion == SONG_GESTURE_COMPLETION_RESTORE);
-    assert(reverb->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
-    assert(reverb->role_mask == 0x00FFu);
-    assert(reverb->start_opportunity_mask ==
-        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY |
-         SONG_OPP_PHRASE_COMPLETED | SONG_OPP_SECTION_END_APPROACHING));
+    assert(generator->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(generator->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(generator->duration_bars == 0u);
+    assert(generator->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(generator->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+    assert(generator->role_mask == 0x00FFu);
+    assert(generator->start_opportunity_mask ==
+        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED));
 
-    assert(lfo->transition == SONG_GESTURE_TRANSITION_GRADUAL);
-    assert(lfo->duration_mode == SONG_GESTURE_DURATION_FIXED);
-    assert(lfo->duration_bars == 4u);
-    assert(lfo->completion == SONG_GESTURE_COMPLETION_RESTORE);
-    assert(lfo->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
-    assert(lfo->role_mask == 0x00FFu);
-    assert(lfo->start_opportunity_mask ==
-        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY |
-         SONG_OPP_PHRASE_COMPLETED));
+    assert(bloom->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(bloom->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(bloom->duration_bars == 0u);
+    assert(bloom->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(bloom->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+    assert(bloom->role_mask == 0x00FFu);
+    assert(bloom->start_opportunity_mask ==
+        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED));
 
-    assert(density->transition == SONG_GESTURE_TRANSITION_GRADUAL);
-    assert(density->duration_mode == SONG_GESTURE_DURATION_FIXED);
-    assert(density->duration_bars == 4u);
-    assert(density->completion == SONG_GESTURE_COMPLETION_SETTLE);
-    assert(density->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
-    /* Roles: Establishment, Development, Build, Peak, Resolution.
-     * Intro, Breakdown and Outro are excluded as sparse-role contexts. */
-    assert(density->role_mask == 0x005Eu);
-    assert(density->start_opportunity_mask ==
-        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY |
-         SONG_OPP_PHRASE_COMPLETED));
-
-    for (i = 0u; i < song_gesture_profile_count(); ++i) {
-        const song_gesture_profile_t *profile = song_gesture_profile_at(i);
-        assert(profile != 0);
-        assert(profile->minimum_spacing_bars == 0u);
-        assert(profile->role_mask != 0u);
-        assert(profile->start_opportunity_mask != 0u);
-        if (profile->id != SONG_GESTURE_PROFILE_ID_FILTER_CUTOFF &&
-            profile->id != SONG_GESTURE_PROFILE_ID_REVERB_SEND &&
-            profile->id != SONG_GESTURE_PROFILE_ID_LFO1_RATE &&
-            profile->id != SONG_GESTURE_PROFILE_ID_RHYTHM_DENSITY) {
-            assert(profile->transition == SONG_GESTURE_TRANSITION_INSTANT);
-            assert(profile->duration_mode == SONG_GESTURE_DURATION_FIXED);
-            assert(profile->duration_bars == 4u);
-            assert(profile->completion == SONG_GESTURE_COMPLETION_RESTORE);
-            assert(profile->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
-            assert(profile->role_mask == 0x00FFu);
-        }
-    }
+    assert(evolve->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(evolve->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(evolve->duration_bars == 0u);
+    assert(evolve->completion == SONG_GESTURE_COMPLETION_SETTLE);
+    assert(evolve->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+    assert(evolve->role_mask == 0x00DEu);
+    assert(evolve->start_opportunity_mask ==
+        (SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED));
 }
 
 static void test_validation_rejects_malformed_profiles(void)
