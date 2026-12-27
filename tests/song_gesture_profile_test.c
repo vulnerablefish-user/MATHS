@@ -42,7 +42,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_LFO5_RATE,
         SONG_GESTURE_PROFILE_ID_LFO6_RATE,
         SONG_GESTURE_PROFILE_ID_RHYTHM_SWING,
-        SONG_GESTURE_PROFILE_ID_RHYTHM_FINE
+        SONG_GESTURE_PROFILE_ID_RHYTHM_FINE,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_THREES,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_TURN,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_GRIP,
+        SONG_GESTURE_PROFILE_ID_DRUM1_DECAY,
+        SONG_GESTURE_PROFILE_ID_DRUM2_BRIGHT,
+        SONG_GESTURE_PROFILE_ID_DRUM2_ODDEVEN
     };
     unsigned i;
 
@@ -58,9 +64,7 @@ static void test_catalogue_shape_and_lookup(void)
     }
     assert(song_gesture_profile_at(SONG_GESTURE_PROFILE_PILOT_COUNT) == 0);
     assert(song_gesture_profile_get(0u) == 0);
-    assert(song_gesture_profile_get(33u) == 0);
-    assert(song_gesture_profile_get(34u) == 0);
-    assert(song_gesture_profile_get(35u) == 0);
+    assert(song_gesture_profile_get(40u) == 0);
 }
 
 static void test_profiles_preserve_contextual_effects(void)
@@ -99,6 +103,22 @@ static void test_profiles_preserve_contextual_effects(void)
     assert(evolve->effects[0].strength == SONG_GESTURE_STRENGTH_NONE);
     assert(evolve->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE);
     assert(evolve->effects[2].direction == SONG_GESTURE_EFFECT_VARIABLE);
+
+    {
+        const song_gesture_profile_t *threes = song_gesture_profile_get(33u);
+        const song_gesture_profile_t *turn = song_gesture_profile_get(34u);
+        const song_gesture_profile_t *grip = song_gesture_profile_get(35u);
+        const song_gesture_profile_t *kick = song_gesture_profile_get(36u);
+        const song_gesture_profile_t *bright = song_gesture_profile_get(38u);
+        const song_gesture_profile_t *odd_even = song_gesture_profile_get(39u);
+        assert(threes && turn && grip && kick && bright && odd_even);
+        assert(threes->transition == SONG_GESTURE_TRANSITION_INSTANT);
+        assert(threes->duration_mode == SONG_GESTURE_DURATION_SECTION);
+        assert(grip->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(kick->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(bright->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(odd_even->role_mask == 0x00FEu);
+    }
 }
 
 static void test_profile_lifecycle_and_role_settings(void)
