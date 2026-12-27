@@ -77,7 +77,7 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
 (() => {
   const BANK = { magic:0x504D534D, version:1, size:0x19000, header:2048,
     table:64, entry:40, slots:32, region0:0x4000, sector:0x1000,
-    marker:0xF06, rawChunk:224, manufacturer:0x7D, product0:0x4D, product1:0x53 };
+    marker:0xF06, rawChunk:112, manufacturer:0x7D, product0:0x4D, product1:0x53 };
   const CMD = { INFO:1, BEGIN:11, WRITE:12, END:13, ERASE:14, HEADER:16, ABORT:18 };
   const $ = id => document.getElementById(id);
   const fileInput=$("bankFile"), bankStatus=$("bankStatus"), bankSummary=$("bankSummary");
@@ -264,7 +264,10 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
         }
       },waitMs);
       pending={command,resolve,reject,check,timer,sentAt};
-      log("TX SysEx cmd="+command+" args="+args.length+" frame="+(args.length+6)+
+      const offsetText=command===CMD.WRITE && args.length>=3 ?
+        " offset="+(args[0]+(args[1]<<7)+(args[2]<<14)) :
+        (command===CMD.HEADER && args.length>=2 ? " offset="+(args[0]+(args[1]<<7)) : "");
+      log("TX SysEx cmd="+command+offsetText+" args="+args.length+" frame="+(args.length+6)+
         " bytes; ACK timeout="+waitMs+" ms.");
       try{midiOutput.send(frame(command,args));}
       catch(error){clearTimeout(timer);pending=null;log("TX failed cmd="+command+": "+error.message);reject(error);}
@@ -312,6 +315,8 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
           if(p.length!==4)throw new Error("Malformed WRITE acknowledgement.");expectRc(p,3,"WRITE");
           const ack=p[0]|(p[1]<<7)|(p[2]<<14);if(ack!==next)throw new Error("WRITE offset acknowledgement mismatch.");
         });
+        /* Give the USB-MIDI receive path a short breather between flash writes. */
+        await new Promise(resolve=>setTimeout(resolve,20));
         offset=next;done++;setProgress(done,total,"Writing sample data: "+(offset-BANK.header).toLocaleString()+
           " / "+(bankImage.length-BANK.header).toLocaleString()+" bytes…");
       }
@@ -321,6 +326,7 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
           if(p.length!==3)throw new Error("Malformed HEADER acknowledgement.");expectRc(p,2,"HEADER");
           const ack=p[0]|(p[1]<<7);if(ack!==next)throw new Error("HEADER offset acknowledgement mismatch.");
         });
+        await new Promise(resolve=>setTimeout(resolve,20));
         offset=next;done++;setProgress(done,total,"Writing bank header: "+(offset-4)+" / "+headerLength+" bytes…");
       }
       const result=await transact(CMD.END,[],p=>{
