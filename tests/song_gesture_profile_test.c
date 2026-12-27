@@ -30,7 +30,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_FUZZ_TONE,
         SONG_GESTURE_PROFILE_ID_COMPRESSOR_THRESHOLD,
         SONG_GESTURE_PROFILE_ID_COMPRESSOR_RATIO,
-        SONG_GESTURE_PROFILE_ID_COMPRESSOR_ATTACK
+        SONG_GESTURE_PROFILE_ID_COMPRESSOR_ATTACK,
+        SONG_GESTURE_PROFILE_ID_COMPRESSOR_RELEASE,
+        SONG_GESTURE_PROFILE_ID_DELAY_TIME,
+        SONG_GESTURE_PROFILE_ID_DELAY_FEEDBACK,
+        SONG_GESTURE_PROFILE_ID_REVERB_DECAY,
+        SONG_GESTURE_PROFILE_ID_COMPRESSOR_PUMP,
+        SONG_GESTURE_PROFILE_ID_LFO2_RATE
     };
     unsigned i;
 
@@ -46,7 +52,7 @@ static void test_catalogue_shape_and_lookup(void)
     }
     assert(song_gesture_profile_at(SONG_GESTURE_PROFILE_PILOT_COUNT) == 0);
     assert(song_gesture_profile_get(0u) == 0);
-    assert(song_gesture_profile_get(23u) == 0);
+    assert(song_gesture_profile_get(26u) == 0);
     assert(song_gesture_profile_get(29u) == 0);
 }
 
@@ -446,6 +452,67 @@ static void test_new_fx_profiles_13_to_18(void)
     assert(attack->effects[3].direction == SONG_GESTURE_EFFECT_VARIABLE);
 }
 
+
+static void test_new_fx_profiles_19_to_23_and_25(void)
+{
+    const song_gesture_profile_t *release = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_COMPRESSOR_RELEASE);
+    const song_gesture_profile_t *time = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DELAY_TIME);
+    const song_gesture_profile_t *feedback = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DELAY_FEEDBACK);
+    const song_gesture_profile_t *decay = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_REVERB_DECAY);
+    const song_gesture_profile_t *pump = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_COMPRESSOR_PUMP);
+    const song_gesture_profile_t *lfo2 = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_LFO2_RATE);
+    const uint32_t section_bar_phrase =
+        SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    const song_gesture_profile_t *profiles[] = { release, time, feedback, decay, pump, lfo2 };
+    unsigned i;
+
+    assert(release && time && feedback && decay && pump && lfo2);
+    for (i = 0u; i < 6u; ++i) {
+        assert(profiles[i]->role_mask == 0x00FEu);
+        assert(profiles[i]->start_opportunity_mask == section_bar_phrase);
+        assert(profiles[i]->prerequisite_profile_id == 0u);
+    }
+    assert(release->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(release->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(release->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(release->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(release->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(release->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+
+    assert(time->transition == SONG_GESTURE_TRANSITION_INSTANT);
+    assert(time->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(time->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(time->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+    assert(time->minimum_spacing_bars == 1u);
+    assert(time->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+
+    assert(feedback->effects[1].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(feedback->effects[2].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(feedback->minimum_spacing_bars == 1u);
+    assert(feedback->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(feedback->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(feedback->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(feedback->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+
+    assert(decay->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(decay->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(decay->duration_mode == SONG_GESTURE_DURATION_SECTION);
+    assert(decay->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(decay->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+
+    assert(pump->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(pump->effects[2].direction == SONG_GESTURE_EFFECT_VARIABLE);
+    assert(pump->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE);
+    assert(pump->minimum_spacing_bars == 1u);
+
+    assert(lfo2->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+    assert(lfo2->duration_mode == SONG_GESTURE_DURATION_FIXED);
+    assert(lfo2->duration_bars == 4u);
+    assert(lfo2->completion == SONG_GESTURE_COMPLETION_RESTORE);
+    assert(lfo2->interaction == SONG_GESTURE_INTERACTION_EXCLUSIVE);
+    assert(lfo2->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE);
+}
+
 int main(void)
 {
     test_catalogue_shape_and_lookup();
@@ -455,6 +522,7 @@ int main(void)
     test_new_spatial_fx_profiles();
     test_new_fx_profiles_9_to_12();
     test_new_fx_profiles_13_to_18();
+    test_new_fx_profiles_19_to_23_and_25();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
