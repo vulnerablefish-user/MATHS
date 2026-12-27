@@ -48,7 +48,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_RHYTHM_GRIP,
         SONG_GESTURE_PROFILE_ID_DRUM1_DECAY,
         SONG_GESTURE_PROFILE_ID_DRUM2_BRIGHT,
-        SONG_GESTURE_PROFILE_ID_DRUM2_ODDEVEN
+        SONG_GESTURE_PROFILE_ID_DRUM2_ODDEVEN,
+        SONG_GESTURE_PROFILE_ID_DRUM3_DECAY,
+        SONG_GESTURE_PROFILE_ID_DRUM3_BRIGHT,
+        SONG_GESTURE_PROFILE_ID_DRUM3_VOICE,
+        SONG_GESTURE_PROFILE_ID_DRUM3_ODDEVEN,
+        SONG_GESTURE_PROFILE_ID_DRUM4_VOICE,
+        SONG_GESTURE_PROFILE_ID_GEN1_A
     };
     unsigned i;
 
@@ -64,7 +70,7 @@ static void test_catalogue_shape_and_lookup(void)
     }
     assert(song_gesture_profile_at(SONG_GESTURE_PROFILE_PILOT_COUNT) == 0);
     assert(song_gesture_profile_get(0u) == 0);
-    assert(song_gesture_profile_get(40u) == 0);
+    assert(song_gesture_profile_get(46u) == 0);
 }
 
 static void test_profiles_preserve_contextual_effects(void)
@@ -540,6 +546,45 @@ static void test_new_fx_profiles_19_to_23_and_25(void)
     assert(lfo2->effects[3].direction == SONG_GESTURE_EFFECT_INCREASE);
 }
 
+static void test_new_drum_and_generator_profiles_40_to_45(void)
+{
+    const song_gesture_profile_t *decay = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DRUM3_DECAY);
+    const song_gesture_profile_t *bright = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DRUM3_BRIGHT);
+    const song_gesture_profile_t *voice3 = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DRUM3_VOICE);
+    const song_gesture_profile_t *odd_even = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DRUM3_ODDEVEN);
+    const song_gesture_profile_t *voice4 = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_DRUM4_VOICE);
+    const song_gesture_profile_t *gen_a = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_GEN1_A);
+    const song_gesture_profile_t *profiles[] = { decay, bright, voice3, odd_even, voice4, gen_a };
+    const uint32_t section_bar_phrase =
+        SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    unsigned i;
+
+    for (i = 0u; i < 6u; ++i) {
+        assert(profiles[i] != 0);
+        assert(profiles[i]->role_mask == 0x00FEu);
+        assert(profiles[i]->start_opportunity_mask == section_bar_phrase);
+        assert(profiles[i]->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+        assert(profiles[i]->duration_mode == SONG_GESTURE_DURATION_SECTION);
+        assert(profiles[i]->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(profiles[i]->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(profiles[i]->minimum_spacing_bars == 1u);
+        assert(profiles[i]->prerequisite_profile_id == 0u);
+    }
+    assert(decay->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(decay->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(decay->character_mask & SONG_GESTURE_CHARACTER_RECEDING);
+    assert(bright->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(bright->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(voice3->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(voice3->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(odd_even->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(odd_even->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(voice4->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(voice4->effects[0].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(gen_a->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(gen_a->effects[0].direction == SONG_GESTURE_EFFECT_VARIABLE);
+}
+
 int main(void)
 {
     test_catalogue_shape_and_lookup();
@@ -550,6 +595,7 @@ int main(void)
     test_new_fx_profiles_9_to_12();
     test_new_fx_profiles_13_to_18();
     test_new_fx_profiles_19_to_23_and_25();
+    test_new_drum_and_generator_profiles_40_to_45();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
