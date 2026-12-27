@@ -899,6 +899,8 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
         float K0 = amp0 + hv0, K1 = amp1 + hv1;
         float Km = n1 < n ? amp0 + da * (float)n1 + hv0 : K1;   /* (one line: it ends at K1, a hit's rise from the block's start included) */
         float i1 = 1.f / (float)n1, i2 = n1 < n ? 1.f / (float)(n - n1) : 0.f;
+        /* A hit in the final 15 samples defers oscillator-level changes to the next block. */
+        int late = n1 < n && n - n1 < 16;
         /* the stereo: side = 0.6 Width (odd - even) + 0.8 Width (+-1) on the detuned copies; partials 2 and 3 their own
            (on a detuned note their side is not taken down with their share of the level, so it is 1/0.8125 of their
            mid's). Each oscillator's left gain is gl (1 + side), its right gr (1 - side) */
@@ -920,7 +922,7 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
            as they always did: the drums' bite is partly that step, block to block (ramped, a snare lost about 7 dB above
            1.6 kHz), and an attack's crack comes with it. Elsewhere they ramp: no steps in a note's Bloom, Pluck or
            colour as it moves) */
-        int jump = !sbody && (hl[i] > 0.f || K1 > 1.25f * K0 + 1e-6f);   /* (test15: a struck body ramps) */
+        int jump = !sbody && hl[i] <= 0.f && amp1 > 1.25f * amp0 + 1e-6f;   /* A drum hit ramps too: no level step on the note it rides. */
         int vsync = ((blk + (uint32_t)i * 7u) & 63u) == 0u;   /* (this voice's resync, a block in 64) */
         /* A Percussion note struck by snare/hat is wholly drum; a shared voice is split by hit share. */
         int whole = sdr < 3 && sdr > 0 && fbb[sdr - 1] > 0.f && sage < 3.f && K0 + K1 > 2e-3f;
@@ -978,7 +980,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             int cp = !fade && dup && j < 3 && nosc < hard;   /* (its detuned copy: under the cap) */
             int cf = !cp && j < 3 && pl[16 + j] > PL_NEW_T && (pl[16 + j] < 0.f ? -pl[16 + j] : pl[16 + j]) > FADE_MIN && !jump && nf < FADE_MAX;   /* (or going out: Spin to 0, the cap) */
             if (cp) ai *= .8125f;                      /* (shared with its detuned copy: the pair at the same power) */
-            float pa_ = pl[j], pa = pa_ > PL_NEW_T && !jump ? pa_ : ai; pl[j] = ai;   /* (PL_NEW: a note starting: its level at
+            float pa_ = pl[j], pa = pa_ > PL_NEW_T && !jump ? pa_ : ai;
+            if (late) ai = pa;
+            pl[j] = ai;   /* (PL_NEW: a note starting: its level at
                                                                      once, its oscillator seeded) */
             LEVELS(pa, ai); sg.gl = glk; sg.gr = grk;
 #ifdef OSC_SHADOW
@@ -999,7 +1003,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
             }
             if (cp || cf) {                                   /* the detuned copy of the first three partials (exact) */
                 if (cp) nosc++; else nf++;
-                float ad = cp ? ai * .625f : 0.f, pd_ = pl[16 + j], pd = pd_ > PL_NEW_T && !jump ? pd_ : ad; pl[16 + j] = ad;
+                float ad = cp ? ai * .625f : 0.f, pd_ = pl[16 + j], pd = pd_ > PL_NEW_T && !jump ? pd_ : ad;
+                if (late) ad = pd;
+                pl[16 + j] = ad;
                 uint32_t q = v->ph2 * (uint32_t)k, iq = inc2 * (uint32_t)k;
                 float st[5]; mcf_seed(q, iq, st, PS[l][i][16 + j], &PK[l][i][16 + j], vsync || pd_ <= 0.f);
                 LEVELS(pd, ad); sg.gl = glp * (1.f + wd * kp); sg.gr = grp * (1.f - wd * kp);
@@ -1023,7 +1029,9 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
                 if (top <= .45f * SR && pl[19 + tl] > FADE_MIN && !jump && nf < FADE_MAX) { nf++; ak = 0.f; }
                 else { pl[19 + tl] = 0.f; continue; }
             } else nosc++;
-            float ai = ak, pa = pl[19 + tl] >= 0.f && !jump ? pl[19 + tl] : ai; pl[19 + tl] = ai;
+            float ai = ak, pa = pl[19 + tl] >= 0.f && !jump ? pl[19 + tl] : ai;
+            if (late) ai = pa;
+            pl[19 + tl] = ai;
             LEVELS(pa, ai); sg.gl = gl; sg.gr = gr;
 #ifdef OSC_SHADOW
             sg.ph = ph8 * 8u; sg.ik = inc; sg.tl = tl;
