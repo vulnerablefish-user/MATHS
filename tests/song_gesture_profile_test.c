@@ -78,7 +78,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_VOICE2_TILT,
         SONG_GESTURE_PROFILE_ID_VOICE2_WAVE,
         SONG_GESTURE_PROFILE_ID_VOICE2_PHASE,
-        SONG_GESTURE_PROFILE_ID_VOICE2_SPIN
+        SONG_GESTURE_PROFILE_ID_VOICE2_SPIN,
+        SONG_GESTURE_PROFILE_ID_VOICE2_TONE,
+        SONG_GESTURE_PROFILE_ID_VOICE2_WIDTH,
+        SONG_GESTURE_PROFILE_ID_VOICE2_PLUCK,
+        SONG_GESTURE_PROFILE_ID_VOICE2_BLOOM,
+        SONG_GESTURE_PROFILE_ID_VOICE2_STRIDE,
+        SONG_GESTURE_PROFILE_ID_VOICE2_ODDEVEN
     };
     unsigned i;
 
@@ -818,6 +824,54 @@ static void test_voice2_center_band_tilt_wave_phase_spin_profiles(void)
     assert(spin->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
 }
 
+
+static void test_voice2_tone_width_pluck_bloom_stride_oddeven_profiles(void)
+{
+    const song_gesture_profile_t *tone = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_TONE);
+    const song_gesture_profile_t *width = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_WIDTH);
+    const song_gesture_profile_t *pluck = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_PLUCK);
+    const song_gesture_profile_t *bloom = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_BLOOM);
+    const song_gesture_profile_t *stride = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_STRIDE);
+    const song_gesture_profile_t *odd_even = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_VOICE2_ODDEVEN);
+    const song_gesture_profile_t *profiles[] = { tone, width, pluck, bloom, stride, odd_even };
+    const uint32_t opportunities = SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    unsigned i;
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_CENTER == 66u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_SPIN == 71u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_TONE == 72u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_WIDTH == 73u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_PLUCK == 74u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_BLOOM == 79u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_STRIDE == 80u);
+    assert(SONG_GESTURE_PROFILE_ID_VOICE2_ODDEVEN == 81u);
+    for (i = 0u; i < 6u; ++i) {
+        assert(profiles[i] != 0);
+        assert(profiles[i]->role_mask == 0x00FEu);
+        assert(profiles[i]->start_opportunity_mask == opportunities);
+        assert(profiles[i]->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+        assert(profiles[i]->duration_mode == SONG_GESTURE_DURATION_SECTION);
+        assert(profiles[i]->duration_bars == 0u);
+        assert(profiles[i]->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(profiles[i]->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(profiles[i]->minimum_spacing_bars == 1u);
+        assert(profiles[i]->prerequisite_profile_id == 0u);
+    }
+    assert(tone->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(tone->effects[0].direction == SONG_GESTURE_EFFECT_NONE);
+    assert(tone->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(width->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(width->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(pluck->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(pluck->character_mask & SONG_GESTURE_CHARACTER_PUNCTUATING);
+    assert(pluck->character_mask & SONG_GESTURE_CHARACTER_SUSTAINING);
+    assert(bloom->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(bloom->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(stride->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(stride->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(odd_even->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(odd_even->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+}
+
 int main(void)
 {
     test_catalogue_shape_and_lookup();
@@ -833,6 +887,7 @@ int main(void)
     test_new_generator_and_voice_profiles_53_to_57_76();
     test_voice1_wave_phase_spin_tone_width_pluck_profiles();
     test_voice2_center_band_tilt_wave_phase_spin_profiles();
+    test_voice2_tone_width_pluck_bloom_stride_oddeven_profiles();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
