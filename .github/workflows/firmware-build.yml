@@ -104,6 +104,13 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_sample_manager.py'
 
+      - name: Run MATHS sample playback host test
+        run: |
+          cc -O2 -std=c99 -Wall -Wextra -Werror \
+            -Ifm1-base/include -I. -Idsp -o "$RUNNER_TEMP/sample_playback_test" \
+            dsp/sample_playback.c tests/sample_playback_test.c -lm
+          "$RUNNER_TEMP/sample_playback_test"
+
       - name: Run MATHS sample-bank firmware access host test
         run: |
           cc -O2 -std=c99 -Wall -Wextra -Werror \

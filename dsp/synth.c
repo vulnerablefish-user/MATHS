@@ -32,6 +32,7 @@ void synth_init(Synth *s, uint32_t seed) {
     uint32_t (*clk)(void) = s->clock;      /* keep the platform's hooks across a re-init */
     int (*pr)(void (*)(uint32_t), uint32_t) = s->par_run; int (*pw)(void) = s->par_wait; void (*ps)(void) = s->par_sync;
     memset(s, 0, sizeof *s);
+    maths_sample_playback_init(&s->sample_playback);
     s->clock = clk; s->par_run = pr; s->par_wait = pw; s->par_sync = ps;
     voices_eq(s);
     for (int i = 0; i < NUM_PARAMS; i++) s->base[i] = s->target[i] = s->mod[i] = g_param_meta[i].def;
@@ -147,6 +148,7 @@ DSP_CTL static void l2_job(uint32_t m) {
 }
 
 void synth_silence(Synth *s) {
+    maths_sample_playback_stop(&s->sample_playback);
     for (int l = 0; l < NUM_LAYERS; l++) {
         GenSt *g = &s->layer[l].g;
         for (int i = 0; i < MAX_NODES; i++) { g->a[i] = g->u[i] = g->kin[i] = g->hlev[i] = 0.f; g->held[i] = 0; s->layer[l].vs[i].a = 0.f;
@@ -250,6 +252,10 @@ static DSP_CTL void synth_process_impl(Synth *s, float *outL, float *outR, int n
                     s->stem_dr_r[t] = s->hit_r[0][t] * stem_g1 + s->hit_r[1][t] * stem_g2;
                 }
             }
+            /* Sample drums join the existing drum bus before ducking and stem capture. */
+            maths_sample_playback_mix(&s->sample_playback, L, R,
+                                     s->stem_render ? s->stem_dr_l : 0,
+                                     s->stem_render ? s->stem_dr_r : 0, m);
             s->lay_g[0] = n1; s->lay_g[1] = n2;
         }
         float e2 = 0;

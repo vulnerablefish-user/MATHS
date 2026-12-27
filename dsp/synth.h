@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 #include "fmath.h"
+#include "sample_playback.h"
 
 #ifndef SR
 #define SR            44100.0f    /* the platform's rate (fm1-base main_fm1.c FS) */
@@ -650,6 +651,8 @@ typedef struct Synth {
     /* Keyboard percussion event tracking; appended to preserve existing Synth offsets. */
     uint8_t key_hq, key_hd;           /* event count and most recently struck drum */
     uint8_t key_seen[NUM_LAYERS];     /* last key event consumed by each Percussion layer */
+    /* Stage 3A: one sample one-shot cache/state, in the existing .pool Synth object. */
+    MathsSamplePlayback sample_playback;
 } Synth;
 
 /* API */

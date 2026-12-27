@@ -184,6 +184,9 @@ DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
     v->node = node; v->layer = l;
     v->g = fclamp(vel, 0.f, 1.f);
     v->delay = delay < 0 ? 0 : delay > SUB - 1 ? SUB - 1 : delay;
+    if (d == 0 && !s->drum_midi)
+        maths_sample_playback_trigger(&s->sample_playback, MATHS_SAMPLE_KICK_SLOT,
+                                      v->g, v->delay, 0, MATHS_SAMPLE_KICK_LEVEL);
     if ((d == 1 || d == 2) && !s->drum_midi) {
         DrumNoise *noise = &s->dr.noise[d - 1];
         noise->layer = (uint8_t)l;
@@ -225,6 +228,9 @@ void drums_key(Synth *s, int node, float vel) {
     v->layer = l;
     v->g = fclamp(vel, 0.f, 1.f);
     v->delay = 0;
+    if (d == 0 && !s->drum_midi)
+        maths_sample_playback_trigger(&s->sample_playback, MATHS_SAMPLE_KICK_SLOT,
+                                      v->g, 0, 0, MATHS_SAMPLE_KICK_LEVEL);
     if ((d == 1 || d == 2) && !s->drum_midi) {
         DrumNoise *noise = &s->dr.noise[d - 1];
         noise->layer = (uint8_t)l;
