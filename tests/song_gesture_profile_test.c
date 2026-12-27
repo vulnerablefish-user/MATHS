@@ -36,7 +36,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_DELAY_FEEDBACK,
         SONG_GESTURE_PROFILE_ID_REVERB_DECAY,
         SONG_GESTURE_PROFILE_ID_COMPRESSOR_PUMP,
-        SONG_GESTURE_PROFILE_ID_LFO2_RATE
+        SONG_GESTURE_PROFILE_ID_LFO2_RATE,
+        SONG_GESTURE_PROFILE_ID_LFO3_RATE,
+        SONG_GESTURE_PROFILE_ID_LFO4_RATE,
+        SONG_GESTURE_PROFILE_ID_LFO5_RATE,
+        SONG_GESTURE_PROFILE_ID_LFO6_RATE,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_SWING,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_FINE
     };
     unsigned i;
 
@@ -52,8 +58,9 @@ static void test_catalogue_shape_and_lookup(void)
     }
     assert(song_gesture_profile_at(SONG_GESTURE_PROFILE_PILOT_COUNT) == 0);
     assert(song_gesture_profile_get(0u) == 0);
-    assert(song_gesture_profile_get(26u) == 0);
-    assert(song_gesture_profile_get(29u) == 0);
+    assert(song_gesture_profile_get(33u) == 0);
+    assert(song_gesture_profile_get(34u) == 0);
+    assert(song_gesture_profile_get(35u) == 0);
 }
 
 static void test_profiles_preserve_contextual_effects(void)
