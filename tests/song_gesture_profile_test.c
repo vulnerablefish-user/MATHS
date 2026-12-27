@@ -90,7 +90,13 @@ static void test_catalogue_shape_and_lookup(void)
         SONG_GESTURE_PROFILE_ID_VOICE1_ODDEVEN,
         SONG_GESTURE_PROFILE_ID_VOICE1_WEIGHT,
         SONG_GESTURE_PROFILE_ID_VOICE2_WEIGHT,
-        SONG_GESTURE_PROFILE_ID_RHYTHM_FORM
+        SONG_GESTURE_PROFILE_ID_RHYTHM_FORM,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_MOTION,
+        SONG_GESTURE_PROFILE_ID_RHYTHM_FEEDBACK,
+        SONG_GESTURE_PROFILE_ID_GEN1_RATE,
+        SONG_GESTURE_PROFILE_ID_GEN1_BALANCE,
+        SONG_GESTURE_PROFILE_ID_GEN2_RATE,
+        SONG_GESTURE_PROFILE_ID_GEN2_BALANCE
     };
     unsigned i;
 
@@ -304,6 +310,68 @@ static void test_new_fx_profiles_9_to_12(void)
     assert(to_reverb->completion == SONG_GESTURE_COMPLETION_RESTORE);
     assert(to_reverb->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
     assert(to_reverb->minimum_spacing_bars == 0u);
+}
+
+static void test_final_rhythm_and_generator_profiles(void)
+{
+    const song_gesture_profile_t *motion = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_RHYTHM_MOTION);
+    const song_gesture_profile_t *feedback = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_RHYTHM_FEEDBACK);
+    const song_gesture_profile_t *g1_rate = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_GEN1_RATE);
+    const song_gesture_profile_t *g1_balance = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_GEN1_BALANCE);
+    const song_gesture_profile_t *g2_rate = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_GEN2_RATE);
+    const song_gesture_profile_t *g2_balance = song_gesture_profile_get(SONG_GESTURE_PROFILE_ID_GEN2_BALANCE);
+    const song_gesture_profile_t *profiles[] = {
+        motion, feedback, g1_rate, g1_balance, g2_rate, g2_balance
+    };
+    const uint32_t opportunities =
+        SONG_OPP_SECTION_ENTERED | SONG_OPP_BAR_BOUNDARY | SONG_OPP_PHRASE_COMPLETED;
+    unsigned i;
+
+    assert(SONG_GESTURE_PROFILE_ID_RHYTHM_MOTION == 84u);
+    assert(SONG_GESTURE_PROFILE_ID_RHYTHM_FEEDBACK == 85u);
+    assert(SONG_GESTURE_PROFILE_ID_GEN1_RATE == 87u);
+    assert(SONG_GESTURE_PROFILE_ID_GEN1_BALANCE == 88u);
+    assert(SONG_GESTURE_PROFILE_ID_GEN2_RATE == 89u);
+    assert(SONG_GESTURE_PROFILE_ID_GEN2_BALANCE == 90u);
+
+    for (i = 0u; i < 6u; ++i) {
+        assert(profiles[i] != 0);
+        assert(profiles[i]->role_mask == 0x00FEu);
+        assert(profiles[i]->start_opportunity_mask == opportunities);
+        assert(profiles[i]->transition == SONG_GESTURE_TRANSITION_GRADUAL);
+        assert(profiles[i]->duration_mode == SONG_GESTURE_DURATION_SECTION);
+        assert(profiles[i]->duration_bars == 0u);
+        assert(profiles[i]->completion == SONG_GESTURE_COMPLETION_RESTORE);
+        assert(profiles[i]->interaction == SONG_GESTURE_INTERACTION_COMPATIBLE);
+        assert(profiles[i]->minimum_spacing_bars == 1u);
+        assert(profiles[i]->prerequisite_profile_id == 0u);
+    }
+
+    /* Motion affects rhythmic selection and lock coupling, not density alone. */
+    assert(motion->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(motion->effects[0].direction == SONG_GESTURE_EFFECT_NONE);
+    assert(motion->effects[2].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(motion->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(motion->character_mask & SONG_GESTURE_CHARACTER_CYCLICAL);
+
+    /* Feedback rotates drum choices through recent-hit penalties; no direct
+       Energy/Tension/Density/Motion relationship is asserted. */
+    assert(feedback->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    for (i = 0u; i < SONG_GESTURE_PROFILE_OBJECTIVE_COUNT; ++i)
+        assert(feedback->effects[i].direction == SONG_GESTURE_EFFECT_NONE);
+
+    /* Rate is Motion-led; Generator 2 remains the restrained supporting layer. */
+    assert(g1_rate->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(g1_rate->effects[3].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(g1_rate->effects[0].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+    assert(g2_rate->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(g2_rate->effects[3].strength == SONG_GESTURE_STRENGTH_SUBTLE);
+
+    /* Balance redistributes note levels while preserving total layer energy. */
+    assert(g1_balance->context_sensitivity == SONG_GESTURE_CONTEXT_HIGH);
+    assert(g1_balance->effects[1].strength == SONG_GESTURE_STRENGTH_MODERATE);
+    assert(g2_balance->context_sensitivity == SONG_GESTURE_CONTEXT_MEDIUM);
+    assert(g2_balance->effects[1].strength == SONG_GESTURE_STRENGTH_SUBTLE);
 }
 
 static void test_validation_rejects_malformed_profiles(void)
@@ -965,6 +1033,7 @@ int main(void)
     test_voice2_center_band_tilt_wave_phase_spin_profiles();
     test_voice2_tone_width_pluck_bloom_stride_oddeven_profiles();
     test_voice_depth_oddeven_weight_and_rhythm_form_profiles();
+    test_final_rhythm_and_generator_profiles();
     test_validation_rejects_malformed_profiles();
     test_interaction_prerequisite_metadata_contract();
     puts("Song Gesture Profile 12E-C / 12E-J metadata tests passed");
