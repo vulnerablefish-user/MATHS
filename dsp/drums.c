@@ -184,7 +184,7 @@ DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
     v->node = node; v->layer = l;
     v->g = fclamp(vel, 0.f, 1.f);
     v->delay = delay < 0 ? 0 : delay > SUB - 1 ? SUB - 1 : delay;
-    if (!s->drum_midi && d >= 0 && d < (int)MATHS_SAMPLE_LANE_COUNT) {
+    if (!s->drum_midi && d >= 0 && d < (int)MATHS_SAMPLE_EVENT_LANE) {
         const maths_sample_lane_config_t *cfg = &s->sample_config.lane[d];
         if (cfg->slot != MATHS_SAMPLE_SLOT_NONE && cfg->level)
             DSP_FAR(maths_sample_playback_trigger)(&s->sample_playback[d], cfg->slot,
@@ -225,7 +225,7 @@ void drums_key(Synth *s, int node, float vel) {
     v->layer = l;
     v->g = fclamp(vel, 0.f, 1.f);
     v->delay = 0;
-    if (!s->drum_midi && d >= 0 && d < (int)MATHS_SAMPLE_LANE_COUNT) {
+    if (!s->drum_midi && d >= 0 && d < (int)MATHS_SAMPLE_EVENT_LANE) {
         const maths_sample_lane_config_t *cfg = &s->sample_config.lane[d];
         if (cfg->slot != MATHS_SAMPLE_SLOT_NONE && cfg->level)
             DSP_FAR(maths_sample_playback_trigger)(&s->sample_playback[d], cfg->slot,

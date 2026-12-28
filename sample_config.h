@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* Persistent settings for the four independent MATHS sample-drum lanes.
- * Exactly 10 bytes per lane / 40 bytes total on the patch and project wire formats. */
+/* Persistent settings for three drum sample lanes plus the project-triggered
+ * Event Sample lane. Exactly 10 bytes per lane / 40 bytes total on the
+ * patch and project wire formats. */
 #ifndef MATHS_SAMPLE_CONFIG_H
 #define MATHS_SAMPLE_CONFIG_H
 
 #include <stdint.h>
 
 #define MATHS_SAMPLE_LANE_COUNT       4u
+#define MATHS_SAMPLE_EVENT_LANE       3u
 #define MATHS_SAMPLE_LANE_CONFIG_BYTES 10u
 #define MATHS_SAMPLE_CONFIG_BYTES      (MATHS_SAMPLE_LANE_COUNT * MATHS_SAMPLE_LANE_CONFIG_BYTES)
 #define MATHS_SAMPLE_PITCH_MIN_CENTS  (-2400)

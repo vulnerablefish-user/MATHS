@@ -645,7 +645,7 @@ typedef struct Synth {
     /* Keyboard percussion event tracking; appended to preserve existing Synth offsets. */
     uint8_t key_hq, key_hd;           /* event count and most recently struck drum */
     uint8_t key_seen[NUM_LAYERS];     /* last key event consumed by each Percussion layer */
-    /* Stage 3D: shared decoder cache plus four 48-byte drum lane states. */
+    /* Shared decoder cache plus three drum lanes and the Event Sample lane. */
     maths_sample_playback_cache_t sample_playback_cache;
     MathsSamplePlayback sample_playback[4];
     /* Stage 4A: persistent sample-drum controls, appended to preserve existing offsets. */

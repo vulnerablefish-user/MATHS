@@ -739,7 +739,7 @@ static uint8_t scene_redraw_pending; /* redraw after the audio thread applies a 
 
 /* ------------------------------------------------------------------ the queue --- */
 enum { C_PARAM, C_MACRO, C_ROLL, C_MUTATE, C_STYLE, C_NOTE, C_KEY_NOTE, C_TRANSPORT, C_LOAD, C_LOCK, C_PANIC, C_SCENE,
-       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS, C_SAMPLE_CONFIG };
+       C_LAYER, C_MUTESEQ, C_KEYS, C_SLOT, C_VOCAB, C_VOCAB_DATA, C_PERF, C_SEQ_SETTING, C_PULSES, C_MOD_BYPASS, C_SAMPLE_CONFIG, C_SAMPLE_TRIGGER };
 typedef struct { uint8_t op, a; uint16_t b; float f; uint32_t u; } cmd_t;
 #define QN 64u
 static cmd_t q[QN];
@@ -949,6 +949,16 @@ static void drain(void)                  /* audio interrupt, start of a block */
                         lane->low_cut, lane->high_cut);
             }
             break;
+        case C_SAMPLE_TRIGGER: {
+            const maths_sample_lane_config_t *lane =
+                &S.sample_config.lane[MATHS_SAMPLE_EVENT_LANE];
+            if (c->a < MATHS_SAMPLE_BANK_SLOTS && lane->level)
+                DSP_FAR(maths_sample_playback_trigger)(
+                    &S.sample_playback[MATHS_SAMPLE_EVENT_LANE], c->a,
+                    1.0f, 0, lane->pitch_cents,
+                    (float)lane->level / 127.f, lane->start, lane->end);
+            break;
+        }
         case C_SCENE: {                  /* the continuous parameters and the macros glide to the scene */
             int i;
             for (i = 0; i < KEY_LOCK_N; i++)
@@ -3629,6 +3639,10 @@ static void song_runtime_authored_route_update(
         }
     }
 }
+
+/* Event 25 is a one-shot command, not an authored gesture/executor. */
+static void song_runtime_authored_sample_trigger_update(
+    const song_event_player_result_t *event_result, uint8_t allow_start);
 
 /* Event 27 runtime handler is defined after the UI state object below. */
 static void song_runtime_authored_presence_update(
@@ -7729,6 +7743,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_motion_l2_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_points_update(&event_result, &clock, 1u);
         song_runtime_authored_presence_update(&event_result, &clock, 1u);
+        song_runtime_authored_sample_trigger_update(&event_result, 1u);
         song_runtime_authored_drum_voicing_update(&event_result, &clock, 1u);
         song_runtime_authored_16_18_26_update(&event_result, &clock, 1u);
         song_runtime_authored_fill_ghost_update(&event_result, &clock, 1u);
@@ -8739,8 +8754,8 @@ static const sub_t SUB_METER[] = {           /* the rhythm and the drums it play
     {"Hat sample", {V_SAMPLE_ITEM(2, SAMPLE_UI_SLOT), V_SAMPLE_ITEM(2, SAMPLE_UI_LEVEL), V_SAMPLE_ITEM(2, SAMPLE_UI_PITCH), P_HH_FBAM}},
     {"Hat sample 2", {V_SAMPLE_ITEM(2, SAMPLE_UI_LOW_CUT), V_SAMPLE_ITEM(2, SAMPLE_UI_HIGH_CUT), V_SAMPLE_ITEM(2, SAMPLE_UI_START), V_SAMPLE_ITEM(2, SAMPLE_UI_END)}},
     {"Tom sound", {P_D4_BRIGHT, P_D4_SETTLE, P_D4_SNAP, P_D4_HPLUCK}},
-    {"Tom sample", {V_SAMPLE_ITEM(3, SAMPLE_UI_SLOT), V_SAMPLE_ITEM(3, SAMPLE_UI_LEVEL), V_SAMPLE_ITEM(3, SAMPLE_UI_PITCH), _}},
-    {"Tom sample 2", {V_SAMPLE_ITEM(3, SAMPLE_UI_LOW_CUT), V_SAMPLE_ITEM(3, SAMPLE_UI_HIGH_CUT), V_SAMPLE_ITEM(3, SAMPLE_UI_START), V_SAMPLE_ITEM(3, SAMPLE_UI_END)}},
+    {"Event Sample Sound", {V_SAMPLE_ITEM(3, SAMPLE_UI_SLOT), V_SAMPLE_ITEM(3, SAMPLE_UI_LEVEL), V_SAMPLE_ITEM(3, SAMPLE_UI_PITCH), _}},
+    {"Event Sample Sound 2", {V_SAMPLE_ITEM(3, SAMPLE_UI_LOW_CUT), V_SAMPLE_ITEM(3, SAMPLE_UI_HIGH_CUT), V_SAMPLE_ITEM(3, SAMPLE_UI_START), V_SAMPLE_ITEM(3, SAMPLE_UI_END)}},
     {"Odd / even", {P_D1_OE, P_D2_OE, P_D3_OE, P_D4_OE}},          /* (1.0.5: the hit's push on its note's colour) */
 };
 static const sub_t SUB_GEN2[] = {
@@ -8887,6 +8902,45 @@ static struct {
     uint32_t pf_last[PROF_N], pf_blocks_last, pf_t;
     uint32_t pf_us[PROF_N], pf_peak_us, pf_peak_hold, pf_cpu;
 } ui;
+
+/* Stage 12D: Event 25 — project-triggered one-shot sample.
+ * K3 selects a global sample-bank slot (0..31); K4 and event duration are unused.
+ * The Event Sample lane supplies level, pitch, filters and trim. Its saved slot
+ * is deliberately not changed. This action owns no gesture or executor state.
+ */
+static void song_runtime_authored_sample_trigger_update(
+    const song_event_player_result_t *event_result, uint8_t allow_start)
+{
+    unsigned i, count;
+    if (!allow_start || !song_runtime_playback || !event_result ||
+        !event_result->started)
+        return;
+    count = event_result->started;
+    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+    for (i = 0u; i < count; ++i) {
+        unsigned index = event_result->started_indices[i];
+        const song_project_event_t *event;
+        const song_event_definition_t *definition;
+        if (index >= SONG_PROJECT_MAX_EVENTS)
+            continue;
+        event = &song_project_work.events[index];
+        /* A one-grid-unit event can already be COMPLETE in this same update;
+         * started_indices still records its exact trigger opportunity. */
+        if (event->type != SONG_EVENT_ID_25)
+            continue;
+        definition = song_event_definition(event->type);
+        if (!definition ||
+            definition->parameter_model != SONG_EVENT_PARAM_SCALAR ||
+            definition->boundary != SONG_EVENT_BOUNDARY_NONE ||
+            event->position >= 16u ||
+            event->param_a >= MATHS_SAMPLE_BANK_SLOTS || event->param_b != 0u ||
+            (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+            (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED))
+            continue;
+        (void)cmd(C_SAMPLE_TRIGGER, event->param_a, 0u, 0.0f, 0u);
+    }
+}
 
 /* Stage 12D: Event 27 — independent Layer 1 / Layer 2 presence.
  * Stored values are binary: 0 = On, 1 = Muted. C_LAYER uses the inverse
@@ -12129,7 +12183,7 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     {22u, "Accent", "Shape", 127u, 2u },
     {23u, "Kick Density", "Snare Density", 127u, 127u },
 
-    {25u, "Snare tone", "Hat tone", 127u, 127u },
+    {25u, "Sample slot", 0, 31u, 0u },
     {26u, "Drum", "Pattern", 3u, 127u },
     {27u, "L1 On/Mute", "L2 On/Mute", 1u, 1u },
     {28u, "Layer level", "Drum level", 127u, 127u },
@@ -12203,10 +12257,11 @@ static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
         int percent = ((int)value * 100 + 63) / 127;
         int_text(percent, out);
         text_cat(out, "%");
-    } else if (event_id == 25u) {
-        int percent = ((int)value * 100 + 63) / 127;
-        int_text(percent, out);
-        text_cat(out, "%");
+    } else if (event_id == 25u && !parameter_b) {
+        char slot_text[8];
+        int_text((int)value + 1, slot_text);
+        text_cpy(out, "Slot ", 32u);
+        text_cat(out, slot_text);
     } else if (event_id == 36u && !parameter_b) {
         static const char *const targets[12] = {
             "LFO 1 Rate", "LFO 2 Rate", "LFO 3 Rate", "LFO 4 Rate", "LFO 5 Rate", "LFO 6 Rate",

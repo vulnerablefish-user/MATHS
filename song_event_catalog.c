@@ -71,8 +71,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
      "Ramp Kick and Snare Density independently in either direction, then restore both original values."},
     {0u, SONG_EVENT_FAMILY_C, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
      "", ""}, /* ID 24 retired. */
-    {0u, SONG_EVENT_FAMILY_C, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
-     "", ""}, /* ID 25 retired: snare/hat noise generators removed; never reuse. */
+    {25u, SONG_EVENT_FAMILY_C, SONG_EVENT_PARAM_SCALAR, SONG_EVENT_BOUNDARY_NONE,
+     "Sample trigger",
+     "K3 selects one of the 32 global sample-bank slots and triggers it as a one-shot on the Event Sample lane. The lane retains its saved level, pitch, filters and trim; its saved Sample setting is not overwritten. K4 and event duration are unused."},
     {26u, SONG_EVENT_FAMILY_C, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_PATTERN_CYCLE,
      "Pattern change",
      "Select Kick, Snare, Hat or Tom and any pattern in that drum's library (index 0 is Linear; the final entry is Silent). Apply at a pattern-cycle boundary, then restore the previous pattern at the next cycle boundary; manual pattern changes take ownership."},

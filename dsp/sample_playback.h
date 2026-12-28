@@ -13,8 +13,7 @@
 #define MATHS_SAMPLE_SNARE_LEVEL 0.35f
 #define MATHS_SAMPLE_HAT_SLOT 2u
 #define MATHS_SAMPLE_HAT_LEVEL 0.35f
-#define MATHS_SAMPLE_TOM_SLOT 3u
-#define MATHS_SAMPLE_TOM_LEVEL 0.35f
+
 
 typedef struct {
     uint32_t window;              /* first decoded sample, a multiple of 32 */
