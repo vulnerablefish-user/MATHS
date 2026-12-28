@@ -7815,11 +7815,12 @@ static void song_runtime_director_tick(void)
             return;
         }
     }
-    /* Apply the latest pending Blueprint scene only after gesture restoration
-       is clear. A busy morph or full command queue leaves it pending for retry. */
+    /* Blueprint scene changes are arrangement-level commands. Do not wait for
+       unrelated gesture slots to become idle; owned parameters remain protected
+       by scene_recall_apply(). A freeze-release handoff or busy morph still
+       leaves the request pending for retry. */
     if (song_runtime_scene_pending &&
-        !song_runtime_authored_freeze_release_pending() && !scene_busy &&
-        song_runtime_gesture_pool_all_idle()) {
+        !song_runtime_authored_freeze_release_pending() && !scene_busy) {
         int scene_result = song_runtime_scene_recall_apply(
             (int)song_runtime_pending_scene, 0u, 0u);
         if (scene_result != 0)
