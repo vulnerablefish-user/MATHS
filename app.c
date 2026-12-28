@@ -7479,6 +7479,11 @@ static int song_runtime_candidate_provider(
     default:
         return 0;
     }
+    /* Muted families are removed before Director scoring. This lets eligible
+     * candidates from the remaining families use the same opportunity. */
+    if (song_director_candidate_muted(&song_project_work, candidate->id))
+        return 0;
+
     profile = song_gesture_profile_get(candidate->id);
     if (!profile ||
         !song_runtime_candidate_param_for_id(candidate->id, &param_id) ||
@@ -7885,12 +7890,6 @@ static void song_runtime_director_tick(void)
         /* Admission precedes scheduler reservation: rejected policies do not
          * acquire an executable slot and never evict existing gestures. */
         if (!song_runtime_interaction_admit_token(decision.reservation_token, 1)) {
-            (void)song_gesture_director_cancel(&song_runtime_director,
-                                               decision.reservation_token);
-            return;
-        }
-        if (song_director_candidate_muted(&song_project_work, decision.candidate_id)) {
-            /* Consume the opportunity and release the exact reservation. No fallback. */
             (void)song_gesture_director_cancel(&song_runtime_director,
                                                decision.reservation_token);
             return;
