@@ -1579,84 +1579,6 @@ static void roll_finish(Synth *s) {
     }
 }
 
-/* (1.0.14) How often a style's roll adds a Percussion generator.
-   The profile index is the upstream 16-style profile, not our expanded MATHS style ID. */
-static const float RH_P[NUM_STYLE_PROFILES] = {
-    1.f, 1.f, 1.f, .33f, .33f, 1.f, .67f, .67f,
-    1.f, 1.f, 1.f, 1.f, 1.f, .67f, 1.f, 1.f
-};
-
-static void rh_roll(Synth *s, int kit) {
-    uint32_t r2 = s->rng * 747796405u + 0x2545F491u, *r = &r2;
-    float *t = s->target;
-    float p = RH_P[style_profile(s->style)] * (1.f / 13.f);
-    int perc[NUM_LAYERS] = {0, 0}, want[NUM_LAYERS] = {0, 0};
-
-    if (kit) {
-        int a = frand(r) < .5f ? 0 : 1;
-        int two = frand(r) < .33f;
-        if (s->locked[a ? SEC_GEN2 : SEC_GEN1]) a ^= 1;
-        want[a] = 1;
-        if (two) want[a ^ 1] = 1;
-    }
-
-    for (int l = 0; l < NUM_LAYERS; l++) {
-        if (s->locked[l ? SEC_GEN2 : SEC_GEN1]) continue;
-        int fn = (int)(t[LP(l, P_G1_FUNC)] * NUM_GENS);
-        /* Sequence (12) remains eligible; only Percussion (13) and later IDs are rerolled. */
-        if (fn >= GEN_PERC) {
-            fn = (int)(frand(r) * (float)GEN_PERC) % GEN_PERC;
-            TD(s, LP(l, P_G1_FUNC), fn);
-        }
-        float u = frand(r); /* Drawn for both kit and ordinary rolls, as upstream does. */
-
-        if (kit) {
-            if (!want[l]) continue;
-            TD(s, LP(l, P_G1_ROUTE), ROUTE_PLAY);
-        } else if (fn == GEN_LOOPS || fn == GEN_ERODE ||
-                   (int)(t[LP(l, P_G1_ROUTE)] * NUM_ROUTES) != ROUTE_PLAY || u >= p) {
-            continue;
-        }
-
-        perc[l] = 1;
-        TD(s, LP(l, P_G1_FUNC), GEN_PERC);
-        TD(s, LP(l, P_G1_ENV), frand(r) < .8f ? ENV_HOLD : ENV_ORGAN);
-        TR(s, LP(l, P_G1_REACH), 0.f, .2f);
-        TD(s, LP(l, P_G1_POINTS), 3 + (int)(frand(r) * 5.f));
-        TR(s, LP(l, P_G1_A), .05f, .75f);
-        TR(s, LP(l, P_G1_B), .15f, .9f);
-
-        int st = s->style;
-        if (st == STYLE_DUB || st == STYLE_HIPHOP)
-            TR(s, LP(l, P_G1_RATE), .67f, 1.f);
-        else if (st == STYLE_HOUSE || st == STYLE_BREAKS)
-            TR(s, LP(l, P_G1_RATE), .33f, .67f);
-        else if (st == STYLE_MACHINE)
-            TR(s, LP(l, P_G1_RATE), 0.f, .41f);
-        else
-            TR(s, LP(l, P_G1_RATE), .25f, .8f);
-        /* (1.0.15) Centre the Percussion Motion on a full thud: least Q, maximum Body. */
-        t[LP(l, P_G1_A)] = 0.f;
-        t[LP(l, P_G1_RATE)] = 1.f;
-        if (!s->locked[SEC_KNOBS]) {
-            uint32_t kst = s->rng * 2246822519u + 0x50455243u + (uint32_t)l * 0x9E3779B9u;
-            for (int k = 0; k < 5; k++) {
-                int8_t *w = s->kpath[LP(l, PERC_KP[k])];
-                kp_shape(w, LP(l, PERC_KP[k]), &kst);
-                if (k == 0 || k == 2) for (int e = 0; e < 2; e++) {
-                    int f = w[e ? 3 : 0], v = w[e ? 2 : 1];
-                    int af = f < 0 ? -f : f, av = v < 0 ? -v : v;
-                    if (av < (3 * af) / 10) av = (3 * af) / 10;
-                    w[e ? 2 : 1] = (int8_t)(f < 0 ? -av : av);
-                }
-            }
-        }
-    }
-
-    if ((perc[0] || perc[1]) && !s->locked[SEC_DRUMS])
-        TD(s, P_DR_LAYER, perc[0] && perc[1] ? DLAYER_SPLIT : perc[0] ? DLAYER_L1 : DLAYER_L2);
-}
-
 /* (1.0.15) Snare/hat FBAM appears on some rolls that use Percussion. */
 static void fbam_roll(Synth *s, int kit) {
     if (s->locked[SEC_DRUMS]) return;
@@ -1710,7 +1632,7 @@ static void roll_part(Synth *s, int part, uint32_t seed, int kit) {
         voice_fw(s);                     /* (1.0.14) formant and Weight */
         env_spread(s);                   /* (1.0.9) envelopes by character */
         style_mod(s);
-        rh_roll(s, kit);                 /* 1.0.14: add resonant-body Percussion */
+        /* Percussion Motion is manual-only; automatic rolls never select it. */
         fbam_roll(s, kit);               /* (1.0.15) snare and hat FBAM */
         cat_roll(s);                     /* (1.0.14) sound categories */
         series_roll(s);                  /* (1.0.14) Partials, biased by category */
