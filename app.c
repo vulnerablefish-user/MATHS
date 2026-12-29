@@ -11991,7 +11991,8 @@ static uint8_t song_editor_first_event(uint8_t family)
 {
     unsigned i;
     for (i = 0u; i < SONG_EVENT_CATALOGUE_COUNT; ++i)
-        if (SONG_EVENT_CATALOGUE[i].family == family)
+        if (SONG_EVENT_CATALOGUE[i].id != 0u &&
+                SONG_EVENT_CATALOGUE[i].family == family)
             return SONG_EVENT_CATALOGUE[i].id;
     return 0u;
 }
