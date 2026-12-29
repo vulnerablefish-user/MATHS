@@ -44,6 +44,7 @@
  */
 #define MANIFOLD_DSP_UNIT
 #include "synth.h"
+#include "hat_open_patterns.h"
 #include "mstring.h"
 #include "../song_phrase.h"
 
@@ -416,7 +417,37 @@ DSP_CTL static void pat_tick(Synth *s, float dx, int on) {
             rh_event_add(m, t, st);
             m->pattern_flash[d] = 1.f; /* the pattern step happened, regardless of later output/mutes */
             if (on && pval(s, DP(d, P_D1_DENS)) >= .01f) {
-                emit(d, v, t < 0 ? 0 : t, 0);
+                int open_hat = 0;
+                if (d == 2 && li <= 81 && (MATHS_HAT_OPEN_MASK[li] & (1u << bit))) {
+                    int cycle_step = (int)((uint32_t)bar * 16u + (uint32_t)n) - rot;
+                    /* C integer division truncates toward zero; cadence needs floor. */
+                    int cycle = cycle_step / len;
+                    if (cycle_step < 0 && cycle_step % len) --cycle;
+                    int cycle_mod4 = cycle % 4;
+                    if (cycle_mod4 < 0) cycle_mod4 += 4;
+                    int bar4 = (int)((uint32_t)bar & 3u);
+                    switch (MATHS_HAT_OPEN_POLICY[li]) {
+                    case HAT_OPEN_ALT_BAR: open_hat = (bar & 1) != 0; break;
+                    case HAT_OPEN_BARS_2_4: open_hat = (bar4 == 1 || bar4 == 3); break;
+                    case HAT_OPEN_BAR_4: open_hat = (bar4 == 3); break;
+                    case HAT_OPEN_EVERY_4TH_BAR: open_hat = (bar4 == 3); break;
+                    case HAT_OPEN_ALT_CYCLE: open_hat = (cycle % 2) != 0; break;
+                    case HAT_OPEN_CYCLES_2_4: open_hat = (cycle_mod4 == 1 || cycle_mod4 == 3); break;
+                    default: open_hat = 1; break;
+                    }
+                    /* Dense-pattern exceptions from the catalogue. */
+                    if (li == 20) open_hat = open_hat && bit == 14;
+                    if (li == 21) open_hat = open_hat && bit == 15;
+                    if (li == 24) open_hat = open_hat && bit != 31;
+                    if (li == 27 && (bar & 1) && bit == 4) open_hat = 0;
+                    if (li == 31) open_hat = open_hat && (bar4 == 3 || bit == 14);
+                    if (li == 38) open_hat = open_hat && bit == 12;
+                    if (li == 40 || li == 41) open_hat = open_hat && bit == 15;
+                    if (li == 42) open_hat = open_hat && (bit == 2 || bit == 10);
+                    if (li == 46 || li == 47) open_hat = open_hat && bit == 14;
+                    if (li == 50) open_hat = open_hat && bit == 14;
+                }
+                emit(d, v, t < 0 ? 0 : t, open_hat ? 2 : 0);
                 m->nev++; m->ev_s = st; m->ev_flash = 1.f;
             }
         }
@@ -434,10 +465,10 @@ DSP_CTL static void cand_flush(Synth *s) {
         if (!plays) continue;
         for (int c = 0; c < ncand; c++) {
             if (gone[c] || cand[c].d == d) continue;
-            if (tgt == PMUTE_LINEAR ? cand[c].lin : cand[c].d == tgt - PMUTE_KICK) gone[c] = 1;
+            if (tgt == PMUTE_LINEAR ? cand[c].lin == 1 : cand[c].d == tgt - PMUTE_KICK) gone[c] = 1;
         }
     }
-    for (int c = 0; c < ncand; c++) if (!gone[c]) drums_trigger(s, cand[c].d, -1, cand[c].v, cand[c].t);
+    for (int c = 0; c < ncand; c++) if (!gone[c]) drums_trigger(s, cand[c].d, cand[c].lin == 2 ? 1 : -1, cand[c].v, cand[c].t);
     ncand = 0;
 }
 

@@ -33,6 +33,7 @@
  */
 #define MANIFOLD_DSP_UNIT
 #include "synth.h"
+#include "../sample_bank.h"
 #include "mstring.h"
 
 #ifndef DR_DCOMP
@@ -173,7 +174,7 @@ DSP_CTL static int pick_layer(const Synth *s, int d) {
 
 /* the hit itself, landing delay samples into the coming block */
 /* (1.0.7: in the flash: it runs once a hit, and the effects needed the RAM) */
-DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
+DSP_CTL static void hit(Synth *s, int d, int open_hat, float vel, int delay) {
     DrumV *v = &s->dr.v[d];
     if (s->eng.n_nodes < 1) return;
     float fx = pval(s, P_DR_NOTES); int l = 0, node = -1;
@@ -186,10 +187,16 @@ DSP_CTL static void hit(Synth *s, int d, float vel, int delay) {
     v->delay = delay < 0 ? 0 : delay > SUB - 1 ? SUB - 1 : delay;
     if (!s->drum_midi && d >= 0 && d < (int)MATHS_SAMPLE_EVENT_LANE) {
         const maths_sample_lane_config_t *cfg = &s->sample_config.lane[d];
-        if (cfg->slot != MATHS_SAMPLE_SLOT_NONE && cfg->level)
-            DSP_FAR(maths_sample_playback_trigger)(&s->sample_playback[d], cfg->slot,
-                v->g, v->delay, cfg->pitch_cents, (float)cfg->level / 127.f,
-                cfg->start, cfg->end);
+        if (cfg->slot != MATHS_SAMPLE_SLOT_NONE && cfg->level) {
+            uint8_t slot = (uint8_t)(cfg->slot + ((d == 2 && open_hat) ? 1u : 0u));
+            maths_sample_entry_t entry;
+            if (slot >= MATHS_SAMPLE_BANK_SLOTS) slot = 0u;
+            /* An empty open slot must not stop/choke the currently ringing sample. */
+            if (DSP_FAR(maths_sample_bank_get)(slot, &entry) && entry.sample_count && entry.sample_rate)
+                DSP_FAR(maths_sample_playback_trigger)(&s->sample_playback[d], slot,
+                    v->g, v->delay, cfg->pitch_cents, (float)cfg->level / 127.f,
+                    cfg->start, cfg->end);
+        }
     }
     v->pend = 1;
     s->dr.hits++; s->dr.hs[d] = s->nsamp + (uint32_t)v->delay; s->dr.hn[d]++; s->dr.flash[d] = 1.f;
@@ -242,7 +249,7 @@ void drums_key(Synth *s, int node, float vel) {
     s->key_hq++;
 }
 
-void drums_hit(Synth *s, int d, int node, float vel) { (void)node; if (d >= 0 && d < NUM_DRUMS) DSP_FAR(hit)(s, d, vel, 0); }
+void drums_hit(Synth *s, int d, int node, float vel) { (void)node; if (d >= 0 && d < NUM_DRUMS) DSP_FAR(hit)(s, d, 0, vel, 0); }
 
 #include "ctl_on.h"
 DSP_CTL static void queue(DrumV *v, int node, float vel, int32_t t) {
@@ -298,7 +305,7 @@ DSP_CTL void drums_tick(Synth *s, float dt) {
         if (!on) { v->nq = 0; continue; }
         for (int q = 0; q < v->nq; q++) if (v->qt[q] < SUB && (best < 0 || v->qt[q] < v->qt[best])) best = q;
         if (best >= 0) {
-            hit(s, d, v->qv[best], v->qt[best]);
+            hit(s, d, v->qn[best] == 1, v->qv[best], v->qt[best]);
             v->qt[best] = v->qt[--v->nq]; v->qv[best] = v->qv[v->nq]; v->qn[best] = v->qn[v->nq];
         }
         for (int q = 0; q < v->nq; q++) { v->qt[q] -= SUB; if (v->qt[q] < 0) v->qt[q] = 0; }
