@@ -42,16 +42,27 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
 <main>
 <header><strong>MANIFOLD / MATHS</strong><a href="../">← Toolset home</a></header>
 <h1>Sample bank</h1>
-<p class="muted">Inspect a bank image built with <code>tools/maths_sample_bank.py</code>, then transfer it to the FM-1 over USB-MIDI SysEx.</p>
+<p class="muted">Build a v2 bank from prepared mono Microsoft IMA ADPCM WAV files, inspect an existing bank image, then transfer it to the FM-1 over USB-MIDI SysEx.</p>
 <section class="card">
-<h2>1. Choose and inspect a bank image</h2>
+<h2>1. Load and inspect an existing bank image</h2>
 <label for="bankFile">MATHS sample bank (.bin)</label>
 <input id="bankFile" type="file" accept=".bin,application/octet-stream">
 <p id="bankStatus" class="status" aria-live="polite">No bank image selected.</p>
 <div id="bankSummary" class="muted"></div><div id="slotTable"></div>
 </section>
+
 <section class="card">
-<h2>2. Connect to the FM-1</h2>
+<h2>2. Build a bank from prepared IMA WAV files</h2>
+<p class="muted">Add your prepared <strong>mono Microsoft IMA ADPCM WAV</strong> files and assign each one to a fixed slot (00–31). The compressed audio blocks are copied unchanged; the browser only creates the seek checkpoints and v2 bank metadata.</p>
+<div class="notice"><strong>Input policy:</strong> mono 4-bit Microsoft IMA ADPCM WAV only, 4–48 kHz. PCM WAV, stereo WAV, other ADPCM variants, and unsupported WAV layouts are rejected. No audio conversion or re-encoding is performed.</div>
+<div class="actions"><button id="addWavsButton" class="secondary" type="button">Add IMA WAV files</button><input id="wavFiles" type="file" accept=".wav,audio/wav,audio/x-wav" multiple hidden></div>
+<div id="wavList" class="muted">No WAV files added.</div>
+<div class="actions"><button id="buildBankButton" disabled type="button">Build v2 sample bank</button><button id="downloadBankButton" class="secondary" disabled type="button">Download bank image</button></div>
+<p id="buildStatus" class="status" aria-live="polite">Add one or more prepared mono IMA WAV files.</p>
+</section>
+
+<section class="card">
+<h2>3. Connect to the FM-1</h2>
 <p class="muted">Use current Chrome or Edge. Web MIDI requires a secure context: HTTPS, or the offline toolset's local server at 127.0.0.1.</p>
 <div class="actions"><button id="connectButton">Enable Web MIDI</button></div>
 <div class="grid">
@@ -62,7 +73,7 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
 <p id="deviceStatus" class="status" aria-live="polite">Web MIDI is not enabled.</p>
 </section>
 <section class="card">
-<h2>3. Upload the sample bank</h2>
+<h2>4. Upload the sample bank</h2>
 <div class="notice warning"><strong>Flash operation:</strong> uploading erases the 25 reserved 4 KiB sample-bank sectors (100 KiB total) before writing. It does not touch the autosave/OTA staging range or the main patch storage. Do not disconnect USB or power off during upload.</div>
 <p class="muted">The device acknowledges each erase and each data block. The bank header is written last, and the firmware validates the complete bank before reporting success.</p>
 <button id="uploadButton" disabled>Upload bank to FM-1</button>
@@ -70,12 +81,12 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
 <p id="uploadStatus" class="status" aria-live="polite">Choose a valid bank and connect both MIDI ports.</p>
 </section>
 <section class="card"><h2>Activity</h2><div id="log" role="log" aria-live="polite">Ready.</div></section>
-<footer>Sample-bank format v1 · 32 fixed slot identities · mono IMA ADPCM · MPL-2.0</footer>
+<footer>Sample-bank format v1/v2 · 32 fixed slot identities · native mono Microsoft IMA ADPCM · MPL-2.0</footer>
 </main>
 <script>
 "use strict";
 (() => {
-  const BANK = { magic:0x504D534D, version:1, size:0x19000, header:2048,
+  const BANK = { magic:0x504D534D, version:2, size:0x19000, header:2048,
     table:64, entry:40, slots:32, region0:0x4000, sector:0x1000,
     marker:0xF06, rawChunk:112, manufacturer:0x7D, product0:0x4D, product1:0x53 };
   const CMD = { INFO:1, BEGIN:11, WRITE:12, END:13, ERASE:14, HEADER:16, ABORT:18 };
@@ -86,6 +97,177 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
   const uploadButton=$("uploadButton"), uploadProgress=$("uploadProgress"), uploadStatus=$("uploadStatus");
   const logBox=$("log");
   let bankImage=null, midiAccess=null, midiInput=null, midiOutput=null, pending=null, busy=false;
+  const WAV = { rateMin:4000, rateMax:48000, checkpointInterval:128,
+    nativeFlag:1, region0:0x4000, updateMark:0xF06 };
+  const IMA_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+  const IMA_INDEX = [-1,-1,-1,-1,2,4,6,8];
+  const wavFiles=$("wavFiles"), addWavsButton=$("addWavsButton"), wavList=$("wavList");
+  const buildBankButton=$("buildBankButton"), downloadBankButton=$("downloadBankButton"), buildStatus=$("buildStatus");
+  let wavEntries=[], builtBankName="maths-sample-bank-v2.bin";
+
+  function imaNext(predictor,index,code) {
+    const step=IMA_STEP[index];let delta=step>>3;
+    if(code&4)delta+=step;if(code&2)delta+=step>>1;if(code&1)delta+=step>>2;
+    predictor+=(code&8)?-delta:delta;
+    predictor=Math.max(-32768,Math.min(32767,predictor));
+    index=Math.max(0,Math.min(88,index+IMA_INDEX[code&7]));
+    return [predictor,index];
+  }
+  function readImaWav(raw,name) {
+    const bytes=new Uint8Array(raw);
+    if(bytes.length<12 || ascii(bytes.subarray(0,4))!=="RIFF" || ascii(bytes.subarray(8,12))!=="WAVE")
+      throw new Error(name+": not a RIFF/WAVE file.");
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength), declared=u32(view,4)+8;
+    if(declared>bytes.length || declared<12)throw new Error(name+": invalid RIFF/WAVE length.");
+    let pos=12,fmt=null,fact=null,dataChunks=[];
+    while(pos+8<=declared){
+      const tag=ascii(bytes.subarray(pos,pos+4)),size=u32(view,pos+4),start=pos+8,end=start+size;
+      if(end>declared)throw new Error(name+": WAV chunk extends beyond RIFF boundary.");
+      const payload=bytes.subarray(start,end);
+      if(tag==="fmt ")fmt=payload;
+      else if(tag==="fact"){
+        if(payload.length<4)throw new Error(name+": invalid IMA WAV fact chunk.");
+        fact=new DataView(payload.buffer,payload.byteOffset,payload.byteLength).getUint32(0,true);
+      } else if(tag==="data")dataChunks.push(payload);
+      pos=end+(size&1);
+    }
+    if(pos!==declared)throw new Error(name+": invalid trailing WAV chunk data.");
+    if(!fmt || fmt.length<2)throw new Error(name+": missing or invalid WAV format chunk.");
+    const fv=new DataView(fmt.buffer,fmt.byteOffset,fmt.byteLength),tag=u16(fv,0);
+    if(tag!==0x0011)throw new Error(name+": only mono Microsoft IMA ADPCM WAV is accepted; PCM and other formats are not converted.");
+    if(fmt.length<20)throw new Error(name+": truncated Microsoft IMA WAV format chunk.");
+    const channels=u16(fv,2),rate=u32(fv,4),blockAlign=u16(fv,12),bits=u16(fv,14),extraSize=u16(fv,16),samplesPerBlock=u16(fv,18);
+    if(channels!==1 || bits!==4)throw new Error(name+": only mono 4-bit Microsoft IMA ADPCM WAV is supported.");
+    if(extraSize<2 || extraSize>fmt.length-18 || blockAlign<8 || blockAlign>0x7FFF || samplesPerBlock!==(blockAlign-4)*2+1)
+      throw new Error(name+": invalid Microsoft IMA WAV block geometry.");
+    if(rate<WAV.rateMin || rate>WAV.rateMax)throw new Error(name+": sample rate must be between 4000 and 48000 Hz.");
+    if(fact===null || fact<1)throw new Error(name+": Microsoft IMA WAV requires a valid fact sample count.");
+    if(dataChunks.length!==1)throw new Error(name+": Microsoft IMA WAV must contain exactly one data chunk.");
+    const compressed=dataChunks[0];
+    if(!compressed.length || compressed.length%blockAlign)throw new Error(name+": IMA WAV data must contain complete ADPCM blocks.");
+    const blockCount=compressed.length/blockAlign;
+    if(!((blockCount-1)*samplesPerBlock<fact && fact<=blockCount*samplesPerBlock))
+      throw new Error(name+": fact sample count does not match the IMA WAV block count.");
+    for(let block=0;block<blockCount;block++){
+      const at=block*blockAlign;
+      if(compressed[at+2]>88 || compressed[at+3]!==0)throw new Error(name+": invalid IMA block predictor/index header at block "+block+".");
+    }
+    return {name:name.replace(/\.[^.]+$/, ""),rate:rate,samples:fact,blockAlign:blockAlign,compressed:compressed};
+  }
+  function nativeCheckpoints(sample) {
+    const blockAlign=sample.blockAlign,samplesPerBlock=(blockAlign-4)*2+1,compressed=sample.compressed;
+    let predictor=0,index=0;const out=new Uint8Array(Math.ceil(sample.samples/WAV.checkpointInterval)*4),view=new DataView(out.buffer);
+    for(let number=0;number<sample.samples;number++){
+      const block=Math.floor(number/samplesPerBlock),local=number-block*samplesPerBlock;
+      if(local===0){const at=block*blockAlign;predictor=new DataView(compressed.buffer,compressed.byteOffset+at,2).getInt16(0,true);index=compressed[at+2];}
+      if(number%WAV.checkpointInterval===0){view.setUint32(Math.floor(number/WAV.checkpointInterval)*4,(predictor&0xFFFF)|(index<<16),true);}
+      if(local){const nibble=local-1,packed=compressed[block*blockAlign+4+Math.floor(nibble/2)],code=(packed>>((nibble&1)*4))&15;
+        const next=imaNext(predictor,index,code);predictor=next[0];index=next[1];}
+    }
+    return out;
+  }
+  function markerOffsets() {
+    const out=[];for(let start=0;start<BANK.region0;start+=BANK.sector)out.push(start+BANK.marker);
+    for(let start=BANK.region0;start<BANK.size;start+=BANK.sector)out.push(start+BANK.marker);
+    return out;
+  }
+  function placeNativeBlobs(blobs,padding) {
+    const starts=[0,BANK.region0,BANK.size];let virtual=BANK.header;const locations=[];
+    function regionOf(offset){if(offset>=0&&offset<BANK.region0)return 0;if(offset>=BANK.region0&&offset<BANK.size)return 1;return 2;}
+    for(let i=0;i<blobs.length;i++){
+      virtual=Math.floor((virtual+padding[i]+3)/4)*4;
+      for(;;){
+        const region=regionOf(virtual);if(region>=2)throw new Error("Sample bank is full.");
+        const regionEnd=starts[region+1];
+        if(virtual+blobs[i].checkpoints.length>regionEnd){if(region===1)throw new Error("Sample bank is full.");virtual=starts[region+1];continue;}
+        const adpcmOffset=virtual+blobs[i].checkpoints.length,adpcmRegion=adpcmOffset<BANK.size?regionOf(adpcmOffset):2;
+        if(adpcmRegion>=2)throw new Error("Sample bank is full.");
+        const adpcmLimit=starts[Math.min(adpcmRegion+2,2)];
+        if(adpcmOffset+blobs[i].compressed.length>adpcmLimit){if(adpcmRegion===1)throw new Error("Sample bank is full.");virtual=starts[1];continue;}
+        locations.push({checkpoint:virtual,adpcm:adpcmOffset});virtual=adpcmOffset+blobs[i].compressed.length;break;
+      }
+    }
+    if(virtual>BANK.size)throw new Error("Sample bank is full.");return {locations:locations,end:virtual};
+  }
+  function buildNativeBank() {
+    if(!wavEntries.length)throw new Error("Add at least one prepared IMA WAV file.");
+    const sorted=wavEntries.slice().sort((a,b)=>a.slot-b.slot),seen=new Set();
+    sorted.forEach(entry=>{if(seen.has(entry.slot))throw new Error("Slot "+entry.slot+" is assigned more than once.");seen.add(entry.slot);});
+    const blobs=sorted.map(entry=>({sample:entry.sample,checkpoints:nativeCheckpoints(entry.sample),compressed:entry.sample.compressed}));
+    const padding=blobs.map(()=>0);let placed=null,imageData=null;
+    for(let attempt=0;attempt<4096;attempt++){
+      placed=placeNativeBlobs(blobs,padding);imageData=new Uint8Array(placed.end);imageData.fill(0xFF);
+      blobs.forEach((blob,i)=>{const loc=placed.locations[i];imageData.set(blob.checkpoints,loc.checkpoint);imageData.set(blob.compressed,loc.adpcm);});
+      let conflict=-1;for(const mark of markerOffsets())if(mark+2<=placed.end&&imageData[mark]===0x41&&imageData[mark+1]===0x54){conflict=mark;break;}
+      if(conflict<0)break;
+      let found=false;for(let i=0;i<placed.locations.length;i++){
+        const loc=placed.locations[i],end=loc.adpcm+blobs[i].compressed.length;
+        if(loc.checkpoint<=conflict&&conflict<end){padding[i]+=4;found=true;break;}
+      }
+      if(!found)throw new Error("Firmware update-marker collision was not inside a sample payload.");
+      if(attempt===4095)throw new Error("Could not avoid firmware update-marker bytes.");
+    }
+    const header=new Uint8Array(BANK.header),hv=new DataView(header.buffer),descriptors=new DataView(header.buffer);
+    sorted.forEach((entry,i)=>{
+      const offset=BANK.table+entry.slot*BANK.entry,sample=entry.sample,loc=placed.locations[i],name=Array.from(Array.from(sample.name.toLowerCase(),ch=>/[\p{L}\p{N} _.-]/u.test(ch)?ch:"_").join("").trim()).slice(0,11).join("")||"sample";
+      const nameChars=Array.from(name);for(let j=0;j<nameChars.length;j++){const codePoint=nameChars[j].codePointAt(0);header[offset+j]=codePoint<=0x7F?codePoint:0x3F;}
+      descriptors.setUint32(offset+12,loc.adpcm,true);descriptors.setUint32(offset+16,loc.checkpoint,true);
+      descriptors.setUint32(offset+20,sample.samples,true);descriptors.setUint32(offset+24,0,true);descriptors.setUint32(offset+28,0,true);
+      header[offset+32]=60;header[offset+33]=WAV.nativeFlag;header[offset+34]=0;header[offset+35]=0;
+      descriptors.setUint16(offset+36,sample.rate,true);descriptors.setUint16(offset+38,sample.blockAlign,true);
+    });
+    const data=imageData.subarray(BANK.header),crc=crc32(data);
+    hv.setUint32(0,BANK.magic,true);hv.setUint16(4,2,true);header[6]=sorted.length;header[7]=0;
+    hv.setUint32(8,data.length,true);hv.setUint32(12,crc,true);hv.setUint32(16,BANK.size,true);
+    const result=new Uint8Array(BANK.header+data.length);result.set(header,0);result.set(data,BANK.header);
+    return result;
+  }
+  function renderWavList() {
+    wavList.replaceChildren();
+    if(!wavEntries.length){wavList.textContent="No WAV files added.";buildBankButton.disabled=true;return;}
+    const table=document.createElement("table"),head=document.createElement("thead"),hr=document.createElement("tr");
+    ["Slot","File","Duration","Rate","Action"].forEach(label=>{const th=document.createElement("th");th.textContent=label;hr.appendChild(th);});head.appendChild(hr);table.appendChild(head);
+    const body=document.createElement("tbody");
+    wavEntries.forEach((entry,index)=>{
+      const row=document.createElement("tr"),slotCell=document.createElement("td"),select=document.createElement("select");
+      for(let slot=0;slot<BANK.slots;slot++){const option=document.createElement("option");option.value=String(slot);option.textContent=String(slot).padStart(2,"0");select.appendChild(option);}
+      select.value=String(entry.slot);select.addEventListener("change",()=>{entry.slot=Number(select.value);bankImage=null;downloadBankButton.disabled=true;updateButtons();});slotCell.appendChild(select);row.appendChild(slotCell);
+      const fileCell=document.createElement("td");fileCell.textContent=entry.file.name;row.appendChild(fileCell);
+      const duration=document.createElement("td");duration.textContent=(entry.sample.samples/entry.sample.rate).toFixed(2)+" s";row.appendChild(duration);
+      const rate=document.createElement("td");rate.textContent=entry.sample.rate.toLocaleString()+" Hz";row.appendChild(rate);
+      const action=document.createElement("td"),remove=document.createElement("button");remove.type="button";remove.className="secondary";remove.textContent="Remove";
+      remove.addEventListener("click",()=>{wavEntries.splice(index,1);bankImage=null;downloadBankButton.disabled=true;renderWavList();updateButtons();});action.appendChild(remove);row.appendChild(action);body.appendChild(row);
+    });
+    table.appendChild(body);wavList.appendChild(table);buildBankButton.disabled=false;
+  }
+  addWavsButton.addEventListener("click",()=>wavFiles.click());
+  wavFiles.addEventListener("change",async()=>{
+    const files=Array.from(wavFiles.files||[]);let added=0;
+    for(const file of files){
+      try{
+        const sample=readImaWav(await file.arrayBuffer(),file.name);
+        const free=[];for(let slot=0;slot<BANK.slots;slot++)if(!wavEntries.some(entry=>entry.slot===slot))free.push(slot);
+        if(!free.length)throw new Error("All 32 fixed slots are already assigned.");
+        wavEntries.push({file:file,sample:sample,slot:free[0]});added++;bankImage=null;downloadBankButton.disabled=true;
+      }catch(error){log("WAV rejected: "+error.message);status(buildStatus,error.message,"error");}
+    }
+    renderWavList();if(added){status(buildStatus,added+" prepared mono IMA WAV file(s) added. Review their fixed slot assignments, then build the bank.","good");log("Added "+added+" native IMA WAV file(s); compressed blocks will be preserved unchanged.");}
+    wavFiles.value="";
+  });
+  buildBankButton.addEventListener("click",()=>{
+    try{
+      const image=buildNativeBank(),slots=validateBank(image);
+      bankImage=image;builtBankName="maths-sample-bank-v2.bin";renderBank(slots,image);
+      status(bankStatus,"Valid MATHS sample bank v2: "+slots.length+" native IMA slots.","good");
+      status(buildStatus,"Built v2 bank: "+slots.length+" slots · "+(BANK.size-image.length).toLocaleString()+" bytes remain in the 100 KiB bank window.","good");
+      downloadBankButton.disabled=false;log("Built native IMA v2 bank ("+image.length+" bytes; source ADPCM blocks copied unchanged).");updateButtons();
+    }catch(error){status(buildStatus,error.message,"error");log("Bank build failed: "+error.message);}
+  });
+  downloadBankButton.addEventListener("click",()=>{
+    if(!bankImage)return;const blob=new Blob([bankImage],{type:"application/octet-stream"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download=builtBankName;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+
 
   function log(message) {
     logBox.textContent += "\n" + new Date().toLocaleTimeString() + "  " + message;
@@ -105,8 +287,8 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
   }
   function validateBank(bytes) {
     if(bytes.length<=BANK.header || bytes.length>BANK.size) throw new Error("Image length is outside the supported bank range.");
-    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
-    if(u32(v,0)!==BANK.magic || u16(v,4)!==BANK.version) throw new Error("Magic or format version is not a supported MATHS sample bank.");
+    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),version=u16(v,4);
+    if(u32(v,0)!==BANK.magic || (version!==1 && version!==2)) throw new Error("Magic or format version is not a supported MATHS sample bank.");
     const count=bytes[6], flags=bytes[7], dataLength=u32(v,8), expectedCrc=u32(v,12), bankSize=u32(v,16);
     if(count>BANK.slots || flags!==0 || bankSize!==BANK.size) throw new Error("Invalid bank header fields.");
     if(dataLength!==bytes.length-BANK.header || dataLength>BANK.size-BANK.header) throw new Error("Image data length does not match the header.");
@@ -117,13 +299,16 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
       if(!samples){for(let j=0;j<BANK.entry;j++)if(bytes[at+j]!==0)throw new Error("Empty slot "+slot+" has a nonzero descriptor.");continue;}
       const adpcm=u32(v,at+12), checkpoint=u32(v,at+16), loopStart=u32(v,at+24), loopEnd=u32(v,at+28);
       const root=bytes[at+32], entryFlags=bytes[at+33], bars=bytes[at+34], slices=bytes[at+35];
-      const rate=u16(v,at+36), reserved=u16(v,at+38);
-      const checkpointBytes=Math.ceil(samples/128)*4, adpcmBytes=Math.ceil(samples/2);
-      const regionEnd=checkpoint<BANK.region0?BANK.region0:BANK.size;
+      const rate=u16(v,at+36), reserved=u16(v,at+38), checkpointBytes=Math.ceil(samples/128)*4;
+      let adpcmBytes;
+      if(version===1){if(entryFlags!==0||reserved!==0)throw new Error("Invalid legacy descriptor in slot "+slot+".");adpcmBytes=Math.ceil(samples/2);}
+      else if(entryFlags===0&&reserved===0)adpcmBytes=Math.ceil(samples/2);
+      else if(entryFlags===WAV.nativeFlag&&reserved>=8&&reserved<=0x7FFF){const perBlock=(reserved-4)*2+1;adpcmBytes=Math.ceil(samples/perBlock)*reserved;}
+      else throw new Error("Invalid encoding in slot "+slot+".");
+      const region=checkpoint<BANK.region0?0:1,regionEnd=region===0?BANK.region0:BANK.size;
       if(checkpoint<BANK.header || checkpoint>=BANK.size || adpcm!==checkpoint+checkpointBytes ||
         checkpoint+checkpointBytes>regionEnd || adpcm+adpcmBytes>bytes.length ||
-        rate<4000 || rate>48000 || root!==60 || entryFlags!==0 || bars!==0 ||
-        slices!==0 || reserved!==0 || loopStart!==0 || loopEnd!==0)
+        rate<4000 || rate>48000 || root!==60 || bars!==0 || slices!==0 || loopStart!==0 || loopEnd!==0)
         throw new Error("Invalid descriptor or sample range in slot "+slot+".");
       populated.push({slot,name:ascii(bytes.subarray(at,at+12)),samples,rate,seconds:samples/rate});
     }
@@ -137,7 +322,7 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
   }
   function renderBank(slots,bytes) {
     bankSummary.textContent=slots.length+" populated slots · "+bytes.length.toLocaleString()+" image bytes · "+
-      (bytes.length-BANK.header).toLocaleString()+" sample-data bytes";
+      (bytes.length-BANK.header).toLocaleString()+" sample-data bytes · "+(BANK.size-bytes.length).toLocaleString()+" bytes free in the 100 KiB bank window";
     if(!slots.length){slotTable.textContent="No populated slots.";return;}
     const table=document.createElement("table");
     table.innerHTML="<thead><tr><th>Slot</th><th>Name</th><th>Length</th><th>Rate</th></tr></thead>";
@@ -152,12 +337,13 @@ footer { margin-top:28px; color:var(--muted); font-size:14px; }
     table.appendChild(body);slotTable.replaceChildren(table);
   }
   fileInput.addEventListener("change",async()=>{
-    bankImage=null;uploadButton.disabled=true;bankSummary.textContent="";slotTable.textContent="";
+    bankImage=null;uploadButton.disabled=true;downloadBankButton.disabled=true;bankSummary.textContent="";slotTable.textContent="";
     const file=fileInput.files&&fileInput.files[0];if(!file){status(bankStatus,"No bank image selected.");return;}
     try{
       const bytes=new Uint8Array(await file.arrayBuffer()), slots=validateBank(bytes);
-      bankImage=bytes;renderBank(slots,bytes);status(bankStatus,"Valid MATHS sample bank: "+slots.length+" slots.","good");
-      log("Validated "+file.name+" ("+bytes.length+" bytes).");updateButtons();
+      bankImage=bytes;builtBankName=file.name;renderBank(slots,bytes);
+      status(bankStatus,"Valid MATHS sample bank v"+u16(new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),4)+": "+slots.length+" slots.","good");
+      downloadBankButton.disabled=false;log("Validated "+file.name+" ("+bytes.length+" bytes).");updateButtons();
     }catch(error){status(bankStatus,error.message,"error");log("Bank rejected: "+error.message);}
   });
 
