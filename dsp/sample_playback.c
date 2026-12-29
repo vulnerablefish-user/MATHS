@@ -87,6 +87,63 @@ static int16_t sample_playback_ima(uint8_t code, int32_t *predictor, int32_t *in
     return (int16_t)*predictor;
 }
 
+/* Decode a range of native Microsoft IMA WAV samples. Checkpoints store the
+ * predictor/index state immediately before the sample at their global index.
+ * In each mono WAV block, sample zero is the header predictor; subsequent
+ * samples consume low-nibble-first codes beginning at byte four. */
+static int sample_playback_native_range(MathsSamplePlayback *p, uint32_t first,
+                                        uint32_t count, int32_t *predictor,
+                                        int32_t *index, int16_t *output,
+                                        uint8_t *packed)
+{
+    uint32_t block_align = p->entry.block_align & 0x7FFFu;
+    uint32_t samples_per_block = (block_align - 4u) * 2u + 1u;
+    while (count) {
+        uint32_t block = first / samples_per_block;
+        uint32_t local = first - block * samples_per_block;
+        uint32_t block_offset = p->entry.adpcm_offset + block * block_align;
+        if (local == 0u) {
+            uint8_t header[4];
+            if (!maths_sample_bank_read(block_offset, header, sizeof header))
+                return 0;
+            *predictor = (int16_t)sample_playback_rd16(header);
+            *index = header[2];
+            if (*index > 88 || header[3] != 0u)
+                return 0;
+            if (output)
+                *output++ = (int16_t)*predictor;
+            ++first;
+            --count;
+            continue;
+        }
+        {
+            uint32_t run = samples_per_block - local;
+            uint32_t nibble = local - 1u;
+            uint32_t phase = nibble & 1u;
+            uint32_t bytes, i;
+            if (run > count)
+                run = count;
+            if (run > MATHS_SAMPLE_PLAYBACK_WINDOW)
+                run = MATHS_SAMPLE_PLAYBACK_WINDOW;
+            bytes = (phase + run + 1u) / 2u;
+            if (bytes > 17u ||
+                !maths_sample_bank_read(block_offset + 4u + nibble / 2u,
+                                        packed, bytes))
+                return 0;
+            for (i = 0u; i < run; ++i) {
+                uint32_t at = phase + i;
+                uint8_t code = (uint8_t)((packed[at >> 1] >> ((at & 1u) * 4u)) & 15u);
+                int16_t sample = sample_playback_ima(code, predictor, index);
+                if (output)
+                    *output++ = sample;
+            }
+            first += run;
+            count -= run;
+        }
+    }
+    return 1;
+}
+
 /* Fill one 32-sample window plus its interpolation neighbour. Sequential
  * windows continue from the cached IMA state; jumps restart at a checkpoint.
  * Keep this decoder in XIP flash: the audio loop may call flash code, and
@@ -108,6 +165,33 @@ static int sample_playback_cache_fill(MathsSamplePlayback *p,
     count = p->entry.sample_count - window;
     if (count > MATHS_SAMPLE_PLAYBACK_CACHE_SAMPLES)
         count = MATHS_SAMPLE_PLAYBACK_CACHE_SAMPLES;
+
+    if (p->entry.block_align & 0x8000u) {
+        if (p->decoder_valid && p->decoder_next_window == window) {
+            predictor = p->decoder_predictor;
+            index = p->decoder_index;
+            c->pcm[0] = p->decoder_last_sample;
+            if (count > 1u &&
+                !sample_playback_native_range(p, window + 1u, count - 1u,
+                                              &predictor, &index, c->pcm + 1u, packed))
+                return 0;
+        } else {
+            block = window & ~(MATHS_SAMPLE_CHECKPOINT_INTERVAL - 1u);
+            skip = window - block;
+            if (!maths_sample_bank_read(p->entry.checkpoint_offset +
+                                        (block / MATHS_SAMPLE_CHECKPOINT_INTERVAL) * 4u,
+                                        checkpoint, sizeof checkpoint))
+                return 0;
+            predictor = (int16_t)sample_playback_rd16(checkpoint);
+            index = sample_playback_rd16(checkpoint + 2u);
+            if (index > 88 ||
+                !sample_playback_native_range(p, block, skip, &predictor, &index, 0, packed) ||
+                !sample_playback_native_range(p, window, count,
+                                              &predictor, &index, c->pcm, packed))
+                return 0;
+        }
+        goto cache_filled;
+    }
 
     if (p->decoder_valid && p->decoder_next_window == window) {
         /* Continue this lane's IMA stream after another lane used the shared cache. */
@@ -160,6 +244,7 @@ static int sample_playback_cache_fill(MathsSamplePlayback *p,
         }
     }
 
+cache_filled:
     for (i = count; i < MATHS_SAMPLE_PLAYBACK_CACHE_SAMPLES; ++i)
         c->pcm[i] = 0;
     c->window = window;
@@ -227,6 +312,8 @@ void maths_sample_playback_trigger(MathsSamplePlayback *p, uint8_t slot,
     p->entry.checkpoint_offset = entry.checkpoint_offset;
     p->entry.sample_count = entry.sample_count;
     p->entry.sample_rate = entry.sample_rate;
+    p->entry.block_align = entry.encoding == MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV ?
+                           (uint16_t)(entry.block_align | 0x8000u) : 0u;
 
     if (velocity < 0.f) velocity = 0.f;
     if (velocity > 1.f) velocity = 1.f;

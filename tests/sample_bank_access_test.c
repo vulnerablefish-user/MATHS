@@ -160,6 +160,9 @@ static void test_native_ima_wav_descriptor(void)
     install_native_ima_wav_bank();
     wr16(test_virtual_ptr(MATHS_SAMPLE_BANK_HEADER_TABLE + MATHS_SAMPLE_ENTRY_RESERVED), 3u);
     assert(!maths_sample_bank_init());
+    install_native_ima_wav_bank();
+    wr16(test_virtual_ptr(MATHS_SAMPLE_BANK_HEADER_TABLE + MATHS_SAMPLE_ENTRY_RESERVED), 0x8000u);
+    assert(!maths_sample_bank_init());
 
     /* v1 banks remain readable and retain the legacy continuous-stream mode. */
     install_test_bank();

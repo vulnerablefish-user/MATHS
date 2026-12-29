@@ -10,7 +10,7 @@
 #define TEST_CHECKPOINTS ((TEST_SAMPLES + 127u) / 128u)
 #define TEST_ADPCM_BYTES ((TEST_SAMPLES + 1u) / 2u)
 #define TEST_ADPCM_OFFSET (TEST_CHECKPOINTS * 4u)
-static uint8_t bank_data[TEST_ADPCM_OFFSET + TEST_ADPCM_BYTES];
+static uint8_t bank_data[8192u];
 static int bank_ready;
 static unsigned checkpoint_read_count;
 static maths_sample_entry_t bank_entry;
@@ -37,7 +37,7 @@ int maths_sample_bank_read(uint32_t offset, uint8_t *dst, uint32_t length)
 {
     if (!bank_ready || !dst || offset > sizeof bank_data ||
         length > sizeof bank_data - offset) return 0;
-    if (offset < TEST_ADPCM_OFFSET) checkpoint_read_count++;
+    if (offset < bank_entry.adpcm_offset) checkpoint_read_count++;
     memcpy(dst, bank_data + offset, length);
     return 1;
 }
@@ -66,6 +66,8 @@ static void install_test_sample(uint32_t sample_count, uint16_t rate)
     bank_entry.sample_count = sample_count;
     bank_entry.sample_rate = rate;
     bank_entry.root_note = 60u;
+    bank_entry.encoding = 0u;
+    bank_entry.block_align = 0u;
     bank_entry.checkpoint_offset = 0u;
     bank_entry.adpcm_offset = TEST_ADPCM_OFFSET;
     for (i = 0u; i < sample_count; ++i) {
@@ -82,6 +84,66 @@ static void install_test_sample(uint32_t sample_count, uint16_t rate)
         else
             bank_data[TEST_ADPCM_OFFSET + i / 2u] |= (uint8_t)(code << 4);
         reference_samples[i] = ref_decode(code, &pred, &idx);
+    }
+    bank_ready = 1;
+}
+
+#define NATIVE_BLOCK_ALIGN 64u
+#define NATIVE_SAMPLES_PER_BLOCK (((NATIVE_BLOCK_ALIGN - 4u) * 2u) + 1u)
+#define NATIVE_BLOCK_COUNT 3u
+#define NATIVE_SAMPLE_COUNT (NATIVE_SAMPLES_PER_BLOCK * NATIVE_BLOCK_COUNT)
+#define NATIVE_CHECKPOINT_COUNT ((NATIVE_SAMPLE_COUNT + 127u) / 128u)
+#define NATIVE_CHECKPOINT_OFFSET 0u
+#define NATIVE_ADPCM_OFFSET (NATIVE_CHECKPOINT_COUNT * 4u)
+static int16_t native_reference[NATIVE_SAMPLE_COUNT];
+
+static void install_native_ima_sample(void)
+{
+    uint32_t block, local, global = 0u;
+    int32_t predictor = 0, index = 0;
+    memset(bank_data, 0, sizeof bank_data);
+    memset(&bank_entry, 0, sizeof bank_entry);
+    bank_entry.sample_count = NATIVE_SAMPLE_COUNT;
+    bank_entry.sample_rate = 44100u;
+    bank_entry.root_note = 60u;
+    bank_entry.encoding = MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV;
+    bank_entry.block_align = NATIVE_BLOCK_ALIGN;
+    bank_entry.checkpoint_offset = NATIVE_CHECKPOINT_OFFSET;
+    bank_entry.adpcm_offset = NATIVE_ADPCM_OFFSET;
+
+    for (block = 0u; block < NATIVE_BLOCK_COUNT; ++block) {
+        uint32_t base = NATIVE_ADPCM_OFFSET + block * NATIVE_BLOCK_ALIGN;
+        predictor = -12000 + (int32_t)block * 9000;
+        index = 12 + (int32_t)block * 7;
+        bank_data[base] = (uint8_t)predictor;
+        bank_data[base + 1u] = (uint8_t)((uint32_t)predictor >> 8);
+        bank_data[base + 2u] = (uint8_t)index;
+        bank_data[base + 3u] = 0u;
+        for (local = 0u; local < NATIVE_BLOCK_ALIGN - 4u; ++local)
+            bank_data[base + 4u + local] = (uint8_t)(local * 37u + block * 53u + 0x96u);
+        for (local = 0u; local < NATIVE_SAMPLES_PER_BLOCK; ++local, ++global) {
+            uint32_t ck;
+            if (local == 0u) {
+                predictor = (int16_t)((uint16_t)bank_data[base] |
+                                      (uint16_t)bank_data[base + 1u] << 8);
+                index = bank_data[base + 2u];
+            }
+            if ((global & 127u) == 0u) {
+                ck = (uint32_t)(uint16_t)predictor | ((uint32_t)(uint16_t)index << 16);
+                bank_data[NATIVE_CHECKPOINT_OFFSET + (global / 128u) * 4u] = (uint8_t)ck;
+                bank_data[NATIVE_CHECKPOINT_OFFSET + (global / 128u) * 4u + 1u] = (uint8_t)(ck >> 8);
+                bank_data[NATIVE_CHECKPOINT_OFFSET + (global / 128u) * 4u + 2u] = (uint8_t)(ck >> 16);
+                bank_data[NATIVE_CHECKPOINT_OFFSET + (global / 128u) * 4u + 3u] = (uint8_t)(ck >> 24);
+            }
+            if (local == 0u) {
+                native_reference[global] = (int16_t)predictor;
+            } else {
+                uint32_t nibble = local - 1u;
+                uint8_t packed = bank_data[base + 4u + nibble / 2u];
+                uint8_t code = (uint8_t)((packed >> ((nibble & 1u) * 4u)) & 15u);
+                native_reference[global] = ref_decode(code, &predictor, &index);
+            }
+        }
     }
     bank_ready = 1;
 }
@@ -369,6 +431,34 @@ static void test_four_simultaneous_lanes_share_cache(void)
     }
 }
 
+static void test_native_ima_blocks_reset_and_seek(void)
+{
+    MathsSamplePlayback p;
+    maths_sample_playback_cache_t cache;
+    float left[260] = {0}, right[260] = {0};
+    uint32_t i;
+    install_native_ima_sample();
+    maths_sample_playback_cache_init(&cache);
+    maths_sample_playback_init(&p);
+    maths_sample_playback_trigger(&p, 0u, 1.f, 0, 0, 1.f, 0u, 0xFFFFu);
+    assert(p.active);
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 260);
+    for (i = 0u; i < 260u; ++i) {
+        expect_near(left[i], (float)native_reference[i] / 32768.f);
+        expect_near(right[i], left[i]);
+    }
+
+    /* A nonsequential seek starts from the preceding 128-sample checkpoint
+     * and crosses a WAV block reset before producing the requested sample. */
+    memset(left, 0, sizeof left);
+    memset(right, 0, sizeof right);
+    p.position = 250.f;
+    p.decoder_valid = 0u;
+    cache.valid = 0u;
+    maths_sample_playback_mix(&p, &cache, left, right, 0, 0, 1);
+    expect_near(left[0], (float)native_reference[250] / 32768.f);
+}
+
 static void test_missing_bank_is_silent(void)
 {
     MathsSamplePlayback p;
@@ -394,6 +484,7 @@ int main(void)
     test_filter_coefficient_table_and_updates();
     test_delay_retrigger_and_one_shot_end();
     test_four_simultaneous_lanes_share_cache();
+    test_native_ima_blocks_reset_and_seek();
     test_missing_bank_is_silent();
     puts("MATHS sample playback Stage 4B filters: OK");
     return 0;

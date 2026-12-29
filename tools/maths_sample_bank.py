@@ -7,10 +7,11 @@
 Build:   python tools/maths_sample_bank.py build bank.bin 0=kick.wav 1=snare.wav
 Inspect: python tools/maths_sample_bank.py inspect bank.bin
 
-Slots are permanent identities (0..31); omitted slots stay empty. WAV input is
-uncompressed integer PCM, 8/16/24/32-bit, mono or multichannel. Its sample rate
-is retained and must be 4000..48000 Hz. Output is a compact virtual-bank image
-(header plus used data), ready for a later, separately implemented uploader.
+Slots are permanent identities (0..31); omitted slots stay empty. WAV input
+may be uncompressed integer PCM (8/16/24/32-bit, mono or multichannel) or native
+mono Microsoft IMA ADPCM WAV. Native IMA blocks are copied unchanged; PCM input
+uses the existing encoder. Sample rate is retained (4000..48000 Hz). Output is
+a compact v2 virtual-bank image (header plus used data).
 """
 
 import argparse
@@ -21,7 +22,9 @@ import zlib
 from pathlib import Path
 
 BANK_MAGIC = 0x504D534D             # "MSMP"
-BANK_VERSION = 1
+BANK_VERSION = 2
+BANK_VERSION_LEGACY = 1
+ENTRY_FLAG_NATIVE_IMA_WAV = 0x01
 BANK_SIZE = 100 * 1024
 HEADER_SIZE = 2048
 TABLE_OFFSET = 64
@@ -113,6 +116,104 @@ def _pcm_to_int16(raw, width):
         values = struct.unpack('<%di' % count, raw) if count else ()
         return [max(-32768, min(32767, value >> 16)) for value in values]
     raise ValueError('WAV must use 8-, 16-, 24- or 32-bit integer PCM')
+
+
+def _wav_chunks(raw):
+    if len(raw) < 12 or raw[:4] != b'RIFF' or raw[8:12] != b'WAVE':
+        raise ValueError('not a RIFF/WAVE file')
+    declared = struct.unpack_from('<I', raw, 4)[0] + 8
+    if declared > len(raw) or declared < 12:
+        raise ValueError('invalid RIFF/WAVE length')
+    pos = 12
+    while pos + 8 <= declared:
+        tag = raw[pos:pos + 4]
+        size = struct.unpack_from('<I', raw, pos + 4)[0]
+        start = pos + 8
+        end = start + size
+        if end > declared:
+            raise ValueError('WAV chunk extends beyond RIFF boundary')
+        yield tag, raw[start:end]
+        pos = end + (size & 1)
+    if pos != declared:
+        raise ValueError('invalid trailing WAV chunk data')
+
+
+def read_native_ima_wav(path):
+    """Return (rate, samples, block_align, original blocks) for mono MS IMA WAV.
+
+    Return None for non-IMA WAV files so the existing PCM reader can handle them.
+    Compressed block bytes are returned verbatim; this function never re-encodes.
+    """
+    raw = Path(path).read_bytes()
+    if len(raw) < 12 or raw[:4] != b'RIFF' or raw[8:12] != b'WAVE':
+        return None
+    fmt = None
+    fact = None
+    data_chunks = []
+    for tag, payload in _wav_chunks(raw):
+        if tag == b'fmt ':
+            fmt = payload
+        elif tag == b'fact':
+            if len(payload) < 4:
+                raise ValueError('%s: invalid IMA WAV fact chunk' % path)
+            fact = struct.unpack_from('<I', payload, 0)[0]
+        elif tag == b'data':
+            data_chunks.append(payload)
+    if fmt is None or len(fmt) < 2:
+        return None
+    format_tag = struct.unpack_from('<H', fmt, 0)[0]
+    if format_tag != 0x0011:
+        return None
+    if len(fmt) < 20:
+        raise ValueError('%s: truncated Microsoft IMA WAV format chunk' % path)
+    tag, channels, rate, _avg_rate, block_align, bits, extra_size = struct.unpack_from('<HHIIHHH', fmt, 0)
+    samples_per_block = struct.unpack_from('<H', fmt, 18)[0]
+    if tag != 0x0011 or channels != 1 or bits != 4:
+        raise ValueError('%s: only mono 4-bit Microsoft IMA ADPCM WAV is supported' % path)
+    if (extra_size < 2 or extra_size > len(fmt) - 18 or block_align < 8 or
+            block_align > 0x7FFF or samples_per_block != (block_align - 4) * 2 + 1):
+        raise ValueError('%s: invalid Microsoft IMA WAV block geometry' % path)
+    if not RATE_MIN <= rate <= RATE_MAX:
+        raise ValueError('%s: sample rate %d is outside %d..%d Hz' %
+                         (path, rate, RATE_MIN, RATE_MAX))
+    if fact is None or fact < 1:
+        raise ValueError('%s: Microsoft IMA WAV requires a valid fact sample count' % path)
+    if len(data_chunks) != 1:
+        raise ValueError('%s: Microsoft IMA WAV must contain exactly one data chunk' % path)
+    compressed = data_chunks[0]
+    if not compressed or len(compressed) % block_align:
+        raise ValueError('%s: IMA WAV data is not a whole number of blocks' % path)
+    block_count = len(compressed) // block_align
+    if not (block_count - 1) * samples_per_block < fact <= block_count * samples_per_block:
+        raise ValueError('%s: fact sample count does not match IMA WAV block count' % path)
+    for block in range(block_count):
+        at = block * block_align
+        if compressed[at + 2] > 88 or compressed[at + 3] != 0:
+            raise ValueError('%s: invalid IMA WAV block predictor/index header' % path)
+    return rate, fact, block_align, compressed
+
+
+def ima_native_checkpoints(compressed, sample_count, block_align):
+    """Build seek states without changing the source Microsoft IMA blocks."""
+    samples_per_block = (block_align - 4) * 2 + 1
+    predictor = 0
+    index = 0
+    checkpoints = []
+    for number in range(sample_count):
+        block = number // samples_per_block
+        local = number - block * samples_per_block
+        if local == 0:
+            at = block * block_align
+            predictor = struct.unpack_from('<h', compressed, at)[0]
+            index = compressed[at + 2]
+        if number % CHECKPOINT_INTERVAL == 0:
+            checkpoints.append((predictor & 0xFFFF) | (index << 16))
+        if local:
+            nibble = local - 1
+            packed = compressed[block * block_align + 4 + nibble // 2]
+            code = (packed >> ((nibble & 1) * 4)) & 15
+            predictor, index = _ima_next(predictor, index, code)
+    return b''.join(struct.pack('<I', value) for value in checkpoints)
 
 
 def read_wav(path):
@@ -222,7 +323,16 @@ def _assemble(entries):
     slots = sorted(entries)
     if len(slots) > SLOT_COUNT or any(slot < 0 or slot >= SLOT_COUNT for slot in slots):
         raise ValueError('sample slots must be unique values in 0..31')
-    blobs = [(entries[slot][3], entries[slot][4]) for slot in slots]
+    normalized = {}
+    for slot in slots:
+        item = entries[slot]
+        if len(item) == 5:
+            normalized[slot] = item + (0, 0)
+        elif len(item) == 7:
+            normalized[slot] = item
+        else:
+            raise ValueError('invalid internal sample entry')
+    blobs = [(normalized[slot][3], normalized[slot][4]) for slot in slots]
     padding = [0] * len(blobs)
     for _ in range(4096):
         try:
@@ -252,13 +362,13 @@ def _assemble(entries):
 
     descriptors = bytearray(ENTRY_SIZE * SLOT_COUNT)
     for slot in slots:
-        name, rate, sample_count, ck_data, adpcm_data = entries[slot]
+        name, rate, sample_count, ck_data, adpcm_data, encoding, block_align = normalized[slot]
         position = slots.index(slot)
         ck_offset, adpcm_offset = locations[position]
         name_bytes = clean_name(name).encode('ascii', 'replace')[:NAME_BYTES - 1]
         name_field = name_bytes.ljust(NAME_BYTES, b'\0')
         descriptor = struct.pack('<12sIIIIIBBBBHH', name_field, adpcm_offset, ck_offset,
-                                 sample_count, 0, 0, 60, 0, 0, 0, rate, 0)
+                                 sample_count, 0, 0, 60, encoding, 0, 0, rate, block_align)
         at = slot * ENTRY_SIZE
         descriptors[at:at + ENTRY_SIZE] = descriptor
 
@@ -277,9 +387,16 @@ def build_bank(slot_files):
         if not isinstance(slot, int) or not 0 <= slot < SLOT_COUNT:
             raise ValueError('slot must be in 0..31')
         path = Path(slot_files[slot])
-        rate, samples = read_wav(path)
-        checkpoints, adpcm = ima_encode(samples)
-        entries[slot] = (path.stem, rate, len(samples), checkpoints, adpcm)
+        native = read_native_ima_wav(path)
+        if native is not None:
+            rate, sample_count, block_align, adpcm = native
+            checkpoints = ima_native_checkpoints(adpcm, sample_count, block_align)
+            entries[slot] = (path.stem, rate, sample_count, checkpoints, adpcm,
+                             ENTRY_FLAG_NATIVE_IMA_WAV, block_align)
+        else:
+            rate, samples = read_wav(path)
+            checkpoints, adpcm = ima_encode(samples)
+            entries[slot] = (path.stem, rate, len(samples), checkpoints, adpcm, 0, 0)
     if not entries:
         raise ValueError('provide at least one slot=WAV input')
     return _assemble(entries)
@@ -289,7 +406,7 @@ def inspect_bank(image):
     if len(image) < HEADER_SIZE:
         raise ValueError('bank image is shorter than its 2048-byte header')
     magic, version, count, flags, data_length, crc, bank_size = struct.unpack_from('<IHBBIII', image, 0)
-    if magic != BANK_MAGIC or version != BANK_VERSION:
+    if magic != BANK_MAGIC or version not in (BANK_VERSION, BANK_VERSION_LEGACY):
         raise ValueError('not a supported MATHS sample bank (magic/version mismatch)')
     if bank_size != BANK_SIZE or count > SLOT_COUNT or flags != 0:
         raise ValueError('invalid bank header fields')
@@ -304,7 +421,17 @@ def inspect_bank(image):
             struct.unpack_from('<12sIIIIIBBBBHH', image, at)
         if samples:
             checkpoint_bytes = ((samples + CHECKPOINT_INTERVAL - 1) // CHECKPOINT_INTERVAL) * 4
-            adpcm_bytes = (samples + 1) // 2
+            if version == BANK_VERSION_LEGACY:
+                if flags != 0 or reserved != 0:
+                    raise ValueError('invalid legacy descriptor in slot %d' % slot)
+                adpcm_bytes = (samples + 1) // 2
+            elif flags == 0 and reserved == 0:
+                adpcm_bytes = (samples + 1) // 2
+            elif flags == ENTRY_FLAG_NATIVE_IMA_WAV and 8 <= reserved <= 0x7FFF:
+                samples_per_block = (reserved - 4) * 2 + 1
+                adpcm_bytes = ((samples + samples_per_block - 1) // samples_per_block) * reserved
+            else:
+                raise ValueError('invalid encoding in slot %d' % slot)
             checkpoint_region = _region_of(checkpoint_offset)
             if not (HEADER_SIZE <= checkpoint_offset < BANK_SIZE and
                     adpcm_offset == checkpoint_offset + checkpoint_bytes and
@@ -312,8 +439,8 @@ def inspect_bank(image):
                     checkpoint_offset + checkpoint_bytes <= _region_starts()[checkpoint_region + 1] and
                     adpcm_offset + adpcm_bytes <= BANK_SIZE and
                     adpcm_offset + adpcm_bytes <= len(image) and
-                    RATE_MIN <= rate <= RATE_MAX and root == 60 and flags == 0 and
-                    bars == 0 and slices == 0 and reserved == 0 and
+                    RATE_MIN <= rate <= RATE_MAX and root == 60 and
+                    bars == 0 and slices == 0 and
                     loop_start == 0 and loop_end == 0):
                 raise ValueError('invalid descriptor in slot %d' % slot)
             populated.append((slot, name.split(b'\0', 1)[0].decode('ascii', 'replace'),

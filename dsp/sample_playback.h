@@ -32,6 +32,7 @@ typedef struct {
     uint32_t checkpoint_offset;
     uint32_t sample_count;
     uint16_t sample_rate;
+    uint16_t block_align; /* bit 15 marks native IMA WAV; low 15 bits are alignment */
 } maths_sample_playback_entry_t;
 
 _Static_assert(sizeof(maths_sample_playback_entry_t) == 16u,

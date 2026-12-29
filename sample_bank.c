@@ -151,7 +151,7 @@ static int sample_descriptor_valid(const uint8_t *e, uint32_t data_end,
         if (encoding == 0u && block_align == 0u) {
             adpcm_bytes = samples / 2u + (samples & 1u);
         } else if (encoding == MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV &&
-                   block_align >= 8u) {
+                   block_align >= 8u && block_align <= 0x7FFFu) {
             uint32_t samples_per_block = ((uint32_t)block_align - 4u) * 2u + 1u;
             uint32_t block_count = (samples + samples_per_block - 1u) / samples_per_block;
             adpcm_bytes = block_count * block_align;

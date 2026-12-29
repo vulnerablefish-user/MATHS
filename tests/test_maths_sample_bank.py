@@ -24,12 +24,75 @@ class SampleBankBuilderTests(unittest.TestCase):
             wav.setframerate(rate)
             wav.writeframes(frames)
 
+    def make_ima_wav(self, path, block_align=64, block_count=2, rate=44100):
+        samples_per_block = (block_align - 4) * 2 + 1
+        blocks = bytearray()
+        for block in range(block_count):
+            predictor = -9000 + block * 7000
+            index = 15 + block * 9
+            blocks.extend(struct.pack('<hBB', predictor, index, 0))
+            blocks.extend(bytes((i * 37 + block * 53 + 0x96) & 0xFF
+                                for i in range(block_align - 4)))
+        sample_count = samples_per_block * block_count
+        fmt = struct.pack('<HHIIHHH', 0x11, 1, rate,
+                          rate * block_align // samples_per_block,
+                          block_align, 4, 2) + struct.pack('<H', samples_per_block)
+        chunks = []
+        for tag, payload in ((b'fmt ', fmt), (b'fact', struct.pack('<I', sample_count)),
+                             (b'data', bytes(blocks))):
+            chunks.append(tag + struct.pack('<I', len(payload)) + payload +
+                          (b'\0' if len(payload) & 1 else b''))
+        body = b'WAVE' + b''.join(chunks)
+        path.write_bytes(b'RIFF' + struct.pack('<I', len(body)) + body)
+        return bytes(blocks), sample_count
+
     def test_ima_checkpoints_and_packed_bytes(self):
         checkpoints, adpcm = bank.ima_encode([0, 1000, -1000])
         self.assertEqual(len(checkpoints), 4)
         self.assertEqual(len(adpcm), 2)
         self.assertEqual(struct.unpack('<I', checkpoints)[0], 0)
         self.assertEqual(adpcm[1] >> 4, 0)  # odd sample count pads the high nibble
+
+    def test_pcm_builder_emits_v2_legacy_stream_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'pcm.wav'
+            self.make_wav(path, [0, 1000, -1000, 2000] * 40)
+            image = bank.build_bank({0: path})
+            self.assertEqual(struct.unpack_from('<H', image, 4)[0], bank.BANK_VERSION)
+            at = bank.TABLE_OFFSET
+            self.assertEqual(image[at + 33], 0)
+            self.assertEqual(struct.unpack_from('<H', image, at + 38)[0], 0)
+            bank.inspect_bank(image)
+
+    def test_inspect_keeps_v1_bank_compatibility(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'legacy.wav'
+            self.make_wav(path, [1000, -1000] * 40)
+            image = bytearray(bank.build_bank({0: path}))
+            struct.pack_into('<H', image, 4, bank.BANK_VERSION_LEGACY)
+            populated, _, _ = bank.inspect_bank(bytes(image))
+            self.assertEqual([item[0] for item in populated], [0])
+
+    def test_native_ima_wav_blocks_are_preserved_and_checkpoints_generated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'native.wav'
+            original, sample_count = self.make_ima_wav(path, block_align=64, block_count=3)
+            image = bank.build_bank({5: path})
+            populated, _, _ = bank.inspect_bank(image)
+            slot, _name, samples, rate, checkpoint_offset, adpcm_offset = populated[0]
+            self.assertEqual(slot, 5)
+            self.assertEqual(samples, sample_count)
+            self.assertEqual(rate, 44100)
+            descriptor = bank.TABLE_OFFSET + slot * bank.ENTRY_SIZE
+            self.assertEqual(image[descriptor + 33], bank.ENTRY_FLAG_NATIVE_IMA_WAV)
+            self.assertEqual(struct.unpack_from('<H', image, descriptor + 38)[0], 64)
+            self.assertEqual(image[adpcm_offset:adpcm_offset + len(original)], original)
+            expected = bank.ima_native_checkpoints(original, sample_count, 64)
+            self.assertEqual(image[checkpoint_offset:checkpoint_offset + len(expected)], expected)
+            invalid = bytearray(image)
+            struct.pack_into('<H', invalid, descriptor + 38, 0x8000)
+            with self.assertRaisesRegex(ValueError, 'invalid encoding'):
+                bank.inspect_bank(bytes(invalid))
 
     def test_build_keeps_fixed_slot_ids_and_crc(self):
         with tempfile.TemporaryDirectory() as temp:
