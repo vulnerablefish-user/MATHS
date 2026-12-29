@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* MATHS sample bank v1: read-only flash discovery and access. */
+/* MATHS sample bank v1/v2: read-only flash discovery and access. */
 #include "plat.h"
 #include "sample_bank.h"
 
@@ -128,21 +128,39 @@ static int sample_data_crc(uint32_t length, uint32_t *out)
     return 1;
 }
 
-static int sample_descriptor_valid(const uint8_t *e, uint32_t data_end)
+static int sample_descriptor_valid(const uint8_t *e, uint32_t data_end,
+                                   uint16_t version)
 {
     uint32_t adpcm = sample_rd32(e + MATHS_SAMPLE_ENTRY_ADPCM_OFFSET);
     uint32_t checkpoint = sample_rd32(e + MATHS_SAMPLE_ENTRY_CHECKPOINT_OFFSET);
     uint32_t samples = sample_rd32(e + MATHS_SAMPLE_ENTRY_SAMPLE_COUNT);
     uint32_t checkpoint_count, checkpoint_bytes, adpcm_bytes;
     uint32_t rate = sample_rd16(e + MATHS_SAMPLE_ENTRY_RATE);
+    uint16_t block_align = sample_rd16(e + MATHS_SAMPLE_ENTRY_RESERVED);
+    uint8_t encoding = e[MATHS_SAMPLE_ENTRY_FLAGS];
 
-    if (!samples)
-        return 0;
-    if (samples > 2u * MATHS_SAMPLE_BANK_DATA_MAX)
+    if (!samples || samples > 2u * MATHS_SAMPLE_BANK_DATA_MAX)
         return 0;
     checkpoint_count = (samples - 1u) / MATHS_SAMPLE_CHECKPOINT_INTERVAL + 1u;
     checkpoint_bytes = checkpoint_count * 4u;
-    adpcm_bytes = samples / 2u + (samples & 1u);
+    if (version == MATHS_SAMPLE_BANK_VERSION_LEGACY) {
+        if (encoding != 0u || block_align != 0u)
+            return 0;
+        adpcm_bytes = samples / 2u + (samples & 1u);
+    } else if (version == MATHS_SAMPLE_BANK_VERSION) {
+        if (encoding == 0u && block_align == 0u) {
+            adpcm_bytes = samples / 2u + (samples & 1u);
+        } else if (encoding == MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV &&
+                   block_align >= 8u) {
+            uint32_t samples_per_block = ((uint32_t)block_align - 4u) * 2u + 1u;
+            uint32_t block_count = (samples + samples_per_block - 1u) / samples_per_block;
+            adpcm_bytes = block_count * block_align;
+        } else {
+            return 0;
+        }
+    } else {
+        return 0;
+    }
 
     if (checkpoint < MATHS_SAMPLE_BANK_HEADER_SIZE || checkpoint > data_end ||
         (checkpoint & 3u) || checkpoint_bytes > data_end - checkpoint ||
@@ -151,12 +169,10 @@ static int sample_descriptor_valid(const uint8_t *e, uint32_t data_end)
         adpcm_bytes > data_end - adpcm ||
         rate < MATHS_SAMPLE_RATE_MIN || rate > MATHS_SAMPLE_RATE_MAX ||
         e[MATHS_SAMPLE_ENTRY_ROOT_NOTE] != 60u ||
-        e[MATHS_SAMPLE_ENTRY_FLAGS] != 0u ||
         e[MATHS_SAMPLE_ENTRY_BARS] != 0u ||
         e[MATHS_SAMPLE_ENTRY_SLICE_COUNT] != 0u ||
         sample_rd32(e + MATHS_SAMPLE_ENTRY_LOOP_START) != 0u ||
-        sample_rd32(e + MATHS_SAMPLE_ENTRY_LOOP_END) != 0u ||
-        sample_rd16(e + MATHS_SAMPLE_ENTRY_RESERVED) != 0u)
+        sample_rd32(e + MATHS_SAMPLE_ENTRY_LOOP_END) != 0u)
         return 0;
     return 1;
 }
@@ -173,6 +189,7 @@ int maths_sample_bank_init(void)
     const uint8_t *header;
     uint32_t data_length, data_end, expected_crc, actual_crc;
     uint32_t slot, populated = 0;
+    uint16_t version;
 
     sample_bank_valid = 0;
     sample_bank_entries = 0;
@@ -180,8 +197,9 @@ int maths_sample_bank_init(void)
     if (!sample_flash_present())
         return 0;
     header = plat_data(MATHS_SAMPLE_REGION0_BASE);
+    version = header ? sample_rd16(header + MATHS_SAMPLE_HDR_VERSION) : 0u;
     if (!header || sample_rd32(header + MATHS_SAMPLE_HDR_MAGIC) != MATHS_SAMPLE_BANK_MAGIC ||
-        sample_rd16(header + MATHS_SAMPLE_HDR_VERSION) != MATHS_SAMPLE_BANK_VERSION ||
+        (version != MATHS_SAMPLE_BANK_VERSION && version != MATHS_SAMPLE_BANK_VERSION_LEGACY) ||
         header[MATHS_SAMPLE_HDR_FLAGS] != 0u ||
         sample_rd32(header + MATHS_SAMPLE_HDR_BANK_SIZE) != MATHS_SAMPLE_BANK_SIZE)
         return 0;
@@ -208,7 +226,7 @@ int maths_sample_bank_init(void)
                     goto invalid;
             continue;
         }
-        if (!sample_descriptor_valid(e, data_end))
+        if (!sample_descriptor_valid(e, data_end, version))
             goto invalid;
         ++populated;
     }
@@ -254,6 +272,8 @@ int maths_sample_bank_get(uint8_t slot, maths_sample_entry_t *entry)
     entry->sample_count = samples;
     entry->sample_rate = sample_rd16(e + MATHS_SAMPLE_ENTRY_RATE);
     entry->root_note = e[MATHS_SAMPLE_ENTRY_ROOT_NOTE];
+    entry->encoding = e[MATHS_SAMPLE_ENTRY_FLAGS];
+    entry->block_align = sample_rd16(e + MATHS_SAMPLE_ENTRY_RESERVED);
     return 1;
 }
 

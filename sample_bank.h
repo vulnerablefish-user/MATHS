@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* MATHS sample bank v1: fixed 32-slot IMA ADPCM bank, stored across the two
- * XDATA windows. Virtual offsets run through REGION0, then REGION1. */
+/* MATHS sample bank: fixed 32-slot IMA ADPCM bank, stored across the two
+ * XDATA windows. v2 adds native Microsoft IMA WAV block metadata; v1 remains
+ * readable for banks already created. Virtual offsets span both regions. */
 #ifndef MATHS_SAMPLE_BANK_H
 #define MATHS_SAMPLE_BANK_H
 
 #include <stdint.h>
 
 #define MATHS_SAMPLE_BANK_MAGIC             0x504D534Du /* "MSMP" on flash */
-#define MATHS_SAMPLE_BANK_VERSION            1u
+#define MATHS_SAMPLE_BANK_VERSION            2u
+#define MATHS_SAMPLE_BANK_VERSION_LEGACY     1u
 #define MATHS_SAMPLE_BANK_HEADER_SIZE        2048u
 #define MATHS_SAMPLE_BANK_HEADER_TABLE       64u
 #define MATHS_SAMPLE_BANK_ENTRY_SIZE         40u
@@ -45,11 +47,12 @@
 #define MATHS_SAMPLE_ENTRY_LOOP_START         24u  /* u32, zero in v1 */
 #define MATHS_SAMPLE_ENTRY_LOOP_END           28u  /* u32, zero in v1 */
 #define MATHS_SAMPLE_ENTRY_ROOT_NOTE          32u  /* u8, 60 in v1 */
-#define MATHS_SAMPLE_ENTRY_FLAGS              33u  /* u8, zero in v1 */
+#define MATHS_SAMPLE_ENTRY_FLAGS              33u  /* u8: MATHS_SAMPLE_ENTRY_FLAG_* */
 #define MATHS_SAMPLE_ENTRY_BARS               34u  /* u8, zero in v1 */
 #define MATHS_SAMPLE_ENTRY_SLICE_COUNT        35u  /* u8, zero in v1 */
 #define MATHS_SAMPLE_ENTRY_RATE               36u  /* u16, 4000..48000 Hz */
-#define MATHS_SAMPLE_ENTRY_RESERVED           38u  /* u16, zero */
+#define MATHS_SAMPLE_ENTRY_RESERVED           38u  /* u16: native IMA WAV block alignment */
+#define MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV 0x01u
 
 /* Bank header fields. CRC-32 covers [HEADER_SIZE, HEADER_SIZE + data_length). */
 #define MATHS_SAMPLE_HDR_MAGIC                0u   /* u32 */
@@ -105,7 +108,9 @@ typedef struct {
     uint32_t checkpoint_offset; /* virtual bank offset */
     uint32_t sample_count;
     uint16_t sample_rate;
+    uint16_t block_align;          /* nonzero for native Microsoft IMA WAV */
     uint8_t root_note;
+    uint8_t encoding;              /* zero: legacy stream; FLAG_NATIVE_IMA_WAV */
 } maths_sample_entry_t;
 
 void maths_sample_bank_invalidate(void);

@@ -13,6 +13,9 @@ int main(void)
     maths_sample_config_t config;
 
     assert(MATHS_SAMPLE_BANK_MAGIC == 0x504D534Du);
+    assert(MATHS_SAMPLE_BANK_VERSION == 2u);
+    assert(MATHS_SAMPLE_BANK_VERSION_LEGACY == 1u);
+    assert(MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV == 1u);
     assert(MATHS_SAMPLE_BANK_SLOTS == 32u);
     assert(MATHS_SAMPLE_BANK_TABLE_END == 1344u);
     assert(MATHS_SAMPLE_BANK_HEADER_SIZE == 2048u);

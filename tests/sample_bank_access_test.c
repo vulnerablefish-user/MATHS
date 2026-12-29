@@ -108,6 +108,68 @@ static void install_test_bank(void)
     wr32(header + MATHS_SAMPLE_HDR_DATA_CRC32, bank_crc_test(data_length));
 }
 
+static void install_native_ima_wav_bank(void)
+{
+    uint8_t *header;
+    uint8_t *entry;
+    uint32_t data_length = 0x3100u - MATHS_SAMPLE_BANK_HEADER_SIZE;
+    uint32_t i;
+
+    memset(flash_image, 0xFF, sizeof flash_image);
+    header = test_virtual_ptr(0u);
+    memset(header, 0, MATHS_SAMPLE_BANK_HEADER_SIZE);
+    wr32(header + MATHS_SAMPLE_HDR_MAGIC, MATHS_SAMPLE_BANK_MAGIC);
+    wr16(header + MATHS_SAMPLE_HDR_VERSION, MATHS_SAMPLE_BANK_VERSION);
+    header[MATHS_SAMPLE_HDR_COUNT] = 1u;
+    header[MATHS_SAMPLE_HDR_FLAGS] = 0u;
+    wr32(header + MATHS_SAMPLE_HDR_DATA_LENGTH, data_length);
+    wr32(header + MATHS_SAMPLE_HDR_BANK_SIZE, MATHS_SAMPLE_BANK_SIZE);
+
+    entry = header + MATHS_SAMPLE_BANK_HEADER_TABLE;
+    memcpy(entry, "kick-native", 11u);
+    wr32(entry + MATHS_SAMPLE_ENTRY_ADPCM_OFFSET, 0x2100u);
+    wr32(entry + MATHS_SAMPLE_ENTRY_CHECKPOINT_OFFSET, 0x2000u);
+    wr32(entry + MATHS_SAMPLE_ENTRY_SAMPLE_COUNT, 8178u);
+    entry[MATHS_SAMPLE_ENTRY_ROOT_NOTE] = 60u;
+    entry[MATHS_SAMPLE_ENTRY_FLAGS] = MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV;
+    wr16(entry + MATHS_SAMPLE_ENTRY_RATE, 44100u);
+    wr16(entry + MATHS_SAMPLE_ENTRY_RESERVED, 2048u);
+
+    /* 64 seek checkpoints followed by two untouched 2048-byte WAV blocks. */
+    for (i = 0u; i < 256u; ++i)
+        *test_virtual_ptr(0x2000u + i) = (uint8_t)(i * 13u);
+    for (i = 0u; i < 4096u; ++i)
+        *test_virtual_ptr(0x2100u + i) = (uint8_t)(i * 7u + 3u);
+    wr32(header + MATHS_SAMPLE_HDR_DATA_CRC32, bank_crc_test(data_length));
+}
+
+static void test_native_ima_wav_descriptor(void)
+{
+    maths_sample_entry_t entry;
+    install_native_ima_wav_bank();
+    assert(maths_sample_bank_init());
+    assert(maths_sample_bank_get(0u, &entry));
+    assert(entry.sample_count == 8178u);
+    assert(entry.sample_rate == 44100u);
+    assert(entry.encoding == MATHS_SAMPLE_ENTRY_FLAG_NATIVE_IMA_WAV);
+    assert(entry.block_align == 2048u);
+
+    /* Unknown encodings and impossible block geometry must fail validation. */
+    *test_virtual_ptr(MATHS_SAMPLE_BANK_HEADER_TABLE + MATHS_SAMPLE_ENTRY_FLAGS) = 2u;
+    assert(!maths_sample_bank_init());
+    install_native_ima_wav_bank();
+    wr16(test_virtual_ptr(MATHS_SAMPLE_BANK_HEADER_TABLE + MATHS_SAMPLE_ENTRY_RESERVED), 3u);
+    assert(!maths_sample_bank_init());
+
+    /* v1 banks remain readable and retain the legacy continuous-stream mode. */
+    install_test_bank();
+    wr16(test_virtual_ptr(MATHS_SAMPLE_HDR_VERSION), MATHS_SAMPLE_BANK_VERSION_LEGACY);
+    wr32(test_virtual_ptr(MATHS_SAMPLE_HDR_DATA_CRC32), bank_crc_test(0x3814u));
+    assert(maths_sample_bank_init());
+    assert(maths_sample_bank_get(0u, &entry));
+    assert(entry.encoding == 0u && entry.block_align == 0u);
+}
+
 static void test_crc_vector(void)
 {
     static const uint8_t vector[] = "123456789";
@@ -203,6 +265,7 @@ int main(void)
     test_crc_vector();
     test_empty_flash();
     test_valid_bank_and_seam_read();
+    test_native_ima_wav_descriptor();
     test_crc_corruption_rejected();
     test_marker_in_unused_tail_rejected();
     test_invalid_descriptor_rejected();
