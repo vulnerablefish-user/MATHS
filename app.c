@@ -189,7 +189,7 @@ typedef struct {
 #define SET_SIZE_7 offsetof(settings_t, eq_cut)
 _Static_assert(offsetof(settings_t, clk_in) == 40u, "1.0.6 to 1.0.11 settings are 40 bytes");
 _Static_assert(offsetof(settings_t, eq_cut) == 44u, "1.0.12 settings are 44 bytes");
-_Static_assert(sizeof(settings_t) == 56u, "current settings are 56 bytes");
+_Static_assert(sizeof(settings_t) == 52u, "current settings are 52 bytes");
 static settings_t set;
 static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
@@ -9429,8 +9429,8 @@ static void item_name(int it, char *b, int max)
                                     "Drums", "Stopped", "Key lock", "Low cut", "Bass", "Mud", "Air", "Recording mode", "Split point", "Lower half",
                                     "USB mode",
                                     "ENV CC 25", "SEQ CC 26", "ARP CC 27", "LFO CC 28"};
-    if (it >= V_THEME)
-        text_cpy(b, N[it - V_THEME], max);
+    if (it >= V_COLOR1)
+        text_cpy(b, N[it - V_COLOR1], max);
     else if (it >= 0)
         param_name(it, b, max);
     else
