@@ -8038,6 +8038,13 @@ void app_init(void)
         set.midi_perf_cc = 0;              /* new external mode commands are opt-in */
         set.ver = 11;
     }
+    /* Version 12 removes the Bluetooth Setup page; preserve the selected
+     * page for every later Setup item in settings saved by older firmware. */
+    if (set.ver < 12) {
+        if (set.setup_sub >= 2u)
+            set.setup_sub--;
+        set.ver = 12;
+    }
     set.midi_perf_cc &= 0x0Fu;
     mo_reset();                          /* (MIDI out: nothing held) */
     midi_clear_owners();
@@ -8796,10 +8803,9 @@ static const sub_t SUB_VOICE2[] = {
     {"Colour", {P_V2_ODDEVEN, P_V2_PLUCK, P_V2_DEPTH, P_V2_CLARITY}},       /* (1.0.5) */
     {"Partials", {P_V2_SERIES, _, _, _}},
 };
-enum { SS_GENERAL, SS_BT, SS_LOAD, SS_KEYS, SS_MIDI_OUT, SS_MIDI_NOTES, SS_MIDI_CHANNELS, SS_MIDI_DRUMS, SS_EQ = 8, SS_USB = 9 };
+enum { SS_GENERAL, SS_LOAD, SS_KEYS, SS_MIDI_OUT, SS_MIDI_NOTES, SS_MIDI_CHANNELS, SS_MIDI_DRUMS, SS_EQ = 7, SS_USB = 8 };
 static const sub_t SUB_SETUP[] = {
     {"General", {V_THEME, V_VEL, _, _}},
-    {"Bluetooth audio", {V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO}},
     {"Load", {V_CPU2, V_PEAK, _, _}},
     {"Keys", {V_KEYS, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK}},
     {"MIDI out", {V_MIDI_OUT, V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC}},           /* (1.0.6) */
@@ -11780,9 +11786,8 @@ static void buttons_in(uint32_t btn)
         ui.redraw = 1;
     }
 
-    /* REC: a tap rolls everything (on the Bluetooth page, it scans); held 0.7 s, a mutation */
-    if (ui.rec_t && (btn >> B_REC & 1u) && !ui.rec_used && now - ui.rec_t >= 700u &&
-        !(ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_BT)) {
+    /* REC: a tap rolls everything; held 0.7 s, a mutation. */
+    if (ui.rec_t && (btn >> B_REC & 1u) && !ui.rec_used && now - ui.rec_t >= 700u) {
         ui.rec_used = 1;
         undo_snapshot();
         cmd(C_MUTATE, 0, 0, 0.35f, 0);
@@ -11790,13 +11795,7 @@ static void buttons_in(uint32_t btn)
     }
     if (up >> B_REC & 1u) {
         if (!ui.rec_used) {
-            if (ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_BT) {
-                if (!set.bt_on)
-                    bt_power(1);
-                bta_scan(1);
-                ui.bt_sel = 0;
-                app_say("Bluetooth", "scanning for devices");
-            } else if (ui.rec_tap && now - ui.rec_tap < 400u) {   /* a double tap: everything */
+            if (ui.rec_tap && now - ui.rec_tap < 400u) {   /* a double tap: everything */
                 ui.rec_tap = 0;
                 roll(ROLL_ALL, "Roll everything");
             } else ui.rec_tap = now ? now : 1u;           /* a tap: the sound, once no second tap follows */
@@ -14434,9 +14433,7 @@ static void draw_footer(void)
                 cv_rect(x, 20, w, 2, C_HI);
             x += w + 12;
         }
-        if (ui.page == PG_SETUP && ui.sub[PG_SETUP] == SS_BT)
-            cv_text(6, 30, &FONT_XS, "REC: scan   /   K3 right: connect, left: hang up", C_DIM);
-        else if (ui.page == PG_SETUP)
+        if (ui.page == PG_SETUP)
             cv_text(6, 30, &FONT_XS, "SELECT: pages   /   SAVE + OCT+: keep settings", C_DIM);
         else if (ui.page == PG_LFO && ui.sub[PG_LFO] == 0)
             cv_text(6, 30, &FONT_XS, "None clears   /   SAVE + LFO keeps routes", C_DIM);
