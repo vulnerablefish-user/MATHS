@@ -819,6 +819,13 @@ static void drain(void)                  /* audio interrupt, start of a block */
         case C_NOTE: synth_note(&S, c->b, c->f, c->a); break;
         case C_KEY_NOTE: synth_key_note(&S, c->b, c->f, (uint8_t)c->u, c->a); break;
         case C_TRANSPORT:
+            if (c->a && song_runtime_playback) {
+                /* A project/page preview starts at its own bar boundary.
+                 * Capture the origin in the audio thread at the same instant
+                 * that the transport phase is reset, avoiding a main-loop race. */
+                S.meter.tau = 0.0f;
+                song_runtime_origin_bar = S.meter.bar - c->u;
+            }
             if (S.transport != (int)c->a) ++S.clock_generation;
             S.transport = c->a;
             clock_transport(&S, c->a);
@@ -7170,7 +7177,6 @@ static int song_runtime_play_start(uint8_t preview)
     if (!song_runtime_cancel_pending())
         return 0;
 
-    song_clock_snapshot_t clock;
     uint8_t total_bars;
     unsigned start_bar = 0u;
 
@@ -7194,10 +7200,10 @@ static int song_runtime_play_start(uint8_t preview)
      * phase rather than carrying a previous run's local bar numbering forward. */
     if (!song_runtime_activate(song_runtime_identity_slot()))
         return 0;
-    song_clock_read(&clock);
-    song_runtime_origin_bar = clock.bar - (uint32_t)start_bar;
     song_runtime_playback = 1u;
-    if (!cmd(C_TRANSPORT, 1u, 0u, 0.0f, 0)) {
+    /* Pass the page's local starting bar to the audio-thread transport command.
+     * It sets the clock origin and phase together when playback actually starts. */
+    if (!cmd(C_TRANSPORT, 1u, 0u, 0.0f, (uint32_t)start_bar)) {
         song_runtime_playback = 0u;
         return 0;
     }
