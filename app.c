@@ -13788,8 +13788,8 @@ static void draw_home(void)
  * y=0..95; the information stripe at y=101 and chips at y=120 remain untouched. */
 static int draw_home_anim(void)
 {
-    if (ui.perf_mode == 3u)
-        return 0;                       /* the meter page still needs its full renderer */
+    if (ui.perf_mode == 3u || ui.perf_mode == 4u)
+        return 0;                       /* meter and LFO overlay use their full renderers */
 
     if (ui.perf_mode == 1u || ui.perf_mode == 2u) {
         cv_begin_local_band(0u, 72u, C_BLACK);
