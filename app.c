@@ -116,32 +116,32 @@ static const char *const SEQ_NOTE_N[12] = {
 #define BUDGET_US ((uint32_t)(APP_BLOCK * 1000000u / 44100u))   /* one block's time: 2902 us at 128 frames */
 #define BARRIER() __asm__ volatile("" ::: "memory")
 
-/* ------------------------------------------------------------------ themes --- */
-/* the screen's five steps: three neutral greys (rules, inactive, labels) and the theme's two accents */
-typedef struct { const char *name; uint16_t a, b; } theme_t;
-static const theme_t THEMES[] = {
-    {"Glacier", RGB(64, 168, 232), RGB(168, 226, 255)},
-    {"Ember", RGB(232, 128, 32), RGB(255, 196, 96)},
-    {"Moss", RGB(88, 196, 108), RGB(176, 248, 184)},
-    {"Rose", RGB(228, 88, 132), RGB(255, 168, 196)},
-    {"Violet", RGB(148, 112, 240), RGB(208, 184, 255)},
-    {"Sunset", RGB(240, 100, 64), RGB(255, 208, 128)},
-    {"Lagoon", RGB(40, 168, 168), RGB(128, 236, 220)},
-    {"Gold", RGB(204, 164, 40), RGB(255, 228, 128)},
-    {"Mono", RGB(184, 184, 192), RGB(244, 244, 248)},
+/* ------------------------------------------------------------------ accent colors --- */
+/* The three neutral palette entries stay fixed; both accent slots are independent. */
+static const uint16_t UI_ACCENT_COLORS[] = {
+    RGB(64, 168, 232), RGB(168, 226, 255),   /* Glacier */
+    RGB(232, 128, 32), RGB(255, 196, 96),    /* Ember */
+    RGB(88, 196, 108), RGB(176, 248, 184),   /* Moss */
+    RGB(228, 88, 132), RGB(255, 168, 196),   /* Rose */
+    RGB(148, 112, 240), RGB(208, 184, 255),  /* Violet */
+    RGB(240, 100, 64), RGB(255, 208, 128),   /* Sunset */
+    RGB(40, 168, 168), RGB(128, 236, 220),   /* Lagoon */
+    RGB(204, 164, 40), RGB(255, 228, 128),   /* Gold */
+    RGB(184, 184, 192), RGB(244, 244, 248),  /* Mono */
 };
-#define NTHEMES ((int)(sizeof THEMES / sizeof THEMES[0]))
+#define NUI_ACCENT_COLORS ((int)(sizeof UI_ACCENT_COLORS / sizeof UI_ACCENT_COLORS[0]))
 
 /* the engine's tick and render run from RAM, out of this code's direct call range: through a pointer */
 static inline __attribute__((always_inline)) void *app_far(void *p) { void *volatile q = p; return q; }
-static void theme_apply(int i)
+static void theme_apply(int color1, int color2)
 {
-    i = i < 0 ? 0 : i % NTHEMES;
+    color1 = color1 < 0 ? 0 : color1 % NUI_ACCENT_COLORS;
+    color2 = color2 < 0 ? 1 : color2 % NUI_ACCENT_COLORS;
     pal[0] = RGB(34, 34, 40);
     pal[1] = RGB(76, 76, 86);
     pal[2] = RGB(156, 156, 166);
-    pal[3] = THEMES[i].a;
-    pal[4] = THEMES[i].b;
+    pal[3] = UI_ACCENT_COLORS[color2]; /* Layer 2 / dim accent */
+    pal[4] = UI_ACCENT_COLORS[color1]; /* Layer 1 / hi accent */
 }
 
 /* ------------------------------------------------------------------ settings --- */
@@ -155,7 +155,7 @@ typedef struct {
     uint8_t ws_os, rv_full, cpu2;     /* rv_full stores split lower-layer: 0=L1, 1=L2 */
     uint8_t midi_ch;                     /* 0 = omni, 1..16 */
     int8_t last_patch;                   /* -1: none loaded; boot rolls set.seed */
-    uint8_t theme;
+    uint8_t color1;                      /* (settings v13) independent Color 1 accent index */
     uint8_t bt_on, bt_auto;              /* Bluetooth radio at power-on; reconnect the last audio device */
     uint8_t midi_out;                    /* MIDI out's notes: 0 none, 1 the keys, 2 the keys and the layers (1.0.6) */
     uint8_t setup_sub;                   /* the setup page last shown (HOME twice lands there) */
@@ -181,6 +181,7 @@ typedef struct {
     uint8_t eq_mud;                      /* Master EQ mud reduction: 0..9 dB */
     int8_t eq_air;                       /* Master EQ air: -6..+9 dB */
     uint8_t midi_perf_cc;                 /* enabled Home Perform commands: ENV, SEQ, ARP, LFO (bits 0..3) */
+    uint8_t color2;                       /* (settings v13) independent Color 2 accent index */
 } settings_t;
 #define SET_SIZE_5 ((offsetof(settings_t, ver) + 1u + 3u) & ~3u)   /* (1.0.5's size: up to ver, padded: 28) */
 
@@ -188,7 +189,7 @@ typedef struct {
 #define SET_SIZE_7 offsetof(settings_t, eq_cut)
 _Static_assert(offsetof(settings_t, clk_in) == 40u, "1.0.6 to 1.0.11 settings are 40 bytes");
 _Static_assert(offsetof(settings_t, eq_cut) == 44u, "1.0.12 settings are 44 bytes");
-_Static_assert(sizeof(settings_t) == 52u, "current settings are 52 bytes");
+_Static_assert(sizeof(settings_t) == 56u, "current settings are 56 bytes");
 static settings_t set;
 static uint8_t set_dirty;
 int manifold_bt_on(void) { return set.bt_on; }
@@ -1360,7 +1361,8 @@ static void settings_defaults(void)
     set.rv_full = 0;
     set.cpu2 = 1;
     set.last_patch = -1;
-    set.theme = 5;                  /* Sunset: factory default */
+    set.color1 = 11;                 /* Sunset hi: Layer 1 / Color 1 */
+    set.color2 = 10;                 /* Sunset dim: Layer 2 / Color 2 */
     set.bt_auto = 1;
     set.midi_out = 1;
     set.keys_to = 2;                     /* the keys play both layers (1.0.5) */
@@ -7988,10 +7990,11 @@ void app_init(void)
     int k;
     uint32_t i;
     int sn = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
-    if ((sn != (int)sizeof set && sn != 48 && sn != (int)SET_SIZE_7 && sn != (int)SET_SIZE_6 && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
+    if ((sn != (int)sizeof set && sn != 52 && sn != 48 && sn != (int)SET_SIZE_7 && sn != (int)SET_SIZE_6 && sn != (int)SET_SIZE_5) || set.magic != SET_MAGIC ||
         set.style >= NUM_STYLES || set.cap_pad < 4 || set.cap_pad > MAX_VOICES ||
         set.keys_to > 3 ||
-        set.midi_ch > 16 || set.last_patch >= N_PATCH || set.theme >= NTHEMES)
+        set.midi_ch > 16 || set.last_patch >= N_PATCH ||
+        set.color1 >= NUI_ACCENT_COLORS || set.color2 >= NUI_ACCENT_COLORS)
         settings_defaults();
     /* caps from older firmware (32 ringing nodes; no harmonics cap): bring them into range, keep the rest */
     set.cpu2 = 1;                        /* (the second core is always used: 1.0.4 and earlier let the Load page turn it
@@ -8044,6 +8047,13 @@ void app_init(void)
         if (set.setup_sub >= 2u)
             set.setup_sub--;
         set.ver = 12;
+    }
+    /* Version 13: retain each old theme as its original dim/hi color pair. */
+    if (set.ver < 13) {
+        uint8_t old_theme = set.color1 < 9u ? set.color1 : 5u;
+        set.color1 = (uint8_t)(old_theme * 2u + 1u); /* old hi accent / Layer 1 */
+        set.color2 = (uint8_t)(old_theme * 2u);      /* old dim accent / Layer 2 */
+        set.ver = 13;
     }
     set.midi_perf_cc &= 0x0Fu;
     mo_reset();                          /* (MIDI out: nothing held) */
@@ -8691,7 +8701,7 @@ static void value_text(int id, float n, char *b, int max)
 /* ------------------------------------------------------------------ pages --- */
 /* An item on a page is a parameter (an id), a setting (V_*) or nothing (-1). A page is a few sub-pages of four
  * items each, one item a knob: K1..K4, top to bottom. SELECT moves between the sub-pages. */
-enum { V_THEME = 1000, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO,
+enum { V_COLOR1 = 1000, V_COLOR2, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO,
        V_CPU2, V_PEAK, V_STYLE, V_KEYS,
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
@@ -8805,7 +8815,7 @@ static const sub_t SUB_VOICE2[] = {
 };
 enum { SS_GENERAL, SS_LOAD, SS_KEYS, SS_MIDI_OUT, SS_MIDI_NOTES, SS_MIDI_CHANNELS, SS_MIDI_DRUMS, SS_EQ = 7, SS_USB = 8 };
 static const sub_t SUB_SETUP[] = {
-    {"General", {V_THEME, V_VEL, _, _}},
+    {"General", {V_COLOR1, V_COLOR2, V_VEL, _}},
     {"Load", {V_CPU2, V_PEAK, _, _}},
     {"Keys", {V_KEYS, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK}},
     {"MIDI out", {V_MIDI_OUT, V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC}},           /* (1.0.6) */
@@ -9410,7 +9420,7 @@ static void item_name(int it, char *b, int max)
         text_cpy(b, "FBAM", max);
         return;
     }
-    static const char *const N[] = {"Color theme", "Velocity", "MIDI channel", "Notes", "Bluetooth",
+    static const char *const N[] = {"Color 1", "Color 2", "Velocity", "MIDI channel", "Notes", "Bluetooth",
                                     "Device", "Connection", "Reconnect at power-on", "Second core", "Peak",
                                     "Style", "Keys play", "Route", "Source", "Destination", "Depth",
                                     "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
@@ -9487,7 +9497,7 @@ static float item_value(int it, char *b, int max)
     switch (it) {
     case V_SPLIT_POINT: int_text(set.cap_uni, b); return -1.0f;
     case V_SPLIT_LOWER: text_cpy(b, set.rv_full ? "Layer 2" : "Layer 1", max); return -1.0f;
-    case V_THEME: text_cpy(b, THEMES[set.theme % NTHEMES].name, max); return (float)set.theme / (float)(NTHEMES - 1);
+    case V_COLOR1: case V_COLOR2: return -1.0f; /* shown as live color swatches */
     case V_VEL: text_cpy(b, PICK(VEL_N, set.vel), max); return -1.0f;
     case V_MIDI_CH:
         if (!set.midi_ch)
@@ -9812,9 +9822,14 @@ static void edit_item(int it, int32_t det)
         set.rv_full = (uint8_t)(set.rv_full ? 0 : 1);
         set_dirty = 1;
         break;
-    case V_THEME:
-        set.theme = (uint8_t)((set.theme + NTHEMES + d) % NTHEMES);
-        theme_apply(set.theme);
+    case V_COLOR1:
+        set.color1 = (uint8_t)((set.color1 + NUI_ACCENT_COLORS + d) % NUI_ACCENT_COLORS);
+        theme_apply(set.color1, set.color2);
+        set_dirty = 1;
+        break;
+    case V_COLOR2:
+        set.color2 = (uint8_t)((set.color2 + NUI_ACCENT_COLORS + d) % NUI_ACCENT_COLORS);
+        theme_apply(set.color1, set.color2);
         set_dirty = 1;
         break;
     case V_VEL: set.vel = (int8_t)clamp(set.vel + d, 0, 3); set_dirty = 1; break;
@@ -13305,9 +13320,13 @@ static void draw_items(const sub_t *sb)
                     if (fl > 0.15f) cv_rect(32 + text_w(&FONT_XS, n) + 6, y + 6, 6, 6, fl > 0.6f ? C_HI : C_AMB);
                 }
             }
-            {
+            if (it == V_COLOR1 || it == V_COLOR2) {
+                uint16_t swatch = UI_ACCENT_COLORS[it == V_COLOR1 ? set.color1 : set.color2];
+                cv_rect(190, y + 1, 44, 20, C_WHITE);
+                cv_rect(191, y + 2, 42, 18, swatch);
+            } else {
                 int32_t w = text_w(&FONT_B, v), x = 234 - w;
-                if (x < 132) {                /* a long value: smaller, and cut if need be */
+                if (x < 132) {
                     clip_text(132, y + 1, 102, &FONT_S, v, hot ? C_WHITE : C_HI);
                 } else {
                     cv_text(x, y, &FONT_B, v, hot ? C_WHITE : C_HI);
@@ -14829,7 +14848,7 @@ static void lights(void)
 
 void app_ui_init(void)
 {
-    theme_apply(set.theme);
+    theme_apply(set.color1, set.color2);
     touch_on(1);
     lcd_fill(0, 0, 240, 240, C_BLACK);
     ui.pend_id = -1;
@@ -15303,7 +15322,7 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "vel"))
         *got = set.vel;
     else if (!strcmp(what, "theme"))
-        *got = set.theme;
+        *got = set.color1;
     else if (!strcmp(what, "dirty"))
         *got = set_dirty;
     else if (!strcmp(what, "build_req"))
