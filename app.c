@@ -8909,7 +8909,7 @@ static struct {
     uint8_t roll_pend;                  /* 1: a style roll waits for PRESET to rest; 2: a seed for ALGO */
     uint32_t roll_t, seed_pend;
     uint8_t glo_pending, seed_entry, seed_count;
-    uint32_t seed_value;
+    uint32_t glo_t, seed_value;
     float fill_dens, fill_rat;
     uint32_t tap_t[4];
     int ntap;
@@ -11713,14 +11713,8 @@ static void buttons_in(uint32_t btn)
             }
             if (song_editor_active)
                 break;
-            if (b == B_GLO && ui.home_t) {
-                ui.home_used = 1;
-                ui.glo_pending = 0;
-                ui.seed_entry = 0;
-                go_page(PG_SETUP);
-                break;
-            }
             if (b == B_GLO && !ui.rec_t && !ui.save_t) {
+                ui.glo_t = now;
                 ui.glo_pending = 1;
                 ui.seed_entry = 0;
                 ui.seed_count = 0;
@@ -11881,11 +11875,14 @@ static void buttons_in(uint32_t btn)
                 scene_cur = 0xFF;
                 int_text((int32_t)ui.seed_value, t + 1);
                 app_say("Seed", t);
+            } else if (ui.glo_t && now - ui.glo_t >= 450u) {
+                go_page(PG_SETUP);
             } else {
                 go_page(PG_PAD);
             }
         }
         ui.glo_pending = 0;
+        ui.glo_t = 0;
         ui.seed_entry = 0;
         ui.seed_count = 0;
         ui.seed_value = 0;
