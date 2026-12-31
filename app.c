@@ -1217,6 +1217,32 @@ APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, f
 #endif
         {
             APP_FAR(synth_process)(&S, mix_l, mix_r, (int)m);
+            {
+                uint16_t held = (uint16_t)(ui.fx_perf_keys & 0x0300u);
+                if (held) {
+                    uint32_t phase, step;
+                    int div = (held & 0x0200u) ? 8 : 4;
+                    float p = S.meter.tau * (float)div;
+                    float bpm = S.clk.bpm > 0.0f ? S.clk.bpm : S.val[P_TEMPO];
+                    static uint8_t stutter_level = 88u;
+                    p -= (float)(uint32_t)p;
+                    phase = (uint32_t)(p * 4294967296.0f);
+                    step = (uint32_t)((float)div * bpm * 405.79812f);
+                    phase -= step * m; /* S.meter.tau is the block end position. */
+                    for (i = 0; i < m; i++) {
+                        float sg;
+                        if (phase & 0x80000000u) {
+                            if (stutter_level) --stutter_level;
+                        } else if (stutter_level < 88u) {
+                            ++stutter_level;
+                        }
+                        sg = (float)stutter_level * 0.011363636f;
+                        mix_l[i] *= sg;
+                        mix_r[i] *= sg;
+                        phase += step;
+                    }
+                }
+            }
             for (i = 0; i < m; i++) {
                 float l, r;
                 gain_now += (gain - gain_now) * 0.004f;
@@ -9014,7 +9040,7 @@ static struct {
     /* Home Perform modes: 0 normal, 1 envelopes, 2 arpeggiator, 3 drums,
      * 4 LFO routes, 5 FX Performance. */
     uint8_t perf_mode, perf_moved;
-    uint16_t fx_perf_keys;           /* FX-screen keys currently held */
+    volatile uint16_t fx_perf_keys;  /* FX-screen keys currently held; audio reads stutter bits */
     uint8_t fx_filter_active;        /* 1 low-pass, 2 high-pass; zero means no override */
     float fx_filter_saved_cut, fx_filter_saved_morph;
     uint32_t perf_flash_t;
@@ -11619,6 +11645,8 @@ static void keys_in(uint32_t keys)
                         ui.fx_perf_keys |= (uint16_t)(1u << pk);
                         perf_key(pk, 1);
                     }
+                    if (fx_index == 8 || fx_index == 9)
+                        ui.fx_perf_keys |= (uint16_t)(1u << fx_index);
                     if (fx_index == 14 || fx_index == 15)
                         fx_perf_special_key((unsigned)fx_index, 1, keys);
                     continue;
@@ -11765,6 +11793,8 @@ static void keys_in(uint32_t keys)
             }
             {
                 int fx_index = fx_perf_key_index(k);
+                if (fx_index == 8 || fx_index == 9)
+                    ui.fx_perf_keys &= (uint16_t)~(1u << fx_index);
                 if (fx_index == 14 || fx_index == 15)
                     fx_perf_special_key((unsigned)fx_index, 0, keys);
             }
