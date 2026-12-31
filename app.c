@@ -13799,11 +13799,11 @@ static int draw_home_anim(void)
             draw_home_sequences(0, 72);
         cv_blit_local_band(0u, 36u);
 
-        cv_begin_local_band(72u, 24u, C_BLACK);
+        cv_begin_local_band(72u, 29u, C_BLACK);
         if (ui.perf_mode == 1u)
-            draw_home_envelope_traces(72, 24);
+            draw_home_envelope_traces(72, 29);
         else
-            draw_home_sequences(72, 24);
+            draw_home_sequences(72, 29);
         cv_blit_local_band(0u, 108u);
     }
 
