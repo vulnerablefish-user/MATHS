@@ -14831,6 +14831,12 @@ static void lights(void)
         }
     } else if (ui.btn >> B_SAVE & 1u || ui.btn >> B_HOME & 1u || ui.page == PG_PATCH) {
         keys |= (uint32_t)(patch_here >> (bank * 16) & 0xFFFFu);   /* the active bank's slots that hold a patch */
+        if (ui.btn >> B_SAVE & 1u) {
+            /* Project slots are distinct from saved patches: show them at mid brightness on SAVE. */
+            for (k = 0u; k < 16u; ++k)
+                if (slot_inventory_get((int)bank * 16 + (int)k) == SLOT_SONG_PROJECT)
+                    midk |= 1u << k;
+        }
     } else {
         for (k = 0; k < NKEYS; k++) {
             int nd = key_to_node(k);
