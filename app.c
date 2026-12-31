@@ -1203,6 +1203,8 @@ static APP_RAM void app_stem_tap(const Synth *s, uint32_t n)
     (void)n;
 #endif
 }
+/* FX Performance stutter key state; written by keys_in(), read by app_out(). */
+static volatile uint8_t fx_stutter_keys;
 APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, float gain)
 {
     uint32_t i, done = 0;
@@ -1222,8 +1224,8 @@ APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, f
                 gain_now += (gain - gain_now) * 0.004f;
                 {
                     static float stutter_gain = 1.0f;
-                    uint32_t k14 = 1u << WK[8], k18 = 1u << WK[9];
-                    int div = (ui.keys & k18) ? 8 : ((ui.keys & k14) ? 4 : 0);
+                    uint8_t held = fx_stutter_keys;
+                    int div = (held & 2u) ? 8 : ((held & 1u) ? 4 : 0);
                     float sg = 1.0f;
                     if (div) {
                         float bpm = S.clk.bpm > 0.0f ? S.clk.bpm : pval(&S, P_TEMPO);
@@ -11639,6 +11641,8 @@ static void keys_in(uint32_t keys)
                         ui.fx_perf_keys |= (uint16_t)(1u << pk);
                         perf_key(pk, 1);
                     }
+                    if (fx_index == 8 || fx_index == 9)
+                        fx_stutter_keys |= (uint8_t)(1u << (fx_index - 8));
                     if (fx_index == 14 || fx_index == 15)
                         fx_perf_special_key((unsigned)fx_index, 1, keys);
                     continue;
@@ -11785,6 +11789,8 @@ static void keys_in(uint32_t keys)
             }
             if (ui.page == PG_HOME && ui.perf_mode == 5u) {
                 int fx_index = fx_perf_key_index(k);
+                if (fx_index == 8 || fx_index == 9)
+                    fx_stutter_keys &= (uint8_t)~(1u << (fx_index - 8));
                 if (fx_index == 14 || fx_index == 15)
                     fx_perf_special_key((unsigned)fx_index, 0, keys);
             }
