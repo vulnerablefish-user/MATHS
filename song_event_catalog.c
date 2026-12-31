@@ -145,9 +145,15 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {50u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_SECTION,
      "Extend / shorten section",
      "Manually extend or shorten the selected section in one-bar steps. Subsequent section boundaries move accordingly; section metadata and events remain unchanged. No phrase or transition restrictions are imposed."},
+    {0u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
+     "", ""}, /* ID 51 reserved; no active event definition. */
     {52u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_STRUCTURAL, SONG_EVENT_BOUNDARY_BLUEPRINT,
      "Split section",
      "Manually split the selected section at a chosen bar. The new section receives its own scene and role; objectives are inherited from the original section. Existing events remain unchanged and are not moved or replaced."},
+    {0u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
+     "", ""}, /* ID 53 reserved; no active event definition. */
+    {0u, SONG_EVENT_FAMILY_G, SONG_EVENT_PARAM_NONE, SONG_EVENT_BOUNDARY_NONE,
+     "", ""}, /* ID 54 reserved; no active event definition. */
     {55u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Change Reach",
      "Change G1 and G2 Reach independently; each controls its layer's spatial influence radius."},
@@ -160,6 +166,9 @@ const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT] =
     {58u, SONG_EVENT_FAMILY_A, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
      "Change Motion L2",
      "Change Layer 2 generator A/B controls using the active Function's names and meanings."},
+    {59u, SONG_EVENT_FAMILY_F, SONG_EVENT_PARAM_PAIR, SONG_EVENT_BOUNDARY_NONE,
+     "Temporary filter",
+     "K3 selects one of five global filter types; K4 sets its cutoff frequency. Both settings are restored when the slot ends."},
 };
 
 const song_event_definition_t *song_event_definition(uint8_t id)

@@ -92,7 +92,8 @@ enum {
     SONG_EVENT_ID_56 = 56, /* Family A: Change Envelope Rate */
     SONG_EVENT_ID_57 = 57, /* Family A: Change Contour */
     SONG_EVENT_ID_58 = 58, /* Family A: Change Motion L2 */
-    SONG_EVENT_CATALOGUE_COUNT = 58
+    SONG_EVENT_ID_59 = 59, /* Family F: Temporary filter type and cutoff */
+    SONG_EVENT_CATALOGUE_COUNT = 59
 };
 
 extern const song_event_definition_t SONG_EVENT_CATALOGUE[SONG_EVENT_CATALOGUE_COUNT];

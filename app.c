@@ -2440,6 +2440,128 @@ static void song_runtime_authored_function_chain_update(
         song_runtime_authored_executor_release(chain);
 }
 
+/* Event 59: temporary global filter type and cutoff. Both parameters are
+ * captured together, applied immediately, and restored when the slot ends.
+ * K3 selects one of the five existing filter morph regions; K4 is logarithmic
+ * cutoff position over the DSP's 60..18000 Hz range. */
+static void song_runtime_authored_temporary_filter_update(
+    const song_event_player_result_t *event_result,
+    const song_clock_snapshot_t *clock, uint8_t allow_start)
+{
+    unsigned i, count;
+    if (!clock)
+        return;
+
+    /* Retire only Event 59 slots. A completed event restores both captured
+     * values; failed restore commands retain ownership for the next update. */
+    for (i = 0u; i < SONG_AUTHORED_EXECUTOR_CAPACITY; ++i) {
+        song_authored_executor_slot_t *slot = &song_runtime_authored_executor_pool[i];
+        uint8_t state;
+        unsigned target;
+        if (!slot->active || slot->event_id != SONG_EVENT_ID_59)
+            continue;
+        if (slot->project_generation != song_runtime_generation ||
+            slot->discontinuity != clock->discontinuity) {
+            song_runtime_authored_executor_release(slot);
+            continue;
+        }
+        state = (allow_start && clock->transport && song_runtime_playback) ?
+            song_event_player_state(&song_runtime_event_player, slot->event_index) :
+            SONG_EVENT_PLAYER_IDLE;
+        if (state == SONG_EVENT_PLAYER_ACTIVE)
+            continue;
+        for (target = 0u; target < 2u; ++target) {
+            uint8_t bit = (uint8_t)(1u << target);
+            unsigned param = slot->target_param[target];
+            float restore_value = slot->value[target * 3u];
+            if (!(slot->owns_mask & bit))
+                continue;
+            if ((restore_value - S.target[param] > 0.0015f) ||
+                (S.target[param] - restore_value > 0.0015f)) {
+                if (!cmd(C_PARAM, 0u, param, restore_value, 0u))
+                    continue;
+                S.target[param] = restore_value;
+            }
+            slot->owns_mask &= (uint8_t)~bit;
+        }
+        if (!slot->owns_mask)
+            song_runtime_authored_executor_release(slot);
+    }
+
+    if (!allow_start || !clock->transport || !song_runtime_playback ||
+        !event_result || !event_result->started ||
+        !song_runtime_gesture_pool_all_idle() ||
+        song_scheduler_pool_pending_count(&song_runtime_scheduler_pool))
+        return;
+
+    count = event_result->started;
+    if (count > SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY)
+        count = SONG_EVENT_PLAYER_MAX_STARTS_PER_OPPORTUNITY;
+    for (i = 0u; i < count; ++i) {
+        unsigned index = event_result->started_indices[i];
+        const song_project_event_t *event;
+        const song_event_definition_t *definition;
+        song_authored_executor_slot_t *slot;
+        float morph_target, cutoff_target;
+        if (index >= SONG_PROJECT_MAX_EVENTS)
+            continue;
+        event = &song_project_work.events[index];
+        if (event->type != SONG_EVENT_ID_59 || event->position >= 16u ||
+            event->param_a > 4u || event->param_b > 127u ||
+            (event->flags & (uint8_t)~SONG_PROJECT_EVENT_FLAGS_MASK) != 0u ||
+            (event->flags & SONG_PROJECT_EVENT_FLAG_DISABLED) ||
+            song_event_player_state(&song_runtime_event_player, index) !=
+                SONG_EVENT_PLAYER_ACTIVE ||
+            song_runtime_authored_executor_find(song_runtime_authored_executor_pool,
+                                                index, SONG_EVENT_ID_59))
+            continue;
+        definition = song_event_definition(event->type);
+        if (!definition || definition->parameter_model != SONG_EVENT_PARAM_PAIR ||
+            definition->boundary != SONG_EVENT_BOUNDARY_NONE)
+            continue;
+        if (song_runtime_has_param(P_FLT_MORPH) ||
+            song_runtime_authored_executor_has_param(P_FLT_MORPH) ||
+            song_runtime_has_param(P_FLT_CUT) ||
+            song_runtime_authored_executor_has_param(P_FLT_CUT))
+            continue;
+        slot = song_runtime_authored_executor_alloc(song_runtime_authored_executor_pool,
+                                                    index, SONG_EVENT_ID_59);
+        if (!slot)
+            continue;
+        morph_target = event->param_a == 0u ? 0.0f :
+                       event->param_a == 1u ? 0.28f :
+                       event->param_a == 2u ? 0.50f :
+                       event->param_a == 3u ? 0.72f : 1.0f;
+        cutoff_target = (float)event->param_b * (1.0f / 127.0f);
+        slot->target_count = 2u;
+        slot->target_param[0] = (uint8_t)P_FLT_MORPH;
+        slot->target_param[1] = (uint8_t)P_FLT_CUT;
+        slot->owns_mask = 3u;
+        slot->project_generation = song_runtime_generation;
+        slot->discontinuity = clock->discontinuity;
+        slot->value[0] = fm_clampf(S.target[P_FLT_MORPH], 0.0f, 1.0f);
+        slot->value[1] = morph_target;
+        slot->value[2] = slot->value[0];
+        slot->value[3] = fm_clampf(S.target[P_FLT_CUT], 0.0f, 1.0f);
+        slot->value[4] = cutoff_target;
+        slot->value[5] = slot->value[3];
+        if (cmd(C_PARAM, 0u, P_FLT_MORPH, morph_target, 0u)) {
+            S.target[P_FLT_MORPH] = morph_target;
+            slot->value[2] = morph_target;
+        } else {
+            slot->owns_mask &= (uint8_t)~1u;
+        }
+        if (cmd(C_PARAM, 0u, P_FLT_CUT, cutoff_target, 0u)) {
+            S.target[P_FLT_CUT] = cutoff_target;
+            slot->value[5] = cutoff_target;
+        } else {
+            slot->owns_mask &= (uint8_t)~2u;
+        }
+        if (!slot->owns_mask)
+            song_runtime_authored_executor_release(slot);
+    }
+}
+
 /* Stage 12D-3: Event 42 Filter sweep, now hosted by the shared executor pool.
  * The event player remains authoritative for lifecycle. Pool saturation refuses
  * a new start without disturbing any currently active executor. */
@@ -7608,6 +7730,7 @@ static void song_runtime_director_tick(void)
             clock.discontinuity, 0u, &event_result);
         song_runtime_authored_function_chain_update(&event_result, &clock, 0u);
         song_runtime_authored_filter_update(&event_result, &clock, 0u, 0u, 0u);
+        song_runtime_authored_temporary_filter_update(&event_result, &clock, 0u);
         song_runtime_authored_prominence_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_distribution_update(&event_result, &clock, 0u, 0u);
         song_runtime_authored_layer_fade_update(&event_result, &clock, 0u, 0u);
@@ -7656,6 +7779,7 @@ static void song_runtime_director_tick(void)
                 clock.discontinuity, 0u, &event_result);
             song_runtime_authored_function_chain_update(&event_result, &clock, 0u);
             song_runtime_authored_filter_update(&event_result, &clock, local_bar, 0u, 0u);
+            song_runtime_authored_temporary_filter_update(&event_result, &clock, 0u);
             song_runtime_authored_prominence_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_distribution_update(&event_result, &clock, local_bar, 0u);
             song_runtime_authored_layer_fade_update(&event_result, &clock, local_bar, 0u);
@@ -7733,6 +7857,7 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_function_chain_update(&event_result, &clock, 1u);
         song_runtime_authored_filter_update(&event_result, &clock, local_bar,
                                              (uint8_t)event_position, 1u);
+        song_runtime_authored_temporary_filter_update(&event_result, &clock, 1u);
         song_runtime_authored_prominence_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_distribution_update(&event_result, &clock, local_bar, 1u);
         song_runtime_authored_layer_fade_update(&event_result, &clock, local_bar, 1u);
@@ -12328,6 +12453,7 @@ static const song_editor_param_info_t song_editor_param_info[] = {
     {38u, "Motion", "Transition", 127u, 1u },
     {40u, "Family", "Destination", 4u, 20u },
     {42u, "Cutoff target", "Sweep range", 127u, 127u },
+    { 59u, "Filter type", "Cutoff Hz", 4u, 127u},
     {43u, "Delay send", "Delay time", 127u, 127u },
     {44u, "Reverb send", "Decay", 127u, 127u },
     {45u, "Sustain", "Tone", 127u, 127u },
@@ -12345,7 +12471,16 @@ static const song_editor_param_info_t *song_editor_get_param_info(uint8_t id)
 static void song_editor_param_value_text(uint8_t event_id, int parameter_b,
                                          unsigned value, unsigned auxiliary, char *out)
 {
-    if (event_id == 46u && !parameter_b) {
+    if (event_id == 59u && !parameter_b) {
+        static const char *const types[5] = {
+            "Low-pass", "LP > band", "Band-pass", "Band > HP", "High-pass"
+        };
+        text_cpy(out, types[value < 5u ? value : 0u], 32u);
+    } else if (event_id == 59u && parameter_b) {
+        float hz = 60.0f * fexp2(((float)value / 127.0f) * flog2(300.0f));
+        int_text((int)(hz + 0.5f), out);
+        text_cat(out, " Hz");
+    } else if (event_id == 46u && !parameter_b) {
         text_cpy(out, value ? "On" : "Off", 32u);
     } else if (event_id == 16u && !parameter_b) {
         text_cpy(out, phrase_name((int)value), 32u);
