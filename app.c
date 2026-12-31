@@ -1203,8 +1203,6 @@ static APP_RAM void app_stem_tap(const Synth *s, uint32_t n)
     (void)n;
 #endif
 }
-/* FX Performance stutter key state; written by keys_in(), read by app_out(). */
-static volatile uint8_t fx_stutter_keys;
 APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, float gain)
 {
     uint32_t i, done = 0;
@@ -1219,44 +1217,15 @@ APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, f
 #endif
         {
             APP_FAR(synth_process)(&S, mix_l, mix_r, (int)m);
-            {
-                static float stutter_gain = 1.0f;
-                uint8_t held = fx_stutter_keys;
-                int div = (held & 2u) ? 8 : ((held & 1u) ? 4 : 0);
-                float phase = 0.0f, phase_step = 0.0f;
-                float ramp = 0.0f, ramp_inv = 0.0f;
-                if (div) {
-                    float bpm = S.clk.bpm > 0.0f ? S.clk.bpm : S.val[P_TEMPO];
-                    phase = S.meter.tau * (float)div;
-                    phase -= (float)(int)phase;
-                    phase_step = (float)div * bpm / 10584000.0f;
-                    ramp = 0.002f * (float)div * bpm / 240.0f;
-                    ramp_inv = ramp > 0.0f ? 1.0f / ramp : 0.0f;
-                }
-                for (i = 0; i < m; i++) {
-                    float l, r;
-                    float sg = 1.0f;
-                    gain_now += (gain - gain_now) * 0.004f;
-                    if (div) {
-                        if (phase < ramp)
-                            sg = phase * ramp_inv;
-                        else if (phase < 0.5f - ramp)
-                            sg = 1.0f;
-                        else if (phase < 0.5f)
-                            sg = (0.5f - phase) * ramp_inv;
-                        else
-                            sg = 0.0f;
-                        phase += phase_step;
-                        if (phase >= 1.0f) phase -= 1.0f;
-                    }
-                    stutter_gain += (sg - stutter_gain) * 0.12f;
-                    l = mix_l[i] * gain_now * stutter_gain;
-                    r = mix_r[i] * gain_now * stutter_gain;
-                    l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
-                    r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
-                    lr[2u * (done + i)] = (int32_t)l;
-                    lr[2u * (done + i) + 1u] = (int32_t)r;
-                }
+            for (i = 0; i < m; i++) {
+                float l, r;
+                gain_now += (gain - gain_now) * 0.004f;
+                l = mix_l[i] * gain_now;
+                r = mix_r[i] * gain_now;
+                l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
+                r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
+                lr[2u * (done + i)] = (int32_t)l;
+                lr[2u * (done + i) + 1u] = (int32_t)r;
             }
         }
         done += m;
@@ -11650,8 +11619,6 @@ static void keys_in(uint32_t keys)
                         ui.fx_perf_keys |= (uint16_t)(1u << pk);
                         perf_key(pk, 1);
                     }
-                    if (fx_index == 8 || fx_index == 9)
-                        fx_stutter_keys |= (uint8_t)(1u << (fx_index - 8));
                     if (fx_index == 14 || fx_index == 15)
                         fx_perf_special_key((unsigned)fx_index, 1, keys);
                     continue;
@@ -11798,10 +11765,6 @@ static void keys_in(uint32_t keys)
             }
             {
                 int fx_index = fx_perf_key_index(k);
-                /* Momentary FX keys must release even if navigation changed
-                   after key-down and before this key-up was received. */
-                if (fx_index == 8 || fx_index == 9)
-                    fx_stutter_keys &= (uint8_t)~(1u << (fx_index - 8));
                 if (fx_index == 14 || fx_index == 15)
                     fx_perf_special_key((unsigned)fx_index, 0, keys);
             }
