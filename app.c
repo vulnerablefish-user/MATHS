@@ -2467,7 +2467,7 @@ static void song_runtime_authored_temporary_filter_update(
         }
         state = (allow_start && clock->transport && song_runtime_playback) ?
             song_event_player_state(&song_runtime_event_player, slot->event_index) :
-            SONG_EVENT_PLAYER_IDLE;
+            SONG_EVENT_PLAYER_CANCELLED;
         if (state == SONG_EVENT_PLAYER_ACTIVE)
             continue;
         for (target = 0u; target < 2u; ++target) {
