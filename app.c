@@ -11405,12 +11405,16 @@ static void perf_key(int pk, int down)
     }
 }
 
-static int perf_key_of(uint32_t k)       /* key k's performance role (white keys, left to right), PK_NONE if none */
+static int perf_key_of(uint32_t k)       /* the eight PLAY-held performance keys */
 {
+    static const uint8_t PLAY_PK[8] = {
+        PK_S1, PK_S2, PK_S3, PK_S4,
+        PK_TAP, PK_DKEYS, PK_PANIC, PK_UNDO
+    };
     int i;
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < 8; i++)
         if (WK[i] == k)
-            return i < PK_NONE ? i : PK_NONE;
+            return PLAY_PK[i];
     return PK_NONE;
 }
 
@@ -14369,24 +14373,27 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
     }
 }
 
-static void draw_perf_map(void)          /* PLAY held: what each white key does, in key order */
+static void draw_perf_map(void)          /* PLAY held: the eight retained performance keys */
 {
+    static const uint8_t PLAY_PK[8] = {
+        PK_S1, PK_S2, PK_S3, PK_S4,
+        PK_TAP, PK_DKEYS, PK_PANIC, PK_UNDO
+    };
     int i;
     for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
         cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
 
-        for (i = 0; i < PK_NONE; i++) {
+        for (i = 0; i < 8; i++) {
+            int pk = PLAY_PK[i];
             int32_t x = 2 + (i % 4) * 60, y = (i / 4) * 36;
-            int on = perf_key_active(i);
-            int mute = i == PK_MBANK || i == PK_MPAD || i == PK_MSEQ || i == PK_MDRUM;
+            int on = perf_key_active(pk);
             char k[4];
             cv_rect(x, y, 56, 33, on ? C_HI : C_LINE);
             int_text(i + 1, k);
             cv_text(x + 4, y + 2, &FONT_T, k, on ? C_BLACK : C_DIM);
-            clip_text(x + 4, y + 14, 50, &FONT_XS, PK_N[i], on ? C_BLACK : C_WHITE);
-            if (mute)
-                rtext(x + 52, y + 2, &FONT_T, "MUTE", on ? C_BLACK : C_DIM);
-            if (i >= PK_S1 && i <= PK_S4 && (scene_set >> (i - PK_S1) & 1u))
+            clip_text(x + 4, y + 14, 50, &FONT_XS, PK_N[pk], on ? C_BLACK : C_WHITE);
+            if (pk >= PK_S1 && pk <= PK_S4 &&
+                (scene_set >> (pk - PK_S1) & 1u))
                 rtext(x + 52, y + 2, &FONT_T, "SET", on ? C_BLACK : C_HI);
         }
 
