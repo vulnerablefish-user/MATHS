@@ -1653,6 +1653,12 @@ static uint8_t slot_inventory_get(int slot)
 typedef char slot_inventory_scratch_fits[
     sizeof(pbuf) >= SONG_PROJECT_MAX_SIZE ? 1 : -1];
 static uint8_t slot_inventory_pending;
+/* SAVE-page deletion is deliberately two-step: hold OCT- to arm, choose a slot,
+ * then confirm with OCT+ or cancel with HOME. */
+static uint8_t delete_mode;
+static uint8_t delete_prompt;
+static int8_t delete_slot = -1;
+static uint32_t delete_hold_t;
 
 static uint8_t slot_inventory_classify(int slot)
 {
@@ -10909,6 +10915,54 @@ static void patch_load(int slot)
     app_say("Patch loaded", t);
 }
 
+/* Delete only recognised Patch/Project records. The pooled store treats a
+ * zero-length save as an erase of every copy belonging to that object. */
+static void save_page_delete_slot(int slot)
+{
+    uint8_t type;
+    int rc;
+    char name[8], title[24];
+
+    if (slot < 0 || slot >= (int)N_PATCH)
+        return;
+    if (backup_hold || pbuf_busy) {
+        app_say("Delete busy", backup_hold ? "backup in progress" : "storage in use");
+        return;
+    }
+    type = slot_inventory_classify(slot);
+    slot_inventory_set(slot, type);
+    if (type == SLOT_EMPTY) {
+        app_say("Empty slot", "nothing to delete");
+        return;
+    }
+    if (type != SLOT_PATCH && type != SLOT_SONG_PROJECT) {
+        app_say("Unknown data", "delete refused");
+        return;
+    }
+    if (selected_project == slot) {
+        if (!song_runtime_disarm()) {
+            app_say("Project busy", "delete refused");
+            return;
+        }
+        selected_project = -1;
+        selected_project_source_slot = 0xFFu;
+        playback_mode = PLAY_MODE_PATCH;
+    }
+    rc = plat_store_save(patch_obj(slot), (const void *)0, 0u);
+    if (rc != 0) {
+        app_say("Delete failed", "storage refused");
+        return;
+    }
+    slot_inventory_set(slot, SLOT_EMPTY);
+    patch_here &= ~(1ull << (unsigned)slot);
+    slot_name(slot, name);
+    title[0] = 0;
+    text_cat(title, type == SLOT_SONG_PROJECT ? "Project " : "Patch ");
+    text_cat(title, name);
+    app_say(title, "Deleted");
+    ui.redraw = 1u;
+}
+
 static void undo_snapshot(void)
 {
     fill_patch(&undo_buf);
@@ -11381,6 +11435,29 @@ static void keys_in(uint32_t keys)
             }
             if (ui.seed_entry)
                 continue;                           /* ignore every further key until GLO is released */
+            if (delete_mode) {
+                if (!delete_prompt && ui.page == PG_PATCH && k < 16u) {
+                    uint8_t type;
+                    char name[8], title[24];
+                    delete_slot = (int8_t)(bank * 16 + (int)k);
+                    type = slot_inventory_classify((int)delete_slot);
+                    slot_inventory_set((int)delete_slot, type);
+                    if (type == SLOT_PATCH || type == SLOT_SONG_PROJECT) {
+                        slot_name((int)delete_slot, name);
+                        title[0] = 0;
+                        text_cat(title, type == SLOT_SONG_PROJECT ? "Delete Project " : "Delete Patch ");
+                        text_cat(title, name);
+                        delete_prompt = 1u;
+                        app_say(title, "OCT+ delete / HOME cancel");
+                    } else if (type == SLOT_EMPTY) {
+                        app_say("Empty slot", "choose another slot");
+                    } else {
+                        app_say("Unknown data", "delete protected");
+                    }
+                    ui.redraw = 1u;
+                }
+                continue;
+            }
             if (lfo_overlay_shown()) {
                 int route;
                 for (route = 0; route < 8; route++)
@@ -11667,7 +11744,14 @@ static void buttons_in(uint32_t btn)
             ui.play_t = now; ui.play_used = 0; ui.redraw = 1;
             break;
         case B_OCTDN: case B_OCTUP:
+            if (delete_mode) break;
             if (ui.sel_oct_combo || ui.oct_combo) break;
+            if (b == B_OCTDN && ui.page == PG_PATCH && !song_editor_active &&
+                !(btn & ((1u << B_OCTUP) | (1u << B_SAVE)))) {
+                delete_hold_t = now;
+                ui.oct_pending = 0u;
+                break;
+            }
             if ((ui.save_t || (btn & (1u << B_SAVE))) && !song_editor_active) {
                 ui.save_used = 1;
                 if (b == B_OCTUP) keep_settings();
@@ -11783,6 +11867,16 @@ static void buttons_in(uint32_t btn)
             break;
         }
     }
+    if (!delete_mode && delete_hold_t && ui.page == PG_PATCH &&
+        (btn & (1u << B_OCTDN)) && !(btn & (1u << B_OCTUP)) &&
+        (uint32_t)(now - delete_hold_t) >= 700u) {
+        delete_mode = 1u;
+        delete_prompt = 0u;
+        delete_slot = -1;
+        ui.oct_pending = 0u;
+        ui.redraw = 1u;
+        app_say("Delete mode", "Choose a slot");
+    }
     /* Map retains its original held-LFO route overlay. */
     if (ui.map_view && ui.lfo_t && (down & ~(1u << B_LFO))) {
         ui.lfo_t = 0;
@@ -11812,7 +11906,13 @@ static void buttons_in(uint32_t btn)
         ui.rec_t = 0;
     }
     if (up >> B_HOME & 1u) {                         /* HOME: Map -> Perform -> Setup -> Map */
-        if (song_editor_active && song_editor_home_chord_latched) {
+        if (delete_mode) {
+            delete_mode = 0u;
+            delete_prompt = 0u;
+            delete_slot = -1;
+            app_say("Patches", "Delete cancelled");
+            ui.redraw = 1u;
+        } else if (song_editor_active && song_editor_home_chord_latched) {
             song_editor_home_chord_latched = 0u;
         } else if (song_editor_active) {
             if (song_editor_prompt) {
@@ -11954,6 +12054,17 @@ static void buttons_in(uint32_t btn)
         ui.play_t = 0;
         ui.redraw = 1;
     }
+    if (delete_mode && (up & (1u << B_OCTUP))) {
+        if (delete_prompt && delete_slot >= 0)
+            save_page_delete_slot((int)delete_slot);
+        delete_mode = 0u;
+        delete_prompt = 0u;
+        delete_slot = -1;
+        ui.oct_pending = 0u;
+        ui.redraw = 1u;
+    }
+    if (up & (1u << B_OCTDN))
+        delete_hold_t = 0u;
     /* SEL+OCT completes on OCT release; SEL may already have been released. */
     if (ui.sel_oct_combo && (up & oct_mask)) {
         int pending = ui.oct_pending;
@@ -11965,7 +12076,7 @@ static void buttons_in(uint32_t btn)
     /* A pair ends on the first release, but stays latched until both are up. */
     else if (ui.oct_combo && (up & oct_mask)) {
         if (!(btn & oct_mask)) ui.oct_combo = 0;
-    } else if (!ui.oct_combo && (up & oct_mask) && ui.oct_pending) {
+    } else if (!delete_mode && !ui.oct_combo && (up & oct_mask) && ui.oct_pending) {
         int pending = ui.oct_pending;
         ui.oct_pending = 0;
         if ((ui.save_t || (btn & (1u << B_SAVE))) && !song_editor_active) {
