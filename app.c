@@ -9011,8 +9011,10 @@ static struct {
     uint32_t rec_t, home_t, save_t, play_t, rec_tap;   /* rec_tap: a REC tap waiting to see if a second follows */
     uint8_t rec_used, home_used, save_used, play_used;
     uint8_t sel_pending, sel_used;
-    /* Home Perform modes: 0 normal, 1 envelopes, 2 arpeggiator, 3 drums, 4 LFO routes. */
+    /* Home Perform modes: 0 normal, 1 envelopes, 2 arpeggiator, 3 drums,
+     * 4 LFO routes, 5 FX Performance. */
     uint8_t perf_mode, perf_moved;
+    uint16_t fx_perf_keys;           /* FX-screen keys currently held */
     uint32_t perf_flash_t;
     /* Map retains its existing LFO-held overlay gesture. */
     uint32_t lfo_t;
@@ -11418,6 +11420,25 @@ static int perf_key_of(uint32_t k)       /* the eight PLAY-held performance keys
     return PK_NONE;
 }
 
+static int fx_perf_key_index(uint32_t k)
+{
+    int i;
+    for (i = 0; i < 16; ++i)
+        if (WK[i] == k)
+            return i;
+    return -1;
+}
+
+static int fx_perf_key_of(uint32_t k)
+{
+    static const uint8_t FX_PK[8] = {
+        PK_MBANK, PK_MPAD, PK_MDRUM, PK_MSEQ,
+        PK_FILL, PK_LATCH, PK_FREEZE, PK_LOCK
+    };
+    int i = fx_perf_key_index(k);
+    return i >= 0 && i < 8 ? FX_PK[i] : PK_NONE;
+}
+
 static int perf_key_active(int pk)
 {
     if (pk >= PK_MBANK && pk <= PK_MPAD)
@@ -11540,6 +11561,17 @@ static void keys_in(uint32_t keys)
                     ui.play_perf_keys |= (uint16_t)(1u << pk);
                 perf_key(pk, 1);
                 continue;
+            }
+            if (ui.page == PG_HOME && ui.perf_mode == 5u) {
+                int fx_index = fx_perf_key_index(k);
+                if (fx_index >= 0) {
+                    int pk = fx_perf_key_of(k);
+                    if (pk < PK_NONE) {
+                        ui.fx_perf_keys |= (uint16_t)(1u << pk);
+                        perf_key(pk, 1);
+                    }
+                    continue;
+                }
             }
             /* The editor owns ordinary key-downs: white keys toggle slots; all other keys are ignored. */
             if (song_editor_active) {
@@ -11680,6 +11712,15 @@ static void keys_in(uint32_t keys)
                      (ui.scene_down_mask & (1u << (pk - PK_S1)))))
                     perf_key(pk, 0);
             }
+            if (ui.fx_perf_keys) {
+                int fxpk = fx_perf_key_of(k);
+                if (fxpk < PK_NONE &&
+                    (ui.fx_perf_keys & (uint16_t)(1u << fxpk))) {
+                    ui.fx_perf_keys &= (uint16_t)~(1u << fxpk);
+                    if (fxpk == PK_FILL || fxpk == PK_LOCK)
+                        perf_key(fxpk, 0);
+                }
+            }
             if (key_node[k] >= 0 && !(latched & bit)) {
                 if (key_layer[k] && key_layer[k] != 4u)
                     cmd(C_KEY_NOTE, 0, (uint32_t)key_node[k], 0.0f, key_layer[k]);
@@ -11797,7 +11838,8 @@ static void home_perf_mode(uint8_t mode)
     if (mode == 1u) home_env_clear = 1;
     ui.redraw = 1;
     app_say(mode == 1u ? "Envelopes" : mode == 2u ? "Arpeggiator" :
-            mode == 3u ? "Drum patterns" : "Modulation", "");
+            mode == 3u ? "Drum patterns" : mode == 4u ? "Modulation" :
+            "FX Performance", "");
 }
 
 static void song_editor_sync_cursor(void);
@@ -11937,9 +11979,11 @@ static void buttons_in(uint32_t btn)
             }
             if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
                 !(btn & (1u << B_SAVE)) && b == B_FX) {
-                /* FX returns to an already loaded Song Project.  This is a
-                 * view change only: preserve the in-memory project, editor
-                 * page/cursor, and any running project transport. */
+                home_perf_mode(5u);
+                break;
+            }
+            if (ui.page == PG_HOME && !ui.map_view && !ui.rec_t && !ui.save_t &&
+                !(btn & (1u << B_SAVE)) && b == B_EDIT) {
                 if (selected_project >= 0 && selected_project < (int)N_PATCH &&
                     slot_inventory_get((int)selected_project) == SLOT_SONG_PROJECT) {
                     song_editor_active = 1u;
@@ -14373,6 +14417,36 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
     }
 }
 
+static void draw_fx_perf_map(void)
+{
+    static const char *const FX_N[16] = {
+        "Mute Layer 1", "Mute Layer 2", "Mute Drums", "Mute Generators",
+        "Fill", "Latch", "Freeze", "Lock",
+        "Stutter 1/4", "Stutter 1/8", "", "",
+        "", "", "Low pass", "Hi pass"
+    };
+    static const uint8_t FX_PK[8] = {
+        PK_MBANK, PK_MPAD, PK_MDRUM, PK_MSEQ,
+        PK_FILL, PK_LATCH, PK_FREEZE, PK_LOCK
+    };
+    int i;
+    for (int32_t band_ = 0; band_ < 144; band_ += SMALL_BAND) {
+        cv_begin_local_band((uint32_t)band_, SMALL_BAND, C_BLACK);
+        for (i = 0; i < 16; ++i) {
+            int32_t x = 2 + (i % 4) * 60, y = (i / 4) * 36;
+            int on = i < 8 ? perf_key_active(FX_PK[i]) : 0;
+            char k[4];
+            cv_rect(x, y, 56, 33, on ? C_HI : C_LINE);
+            int_text(i + 1, k);
+            cv_text(x + 4, y + 2, &FONT_T, k, on ? C_BLACK : C_DIM);
+            if (FX_N[i][0])
+                clip_text(x + 4, y + 14, 50, &FONT_XS, FX_N[i],
+                          on ? C_BLACK : C_WHITE);
+        }
+        cv_blit_local_band(0, (uint32_t)(36 + band_));
+    }
+}
+
 static void draw_perf_map(void)          /* PLAY held: the eight retained performance keys */
 {
     static const uint8_t PLAY_PK[8] = {
@@ -14985,6 +15059,8 @@ static void draw_main(void)
 {
     if (perf_map_shown())
         draw_perf_map();
+    else if (ui.page == PG_HOME && ui.perf_mode == 5u)
+        draw_fx_perf_map();
     else if (song_editor_active)
         draw_song_editor_main();
     else if (lfo_overlay_shown() && !ui.map_view)
