@@ -13735,7 +13735,7 @@ static void draw_home_envelope_traces(int32_t top, int32_t height)
 
 static void draw_home_sequences(int32_t top, int32_t height)
 {
-    static const int32_t ROW_Y[4] = { 12, 34, 62, 84 };
+    static const int32_t ROW_Y[4] = { 12, 34, 54, 76 };
     uint32_t now = plat_ms();
     int l, row, i;
     for (l = 0; l < NUM_LAYERS; l++) {
