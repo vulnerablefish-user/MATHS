@@ -1232,28 +1232,34 @@ APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, f
                     step = (uint32_t)((float)div * bpm * 405.79812f);
                     phase -= step * m; /* S.meter.tau is the block end position. */
                     for (i = 0; i < m; i++) {
-                        float sg;
+                        float l, r, sg;
                         if (phase & 0x80000000u) {
                             if (stutter_level) --stutter_level;
                         } else if (stutter_level < 88u) {
                             ++stutter_level;
                         }
                         sg = (float)stutter_level * 0.011363636f;
-                        mix_l[i] *= sg;
-                        mix_r[i] *= sg;
+                        gain_now += (gain - gain_now) * 0.004f;
+                        l = mix_l[i] * (gain_now * sg);
+                        r = mix_r[i] * (gain_now * sg);
+                        l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
+                        r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
+                        lr[2u * (done + i)] = (int32_t)l;
+                        lr[2u * (done + i) + 1u] = (int32_t)r;
                         phase += step;
                     }
+                } else {
+                    for (i = 0; i < m; i++) {
+                        float l, r;
+                        gain_now += (gain - gain_now) * 0.004f;
+                        l = mix_l[i] * gain_now;
+                        r = mix_r[i] * gain_now;
+                        l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
+                        r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
+                        lr[2u * (done + i)] = (int32_t)l;
+                        lr[2u * (done + i) + 1u] = (int32_t)r;
+                    }
                 }
-            }
-            for (i = 0; i < m; i++) {
-                float l, r;
-                gain_now += (gain - gain_now) * 0.004f;
-                l = mix_l[i] * gain_now;
-                r = mix_r[i] * gain_now;
-                l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
-                r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
-                lr[2u * (done + i)] = (int32_t)l;
-                lr[2u * (done + i) + 1u] = (int32_t)r;
             }
         }
         done += m;
