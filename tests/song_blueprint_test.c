@@ -101,7 +101,10 @@ static void test_event_record_validation(void)
     p.events[0].position = 0u;
     p.events[0].duration = 16u;
     assert(song_blueprint_validate(&p));
+    /* Event 59 is now a valid catalogue entry; an unknown ID must still fail. */
     p.events[0].type = 59u;
+    assert(song_blueprint_validate(&p));
+    p.events[0].type = 60u;
     assert(!song_blueprint_validate(&p));
     p.events[0].type = 1u; p.events[0].position = 16u;
     assert(!song_blueprint_validate(&p));
