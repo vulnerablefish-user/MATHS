@@ -1203,8 +1203,6 @@ static APP_RAM void app_stem_tap(const Synth *s, uint32_t n)
     (void)n;
 #endif
 }
-static volatile uint16_t fx_stutter_keys; /* FX stutter keys; read by audio output */
-
 APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, float gain)
 {
     uint32_t i, done = 0;
@@ -1219,47 +1217,15 @@ APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, f
 #endif
         {
             APP_FAR(synth_process)(&S, mix_l, mix_r, (int)m);
-            {
-                uint16_t held = (uint16_t)(fx_stutter_keys & 0x0300u);
-                if (held) {
-                    uint32_t phase, step;
-                    int div = (held & 0x0200u) ? 8 : 4;
-                    float p = S.meter.tau * (float)div;
-                    float bpm = S.clk.bpm > 0.0f ? S.clk.bpm : S.val[P_TEMPO];
-                    static uint8_t stutter_level = 88u;
-                    p -= (float)(uint32_t)p;
-                    phase = (uint32_t)(p * 4294967296.0f);
-                    step = (uint32_t)((float)div * bpm * 405.79812f);
-                    phase -= step * m; /* S.meter.tau is the block end position. */
-                    for (i = 0; i < m; i++) {
-                        float l, r, sg;
-                        if (phase & 0x80000000u) {
-                            if (stutter_level) --stutter_level;
-                        } else if (stutter_level < 88u) {
-                            ++stutter_level;
-                        }
-                        sg = (float)stutter_level * 0.011363636f;
-                        gain_now += (gain - gain_now) * 0.004f;
-                        l = mix_l[i] * (gain_now * sg);
-                        r = mix_r[i] * (gain_now * sg);
-                        l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
-                        r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
-                        lr[2u * (done + i)] = (int32_t)l;
-                        lr[2u * (done + i) + 1u] = (int32_t)r;
-                        phase += step;
-                    }
-                } else {
-                    for (i = 0; i < m; i++) {
-                        float l, r;
-                        gain_now += (gain - gain_now) * 0.004f;
-                        l = mix_l[i] * gain_now;
-                        r = mix_r[i] * gain_now;
-                        l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
-                        r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
-                        lr[2u * (done + i)] = (int32_t)l;
-                        lr[2u * (done + i) + 1u] = (int32_t)r;
-                    }
-                }
+            for (i = 0; i < m; i++) {
+                float l, r;
+                gain_now += (gain - gain_now) * 0.004f;
+                l = mix_l[i] * gain_now;
+                r = mix_r[i] * gain_now;
+                l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
+                r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
+                lr[2u * (done + i)] = (int32_t)l;
+                lr[2u * (done + i) + 1u] = (int32_t)r;
             }
         }
         done += m;
@@ -11653,8 +11619,6 @@ static void keys_in(uint32_t keys)
                         ui.fx_perf_keys |= (uint16_t)(1u << pk);
                         perf_key(pk, 1);
                     }
-                    if (fx_index == 8 || fx_index == 9)
-                        fx_stutter_keys |= (uint16_t)(1u << fx_index);
                     if (fx_index == 14 || fx_index == 15)
                         fx_perf_special_key((unsigned)fx_index, 1, keys);
                     continue;
@@ -11801,8 +11765,6 @@ static void keys_in(uint32_t keys)
             }
             {
                 int fx_index = fx_perf_key_index(k);
-                if (fx_index == 8 || fx_index == 9)
-                    fx_stutter_keys &= (uint16_t)~(1u << fx_index);
                 if (fx_index == 14 || fx_index == 15)
                     fx_perf_special_key((unsigned)fx_index, 0, keys);
             }
@@ -14516,7 +14478,7 @@ static void draw_fx_perf_map(void)
     static const char *const FX_N[16] = {
         "Mute Layer 1", "Mute Layer 2", "Mute Drums", "Mute Generators",
         "Fill", "Latch", "Freeze", "Lock",
-        "Stutter 1/4", "Stutter 1/8", "", "",
+        "", "", "", "",
         "", "", "Low pass", "Hi pass"
     };
     static const uint8_t FX_PK[8] = {
