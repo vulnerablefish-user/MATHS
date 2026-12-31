@@ -1220,8 +1220,28 @@ APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, f
             for (i = 0; i < m; i++) {
                 float l, r;
                 gain_now += (gain - gain_now) * 0.004f;
-                l = mix_l[i] * gain_now;
-                r = mix_r[i] * gain_now;
+                {
+                    static float stutter_gain = 1.0f;
+                    uint32_t k14 = 1u << WK[8], k18 = 1u << WK[9];
+                    int div = (ui.keys & k18) ? 8 : ((ui.keys & k14) ? 4 : 0);
+                    float sg = 1.0f;
+                    if (div) {
+                        float bpm = S.clk.bpm > 0.0f ? S.clk.bpm : pval(&S, P_TEMPO);
+                        float phase = S.meter.tau * (float)div +
+                            (float)i * ((float)div * bpm / (240.0f * 44100.0f));
+                        phase -= (float)(int)phase;
+                        /* 50% duty with a 2 ms linear edge ramp on both transitions. */
+                        {
+                            const float ramp = 0.002f * (float)div * bpm / 240.0f;
+                            float distance = phase < 0.5f ?
+                                (phase < 0.25f ? phase : 0.5f - phase) : 0.0f;
+                            sg = distance < ramp ? distance / ramp : 1.0f;
+                        }
+                    }
+                    stutter_gain += (sg - stutter_gain) * 0.12f;
+                    l = mix_l[i] * gain_now * stutter_gain;
+                    r = mix_r[i] * gain_now * stutter_gain;
+                }
                 l = l > 8388607.0f ? 8388607.0f : l < -8388607.0f ? -8388607.0f : l;
                 r = r > 8388607.0f ? 8388607.0f : r < -8388607.0f ? -8388607.0f : r;
                 lr[2u * (done + i)] = (int32_t)l;
@@ -9015,6 +9035,8 @@ static struct {
      * 4 LFO routes, 5 FX Performance. */
     uint8_t perf_mode, perf_moved;
     uint16_t fx_perf_keys;           /* FX-screen keys currently held */
+    uint8_t fx_filter_active;        /* 1 low-pass, 2 high-pass; zero means no override */
+    float fx_filter_saved_cut, fx_filter_saved_morph;
     uint32_t perf_flash_t;
     /* Map retains its existing LFO-held overlay gesture. */
     uint32_t lfo_t;
@@ -9819,9 +9841,15 @@ static void bt_connect(void)             /* K3 right: once (the knob's further d
         bta_reconnect(ui.bt_sel);
 }
 
+static int fx_filter_release(void);
+
 static void edit_param(int id, int32_t det)
 {
     const ParamMeta *m = &g_param_meta[id];
+    if (ui.fx_filter_active &&
+        (id == P_FLT_CUT || id == P_FLT_MORPH || id == P_FLT_RES) &&
+        !fx_filter_release())
+        return;
     float cur = norm_of(id), nv;
     if (m->curve == CURVE_DISC) {
         int c = (int)m->hi, k = (int)(cur * (float)c);
@@ -11304,6 +11332,47 @@ static void fill(int on)
     }
 }
 
+static int fx_filter_release(void)
+{
+    if (!ui.fx_filter_active) return 1;
+    if (!cmd_param_pair(P_FLT_MORPH, ui.fx_filter_saved_morph,
+                        P_FLT_CUT, ui.fx_filter_saved_cut))
+        return 0;
+    S.target[P_FLT_MORPH] = ui.fx_filter_saved_morph;
+    S.target[P_FLT_CUT] = ui.fx_filter_saved_cut;
+    ui.fx_filter_active = 0u;
+    return 1;
+}
+
+static void fx_filter_set(uint8_t mode)
+{
+    float morph = mode == 1u ? 0.0f : 1.0f;
+    float cutoff = mode == 1u ? 0.28217f : 0.83441f;
+    if (!ui.fx_filter_active) {
+        ui.fx_filter_saved_morph = S.target[P_FLT_MORPH];
+        ui.fx_filter_saved_cut = S.target[P_FLT_CUT];
+    }
+    if (cmd_param_pair(P_FLT_MORPH, morph, P_FLT_CUT, cutoff)) {
+        S.target[P_FLT_MORPH] = morph;
+        S.target[P_FLT_CUT] = cutoff;
+        ui.fx_filter_active = mode;
+    }
+}
+
+static void fx_perf_special_key(unsigned index, int down, uint32_t keys)
+{
+    if (index == 14u || index == 15u) {
+        uint32_t other = 1u << WK[index == 14u ? 15u : 14u];
+        if (down) {
+            fx_filter_set(index == 14u ? 1u : 2u);
+        } else if (keys & other) {
+            fx_filter_set(index == 14u ? 2u : 1u);
+        } else {
+            (void)fx_filter_release();
+        }
+    }
+}
+
 static void perf_key(int pk, int down)
 {
     if (pk >= PK_S1 && pk <= PK_S4) {
@@ -11570,6 +11639,8 @@ static void keys_in(uint32_t keys)
                         ui.fx_perf_keys |= (uint16_t)(1u << pk);
                         perf_key(pk, 1);
                     }
+                    if (fx_index == 14 || fx_index == 15)
+                        fx_perf_special_key((unsigned)fx_index, 1, keys);
                     continue;
                 }
             }
@@ -11711,6 +11782,11 @@ static void keys_in(uint32_t keys)
                     (pk >= PK_S1 && pk <= PK_S4 &&
                      (ui.scene_down_mask & (1u << (pk - PK_S1)))))
                     perf_key(pk, 0);
+            }
+            if (ui.page == PG_HOME && ui.perf_mode == 5u) {
+                int fx_index = fx_perf_key_index(k);
+                if (fx_index == 14 || fx_index == 15)
+                    fx_perf_special_key((unsigned)fx_index, 0, keys);
             }
             if (ui.fx_perf_keys) {
                 int fxpk = fx_perf_key_of(k);
