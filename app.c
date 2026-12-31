@@ -14766,7 +14766,7 @@ static void lights(void)
     uint32_t dimb = ((1u << NB) - 1u) & ~(1u << B_PLAY);
     uint32_t dimk = (1u << NKEYS) - 1u;
     uint32_t midb = 0;
-    uint32_t midk = (1u << 0) | (1u << 14);
+    uint32_t midk = (1u << 0) | (1u << 7) | (1u << 14);
 
     {
         int p, s, locked;
