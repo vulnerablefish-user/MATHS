@@ -1203,6 +1203,8 @@ static APP_RAM void app_stem_tap(const Synth *s, uint32_t n)
     (void)n;
 #endif
 }
+static volatile uint16_t fx_stutter_keys; /* FX stutter keys; read by audio output */
+
 APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, float gain)
 {
     uint32_t i, done = 0;
@@ -1218,7 +1220,7 @@ APP_RAM __attribute__((noinline)) static void app_out(int32_t *lr, uint32_t n, f
         {
             APP_FAR(synth_process)(&S, mix_l, mix_r, (int)m);
             {
-                uint16_t held = (uint16_t)(ui.fx_perf_keys & 0x0300u);
+                uint16_t held = (uint16_t)(fx_stutter_keys & 0x0300u);
                 if (held) {
                     uint32_t phase, step;
                     int div = (held & 0x0200u) ? 8 : 4;
@@ -9040,7 +9042,7 @@ static struct {
     /* Home Perform modes: 0 normal, 1 envelopes, 2 arpeggiator, 3 drums,
      * 4 LFO routes, 5 FX Performance. */
     uint8_t perf_mode, perf_moved;
-    volatile uint16_t fx_perf_keys;  /* FX-screen keys currently held; audio reads stutter bits */
+    uint16_t fx_perf_keys;           /* FX-screen keys currently held */
     uint8_t fx_filter_active;        /* 1 low-pass, 2 high-pass; zero means no override */
     float fx_filter_saved_cut, fx_filter_saved_morph;
     uint32_t perf_flash_t;
@@ -11646,7 +11648,7 @@ static void keys_in(uint32_t keys)
                         perf_key(pk, 1);
                     }
                     if (fx_index == 8 || fx_index == 9)
-                        ui.fx_perf_keys |= (uint16_t)(1u << fx_index);
+                        fx_stutter_keys |= (uint16_t)(1u << fx_index);
                     if (fx_index == 14 || fx_index == 15)
                         fx_perf_special_key((unsigned)fx_index, 1, keys);
                     continue;
@@ -11794,7 +11796,7 @@ static void keys_in(uint32_t keys)
             {
                 int fx_index = fx_perf_key_index(k);
                 if (fx_index == 8 || fx_index == 9)
-                    ui.fx_perf_keys &= (uint16_t)~(1u << fx_index);
+                    fx_stutter_keys &= (uint16_t)~(1u << fx_index);
                 if (fx_index == 14 || fx_index == 15)
                     fx_perf_special_key((unsigned)fx_index, 0, keys);
             }
