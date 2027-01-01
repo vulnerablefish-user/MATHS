@@ -678,6 +678,7 @@ void synth_silence(Synth *s);               /* everything silent at once (panic)
 /* voices (voice.c) */
 typedef struct { float fc, gb, gm, ga; } VoiceEq;  /* Master EQ state used by the 1.0.14 voice renderer. */
 void voices_init(void);
+void voices_set_governor_depth(uint8_t depth);
 void voices_eq(const Synth *s);             /* refresh per-partial master EQ gains */
 void voices_build(Synth *s);                /* the bank's function, at once (a rebuild) */
 void bank_fn(float c, float w, float te, float st, int kmax, float *a);   /* the bank's function (unit energy) */

@@ -300,6 +300,11 @@ DSP_RAM static __attribute__((noinline)) void o_tail(const OSeg *g, uint32_t ph,
     }
 }
 static float g_thr[NUM_LAYERS] = {OSC_FLOOR, OSC_FLOOR};
+static uint8_t g_governor_depth = 1u; /* 0 Relaxed, 1 Normal, 2 Strict */
+
+void voices_set_governor_depth(uint8_t depth) {
+    g_governor_depth = depth <= 2u ? depth : 1u;
+}
 
 void sin_tab_init(void) {
     for (int i = 0; i <= 1024; i++) T_SIN[4 * i] = sinf(TWO_PI * (float)i / 1024.f);
@@ -744,8 +749,12 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     for (int i = 0; i < N; i++)
         if (in[i] && g->a[i] > L->vs[i].a + .02f) rising++;
     int forecast = L->n_osc + rising * 8;
-    if (forecast > capo - capo / 8) {
-        thr *= 1.3f;
+    int forecast_limit = g_governor_depth == 0u ? capo :
+                         g_governor_depth == 2u ? capo - capo / 4 : capo - capo / 8;
+    float forecast_gain = g_governor_depth == 0u ? 1.15f :
+                          g_governor_depth == 2u ? 1.45f : 1.30f;
+    if (forecast > forecast_limit) {
+        thr *= forecast_gain;
         if (thr > .1f) thr = .1f;
     }
     float kw = thr > 2.f * OSC_FLOOR ? 1.f : (thr - OSC_FLOOR) * (1.f / OSC_FLOOR);   /* (the knee deepens as the floor rises) */

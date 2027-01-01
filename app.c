@@ -159,7 +159,7 @@ typedef struct {
     uint8_t bt_on, bt_auto;              /* Bluetooth radio at power-on; reconnect the last audio device */
     uint8_t midi_out;                    /* MIDI out's notes: 0 none, 1 the keys, 2 the keys and the layers (1.0.6) */
     uint8_t setup_sub;                   /* the setup page last shown (HOME twice lands there) */
-    uint8_t cap_harm;                    /* (1.0.15: partial cap gone; byte kept for layout) */
+    uint8_t governor_depth;               /* (settings v14: 0 Relaxed, 1 Normal, 2 Strict) */
     uint8_t keys_to;                     /* the keys play layer 1 (0), layer 2 (1), both (2) or the drums (3) */
     uint8_t ver;                         /* settings version: 5 keys; 6 MIDI; 7 Velocity; 8 EQ; 9 Setup; 10 Split; 11 MIDI mode CCs */
     /* (1.0.6) MIDI out */
@@ -1356,7 +1356,7 @@ static void settings_defaults(void)
     set.cap_pad = MAX_VOICES;
     set.cap_uni = 12;
     set.cap_nodes = GOV_MAX_ACTIVE;
-    set.cap_harm = MAX_HARM;
+    set.governor_depth = 1u;             /* Normal: preserve the validated predictor behaviour */
     set.ws_os = 1;
     set.rv_full = 0;
     set.cpu2 = 1;
@@ -1368,6 +1368,7 @@ static void settings_defaults(void)
     set.keys_to = 2;                     /* the keys play both layers (1.0.5) */
     set.ver = 5;
     mo_defaults();
+    set.ver = 14;                    /* Governor Depth uses the retired settings byte */
 }
 
 /* an MNP9 (or MNP8) patch read into a patch_t's room, laid out as one in place: each field moved to its new place,
@@ -8154,7 +8155,7 @@ void app_init(void)
     /* (1.0.15) Manual caps are gone: keep the saved bytes for layout, but always use full limits. */
     set.cap_nodes = GOV_MAX_ACTIVE;
     set.cap_pad = MAX_VOICES;
-    set.cap_harm = MAX_HARM;
+    /* Governor Depth now occupies this retired settings byte. */
     /* The old Load cuts page was index 3; later Setup pages move back one slot. */
     if (set.ver < 9) {
         if (set.setup_sub >= 3 && set.setup_sub <= 10)
@@ -8186,6 +8187,10 @@ void app_init(void)
         set.color2 = (uint8_t)(old_theme * 2u);      /* old dim accent / Layer 2 */
         set.ver = 13;
     }
+    if (set.ver < 14 || set.governor_depth > 2u) {
+        set.governor_depth = 1u;             /* existing users retain the validated Normal behaviour */
+        set.ver = 14;
+    }
     set.midi_perf_cc &= 0x0Fu;
     mo_reset();                          /* (MIDI out: nothing held) */
     midi_clear_owners();
@@ -8205,6 +8210,7 @@ void app_init(void)
     song_runtime_armed = 0u;
     song_runtime_reset_components();
     synth_init(&S, set.seed);
+    voices_set_governor_depth(set.governor_depth);
     sample_config_ui = S.sample_config;
     S.clock = plat_ticks24;
     S.par_run = plat_cpu2_run;
@@ -8216,7 +8222,7 @@ void app_init(void)
     S.build_defer = 1;
     S.cap_pad_voices = set.cap_pad;
     S.cap_nodes = set.cap_nodes;
-    S.cap_harm = set.cap_harm;
+    S.cap_harm = MAX_HARM;
     S.par_on = set.cpu2 && plat_cpu2_on();
     S.keys_to = set.keys_to;
     S.drum_midi = set.drum_midi;
@@ -8833,7 +8839,7 @@ static void value_text(int id, float n, char *b, int max)
 /* An item on a page is a parameter (an id), a setting (V_*) or nothing (-1). A page is a few sub-pages of four
  * items each, one item a knob: K1..K4, top to bottom. SELECT moves between the sub-pages. */
 enum { V_COLOR1 = 1000, V_COLOR2, V_VEL, V_MIDI_CH, V_MIDI_OUT, V_BT_ON, V_BT_DEV, V_BT_LINK, V_BT_AUTO,
-       V_CPU2, V_PEAK, V_STYLE, V_KEYS,
+       V_GOVERNOR, V_PEAK, V_STYLE, V_KEYS,
        V_MX_ROUTE, V_MX_SRC, V_MX_DST, V_MX_DEPTH,
        V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC, V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, V_MO_CH1, V_MO_CH2, V_MO_CHK, V_MO_CHD,
        V_MO_KIT1, V_MO_KIT2, V_MO_KIT3, V_MO_KIT4, V_CLK_IN, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK,
@@ -8947,7 +8953,7 @@ static const sub_t SUB_VOICE2[] = {
 enum { SS_GENERAL, SS_LOAD, SS_KEYS, SS_MIDI_OUT, SS_MIDI_NOTES, SS_MIDI_CHANNELS, SS_MIDI_DRUMS, SS_EQ = 7, SS_USB = 8 };
 static const sub_t SUB_SETUP[] = {
     {"General", {V_COLOR1, V_COLOR2, V_VEL, _}},
-    {"Load", {V_CPU2, V_PEAK, _, _}},
+    {"Load", {V_GOVERNOR, V_PEAK, _, _}},
     {"Keys", {V_KEYS, V_DRUM_MIDI, V_GEN_STILL, V_KEY_LOCK}},
     {"MIDI out", {V_MIDI_OUT, V_MO_TUNE, V_MO_DRUMS, V_MO_SYNC}},           /* (1.0.6) */
     {"MIDI out notes", {V_MO_FLOOR, V_MO_RATE, V_MO_LEVEL, _}},
@@ -9556,7 +9562,7 @@ static void item_name(int it, char *b, int max)
         return;
     }
     static const char *const N[] = {"Color 1", "Color 2", "Velocity", "MIDI channel", "Notes", "Bluetooth",
-                                    "Device", "Connection", "Reconnect at power-on", "Second core", "Peak",
+                                    "Device", "Connection", "Reconnect at power-on", "Governor", "Peak",
                                     "Style", "Keys play", "Route", "Source", "Destination", "Depth",
                                     "Tuning", "Drums", "Knobs and clock", "Note floor", "Notes a second",
                                     "Level", "Layer 1 channel", "Layer 2 channel", "Keys channel", "Drums channel",
@@ -9727,9 +9733,11 @@ static float item_value(int it, char *b, int max)
         return it == V_EQ_BASS ? (float)(set.eq_bass + 9) / 15.0f :
                it == V_EQ_MUD ? (float)set.eq_mud / 9.0f : (float)(set.eq_air + 6) / 15.0f;
     }
-    case V_CPU2:                         /* (1.0.5: a status, not a control: the second core is always used) */
-        text_cpy(b, plat_cpu2_barred() ? "Given up: one core" : !plat_cpu2_on() ? "Unavailable" : "Layer 2 on core 2", max);
-        return -1.0f;
+    case V_GOVERNOR: {
+        static const char *const DEPTH_N[] = {"Relaxed", "Normal", "Strict"};
+        text_cpy(b, DEPTH_N[set.governor_depth <= 2u ? set.governor_depth : 1u], max);
+        return (float)(set.governor_depth <= 2u ? set.governor_depth : 1u) * 0.5f;
+    }
     case V_PEAK: {
         int_text((int32_t)(ui.pf_peak_hold * 100u / BUDGET_US), b);
         text_cat(b, "%  (turn: reset)");
@@ -10054,8 +10062,11 @@ static void edit_item(int it, int32_t det)
         S.eq_mud = set.eq_mud; voices_eq(&S); set_dirty = 1; break;
     case V_EQ_AIR: set.eq_air = (int8_t)clamp(set.eq_air + d, -6, 9);
         S.eq_air = set.eq_air; voices_eq(&S); set_dirty = 1; break;
-    case V_CPU2: break;                  /* (a status: turning it changes nothing. Off, the first core carried both layers:
-                                            twice its load, crackling) */
+    case V_GOVERNOR:
+        set.governor_depth = (uint8_t)((set.governor_depth + 3u + d) % 3u);
+        voices_set_governor_depth(set.governor_depth);
+        set_dirty = 1;
+        break;
     case V_PEAK: ui.pf_peak_hold = 0; break;
     case V_MX_ROUTE: ui.mx_sel = clamp(ui.mx_sel + d, 0, MOD_SLOTS - 1); break;
     case V_MX_SRC: case V_MX_DST: case V_MX_DEPTH: mx_edit(it, det); break;
