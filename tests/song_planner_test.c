@@ -44,7 +44,7 @@ static void test_determinism_and_validity(void)
     assert(song_planner_generate(&b, &c));
     assert(song_project_validate(&a));
     assert(a.page_count == 12u);
-    assert(a.section_count >= 4u && a.section_count <= 7u);
+    assert(a.section_count >= 3u && a.section_count <= 24u);
     assert(a.generated_section_count == a.section_count);
     assert(a.planner_version == SONG_PLANNER_VERSION);
     assert(a.generation_stream_seed != a.structural_stream_seed);
@@ -61,8 +61,23 @@ static void test_determinism_and_validity(void)
     for (i = 0; i < a.section_count; ++i) {
         assert(a.sections[i].start_bar < 48u);
         assert(a.sections[i].scene < 4u);
-        if (i) assert(a.sections[i].start_bar ==
-                      a.sections[i - 1u].start_bar + a.sections[i - 1u].length_bars);
+        if (i) {
+            unsigned boundary = a.sections[i].start_bar;
+            assert(boundary == (unsigned)a.sections[i - 1u].start_bar +
+                               a.sections[i - 1u].length_bars);
+            if (a.sections[i].scene != a.sections[i - 1u].scene)
+                assert((boundary % SONG_PROJECT_BARS_PER_PAGE) == 0u);
+        }
+        if (a.sections[i].start_bar + a.sections[i].length_bars < b.length_bars)
+            assert((a.sections[i].length_bars % 2u) == 0u);
+        assert((a.sections[i].start_bar / 16u) ==
+               ((a.sections[i].start_bar + a.sections[i].length_bars - 1u) / 16u));
+        if (a.sections[i].length_bars <= 4u)
+            assert(a.sections[i].role == SONG_PLANNER_ROLE_INTRO ||
+                   a.sections[i].role == SONG_PLANNER_ROLE_BUILD ||
+                   a.sections[i].role == SONG_PLANNER_ROLE_BREAKDOWN ||
+                   a.sections[i].role == SONG_PLANNER_ROLE_RESOLUTION ||
+                   a.sections[i].role == SONG_PLANNER_ROLE_OUTRO);
     }
     assert((unsigned)a.sections[a.section_count - 1u].start_bar +
            a.sections[a.section_count - 1u].length_bars == 48u);

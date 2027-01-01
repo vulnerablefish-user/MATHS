@@ -17,6 +17,9 @@ typedef struct {
     uint8_t manual_scene_override;
     uint8_t entered;            /* one-update pulse */
     uint8_t exited;             /* one-update pulse */
+    uint8_t scene_transition_due;
+    uint8_t transition_scene;
+    uint8_t scene_pretransitioned;
 } song_section_context_t;
 
 typedef struct {
@@ -26,6 +29,9 @@ typedef struct {
     uint8_t blueprint_scene;
     uint8_t manual_scene_override;
     uint8_t last_bar;
+    uint8_t pretransition_active;
+    uint8_t pretransition_section;
+    uint8_t pretransition_scene;
 } song_section_director_t;
 
 typedef struct {

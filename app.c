@@ -7951,8 +7951,12 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_29_34_section_handoff();
         song_runtime_authored_fuzz_section_handoff();
     }
+    if (prepared.section_valid && prepared.section.scene_transition_due) {
+        song_runtime_pending_scene = prepared.section.transition_scene;
+        song_runtime_scene_pending = 1u;
+    }
     if (prepared.section_valid && prepared.section.entered &&
-        !input.manual_scene_valid) {
+        !prepared.section.scene_pretransitioned && !input.manual_scene_valid) {
         song_runtime_pending_scene = prepared.section.scene;
         song_runtime_scene_pending = 1u;
     }

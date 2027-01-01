@@ -99,6 +99,7 @@ int song_section_director_update(song_section_director_t *d,
         if (in->manual_scene_valid && in->manual_scene < 4u) {
             d->effective_scene = in->manual_scene;
             d->manual_scene_override = 1u;
+            d->pretransition_active = 0u;
             ctx->scene = in->manual_scene;
             ctx->manual_scene_override = 1u;
         }
@@ -123,6 +124,14 @@ int song_section_director_update(song_section_director_t *d,
         d->blueprint_scene = in->project->sections[section].scene;
         d->effective_scene = d->blueprint_scene;
         d->manual_scene_override = 0u;
+        if (d->pretransition_active &&
+            d->pretransition_section == (uint8_t)section &&
+            d->pretransition_scene == in->project->sections[section].scene) {
+            ctx->scene_pretransitioned = 1u;
+            d->pretransition_active = 0u;
+        } else if (d->pretransition_active) {
+            d->pretransition_active = 0u;
+        }
     }
 
     /* Manual recall wins for the current section, including a recall on the
@@ -130,6 +139,7 @@ int song_section_director_update(song_section_director_t *d,
     if (in->manual_scene_valid && in->manual_scene < 4u) {
         d->effective_scene = in->manual_scene;
         d->manual_scene_override = 1u;
+        d->pretransition_active = 0u;
     }
 
     d->last_bar = in->bar;
@@ -146,5 +156,22 @@ int song_section_director_update(song_section_director_t *d,
     ctx->entered = entered;
     ctx->exited = exited;
     unpack_objectives(s->objectives, ctx->objectives);
+    /* Start a scene morph on the final bar before a page-aligned boundary. */
+    if (section + 1 < (int)in->project->section_count) {
+        const song_project_section_t *next = &in->project->sections[section + 1];
+        unsigned boundary = (unsigned)s->start_bar + s->length_bars;
+        if (!d->pretransition_active &&
+            boundary < SONG_PROJECT_MAX_BARS &&
+            (boundary % SONG_PROJECT_BARS_PER_PAGE) == 0u &&
+            (unsigned)in->bar + 1u == boundary &&
+            next->scene != d->effective_scene &&
+            !d->manual_scene_override) {
+            d->pretransition_active = 1u;
+            d->pretransition_section = (uint8_t)(section + 1);
+            d->pretransition_scene = next->scene;
+            ctx->scene_transition_due = 1u;
+            ctx->transition_scene = next->scene;
+        }
+    }
     return 1;
 }

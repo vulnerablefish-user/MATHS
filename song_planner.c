@@ -208,52 +208,36 @@ static unsigned planner_make_roles(unsigned archetype, unsigned sections,
     return sections;
 }
 
-static unsigned planner_section_count(const song_planner_brief_t *b,
-                                      unsigned archetype, uint32_t *rng)
+static unsigned planner_lengths(uint8_t total, uint32_t *rng,
+                                uint8_t *lengths)
 {
-    unsigned min_count, max_count, count;
-    switch (archetype) {
-    case SONG_PLANNER_ARCHETYPE_CYCLIC: min_count = 2u; max_count = 4u; break;
-    case SONG_PLANNER_ARCHETYPE_EVOLVING: min_count = 3u; max_count = 6u; break;
-    case SONG_PLANNER_ARCHETYPE_CLUB: min_count = 4u; max_count = 7u; break;
-    case SONG_PLANNER_ARCHETYPE_EXPERIMENTAL: min_count = 4u; max_count = 7u; break;
-    default: min_count = 4u; max_count = 7u; break;
-    }
-    if (b->length_bars < min_count * 2u) min_count = (b->length_bars + 1u) / 2u;
-    if (min_count < 1u) min_count = 1u;
-    max_count = b->length_bars / 2u;
-    if (max_count > 8u) max_count = 8u;
-    if (max_count < min_count) max_count = min_count;
-    count = min_count + planner_rand(rng, max_count - min_count + 1u);
-    if (count > SONG_PROJECT_MAX_SECTIONS) count = SONG_PROJECT_MAX_SECTIONS;
-    return count;
-}
-
-static void planner_lengths(uint8_t total, unsigned count, uint32_t *rng,
-                            uint8_t *lengths)
-{
-    unsigned remaining = total, i;
-    for (i = 0; i < count; ++i) {
-        unsigned left = count - i - 1u;
-        unsigned min_len = 1u;
-        unsigned max_len = remaining - left;
-        unsigned target = remaining / (count - i);
-        unsigned spread = target > 2u ? target / 2u : 1u;
-        unsigned lo = target > spread ? target - spread : min_len;
-        unsigned hi = target + spread;
-        unsigned len;
-        if (i == count - 1u) {
-            lengths[i] = (uint8_t)remaining;
-            remaining = 0u;
+    unsigned bar = 0u, count = 0u;
+    while (bar < total) {
+        unsigned block = (unsigned)total - bar;
+        unsigned units, tail, segments, i, remaining;
+        if (block > 16u) block = 16u;
+        units = block / 2u;
+        tail = block & 1u;
+        if (units == 0u) {
+            lengths[count++] = (uint8_t)block;
+            bar += block;
             continue;
         }
-        if (lo < min_len) lo = min_len;
-        if (hi > max_len) hi = max_len;
-        if (hi < lo) hi = lo;
-        len = lo + planner_rand(rng, hi - lo + 1u);
-        lengths[i] = (uint8_t)len;
-        remaining -= len;
+        segments = units < 3u ? units : 1u + planner_rand(rng, 3u);
+        if (segments > units) segments = units;
+        remaining = units;
+        for (i = 0u; i < segments; ++i) {
+            unsigned left = segments - i - 1u;
+            unsigned take;
+            if (i + 1u == segments) take = remaining;
+            else take = 1u + planner_rand(rng, remaining - left);
+            lengths[count++] = (uint8_t)(take * 2u);
+            remaining -= take;
+        }
+        if (tail) lengths[count - 1u] = (uint8_t)(lengths[count - 1u] + 1u);
+        bar += block;
     }
+    return count;
 }
 
 int song_planner_generate(const song_planner_brief_t *b, song_project_t *project)
@@ -284,9 +268,18 @@ int song_planner_generate(const song_planner_brief_t *b, song_project_t *project
     rng = structural_seed;
     if (rng == 0u) rng = 0x6D2B79F5u;
     archetype = planner_choose_archetype(b, &rng, scenes);
-    count = planner_section_count(b, archetype, &rng);
+    count = planner_lengths(b->length_bars, &rng, lengths);
+    if (count == 0u || count > SONG_PROJECT_MAX_SECTIONS) return 0;
     planner_make_roles(archetype, count, &rng, roles);
-    planner_lengths(b->length_bars, count, &rng, lengths);
+    for (i = 0u; i < count; ++i) {
+        if (lengths[i] <= 4u && roles[i] != SONG_PLANNER_ROLE_INTRO &&
+            roles[i] != SONG_PLANNER_ROLE_BUILD &&
+            roles[i] != SONG_PLANNER_ROLE_BREAKDOWN &&
+            roles[i] != SONG_PLANNER_ROLE_RESOLUTION &&
+            roles[i] != SONG_PLANNER_ROLE_OUTRO)
+            roles[i] = (i == 0u) ? SONG_PLANNER_ROLE_INTRO :
+                       SONG_PLANNER_ROLE_BUILD;
+    }
 
     song_project_bytes_zero((uint8_t *)&out, sizeof(out));
     maths_sample_config_defaults(&out.sample_config);
@@ -313,7 +306,9 @@ int song_planner_generate(const song_planner_brief_t *b, song_project_t *project
         song_project_section_t *s = &out.sections[i];
         unsigned scene = i == 0u ?
             planner_first_scene(b->scene_mask) :
-            planner_choose_scene(b, &rng, previous_scene, i, b->strategy_profile);
+            ((bar % SONG_PROJECT_BARS_PER_PAGE) == 0u ?
+             planner_choose_scene(b, &rng, previous_scene, i, b->strategy_profile) :
+             previous_scene);
         s->start_bar = (uint8_t)bar;
         s->length_bars = lengths[i];
         s->scene = (uint8_t)scene;

@@ -168,6 +168,61 @@ static void test_invalid_blueprint_fails_closed(void)
     assert(!c.active);
 }
 
+
+static void project_sync_sections(song_project_t *p)
+{
+    unsigned i;
+    for (i = 0u; i < p->section_count; ++i)
+        p->generated_sections[i] = p->sections[i];
+    p->generated_section_count = p->section_count;
+
+    for (i = 0u; i < p->page_count; ++i) {
+        unsigned bar = i * SONG_PROJECT_BARS_PER_PAGE;
+        unsigned section = 0u;
+        while (section + 1u < p->section_count &&
+               bar >= (unsigned)p->sections[section].start_bar +
+                      p->sections[section].length_bars)
+            ++section;
+        p->pages[i].scene = p->sections[section].scene;
+        p->pages[i].objectives = p->sections[section].objectives;
+        p->pages[i].role = p->sections[section].role;
+        p->pages[i].flags = 0u;
+    }
+}
+
+static void test_page_aligned_scene_pretransition(void)
+{
+    song_project_t p = project_make();
+    song_section_director_t d;
+    song_section_context_t c;
+    song_section_director_init(&d);
+    c = update(&d, &p, 0u, 1, 0, 0, 0u);
+    assert(c.entered && !c.scene_transition_due);
+    c = update(&d, &p, 3u, 1, 0, 0, 0u);
+    assert(c.scene_transition_due && c.transition_scene == 2u);
+    c = update(&d, &p, 3u, 1, 0, 0, 0u);
+    assert(!c.scene_transition_due);
+    c = update(&d, &p, 4u, 1, 0, 0, 0u);
+    assert(c.entered && c.scene_pretransitioned && c.scene == 2u);
+
+    /* A scene-changing section at bar 10 is not page-aligned. */
+    p = project_make();
+    p.sections[0].length_bars = 2u;
+    p.sections[1].start_bar = 2u;
+    p.sections[1].length_bars = 8u;
+    p.sections[2].start_bar = 10u;
+    p.sections[2].length_bars = 6u;
+    project_sync_sections(&p);
+    song_section_director_init(&d);
+    c = update(&d, &p, 0u, 1, 0, 0, 0u);
+    c = update(&d, &p, 1u, 1, 0, 0, 0u);
+    assert(!c.scene_transition_due);
+    c = update(&d, &p, 9u, 1, 0, 0, 0u);
+    assert(!c.scene_transition_due);
+    c = update(&d, &p, 10u, 1, 0, 0, 0u);
+    assert(c.entered && !c.scene_pretransitioned && c.scene == 1u);
+}
+
 int main(void)
 {
     test_entry_and_section_context();
@@ -176,6 +231,7 @@ int main(void)
     test_scene_busy_and_transport_stop();
     test_end_of_blueprint_exits_and_reenters_cleanly();
     test_invalid_blueprint_fails_closed();
+    test_page_aligned_scene_pretransition();
     puts("Song Section Director 9A tests passed");
     return 0;
 }
