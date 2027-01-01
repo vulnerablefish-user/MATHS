@@ -101,6 +101,14 @@ def remove_external_information_links(html):
 
     return pattern.sub(keep_or_unwrap, html)
 
+# The generated backup page has its own body background rule. Keep all
+# existing MATHS styling, but force the page canvas itself to black.
+DARK_BACKUP = DARK + """<style>
+html, body { background: #000 !important; background-color: #000 !important; }
+</style>
+"""
+
+
 
 def restyle(path, css=DARK):
     html = path.read_text(encoding="utf-8")
@@ -288,7 +296,7 @@ def main(base, pkg, version, out):
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(content, encoding="utf-8")
         if rel == "backup/index.html":
-            restyle(page, DARK)
+            restyle(page, DARK_BACKUP)
 
     (out / ".nojekyll").write_text("")
     write_offline_files(out)
