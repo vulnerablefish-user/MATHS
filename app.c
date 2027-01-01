@@ -330,7 +330,7 @@ static struct {
     song_project_section_t sections[SONG_PROJECT_MAX_SECTIONS];
     song_project_page_t pages[SONG_PROJECT_MAX_PAGES];
 } song_editor_blueprint_snapshot;
-static uint8_t song_editor_structural_op; /* 0 scene, 1 length, 2 split */
+static uint8_t song_editor_structural_op; /* 0 scene, 1 length, 2 split, 3 playback */
 static uint8_t song_editor_split_pending;
 static uint8_t song_editor_split_section;
 static uint8_t song_editor_split_left_length;
@@ -7812,12 +7812,18 @@ static void song_runtime_director_tick(void)
         song_runtime_authored_temporary_drums_update(&event_result, &clock, 0u, 0u);
             song_runtime_authored_modulation_controls_update(&event_result, &clock, 0u, 0u);
             song_runtime_authored_random_route_update(&event_result, &clock, 0u);
-            song_runtime_playback = 0u;
             if ((song_runtime_gesture_pool_find_state(
                 SONG_GESTURE_RUNTIME_ACTIVE) != (song_gesture_runtime_t *)0 ||
              song_runtime_gesture_pool_find_state(
                 SONG_GESTURE_RUNTIME_HELD) != (song_gesture_runtime_t *)0))
                 song_runtime_cancel_active_gestures();
+            if (song_project_work.playback_mode == SONG_PROJECT_PLAYBACK_LOOP) {
+                uint32_t completed_passes = local_bar / total_bars;
+                song_runtime_origin_bar += completed_passes * total_bars;
+                song_event_player_init(&song_runtime_event_player);
+                return;
+            }
+            song_runtime_playback = 0u;
             (void)cmd(C_TRANSPORT, 0u, 0u, 0.0f, 0);
             return;
         }
@@ -12846,8 +12852,8 @@ static void encoders_in(void)
         /* G3: K1 selects a Blueprint operation; K2 edits its value. */
         if (song_editor_structural_mode) {
             if (e[EN_K1]) {
-                int op = ((int)song_editor_structural_op + e[EN_K1]) % 3;
-                if (op < 0) op += 3;
+                int op = ((int)song_editor_structural_op + e[EN_K1]) % 4;
+                if (op < 0) op += 4;
                 if (song_editor_structural_op == 2u)
                     song_editor_split_pending = 0u;
                 song_editor_structural_op = (uint8_t)op;
@@ -13369,10 +13375,22 @@ static int song_editor_apply_pending_split(void)
 
 static void song_editor_structural_step(int delta)
 {
-    int section_index = song_editor_selected_section();
+    int section_index;
     song_project_section_t *section;
     uint8_t scene;
-    if (section_index < 0 || !delta) return;
+    if (!delta) return;
+    if (song_editor_structural_op == 3u) {
+        song_project_work.playback_mode =
+            song_project_work.playback_mode == SONG_PROJECT_PLAYBACK_LOOP ?
+            SONG_PROJECT_PLAYBACK_ONCE : SONG_PROJECT_PLAYBACK_LOOP;
+        song_editor_blueprint_dirty = 1u;
+        ui.redraw = 1u;
+        app_say("Playback", song_project_work.playback_mode == SONG_PROJECT_PLAYBACK_LOOP ?
+                "Loop" : "Once");
+        return;
+    }
+    section_index = song_editor_selected_section();
+    if (section_index < 0) return;
     section = &song_project_work.sections[section_index];
 
     if (song_editor_structural_op == 1u) {
@@ -14651,7 +14669,13 @@ static void draw_footer(void)
         int section_index = song_editor_selected_section();
         char value[40], number[8];
         cv_text(4, 2, &FONT_B, "STRUCTURAL EDITOR", C_WHITE);
-        if (section_index >= 0) {
+        if (song_editor_structural_op == 3u) {
+            text_cpy(value, "Playback: ", sizeof value);
+            text_cat(value, song_project_work.playback_mode == SONG_PROJECT_PLAYBACK_LOOP ?
+                     "Loop" : "Once");
+            clip_text(4, 15, 232, &FONT_XS, "K1 Operation: Playback", C_WHITE);
+            clip_text(4, 28, 232, &FONT_XS, value, C_HI);
+        } else if (section_index >= 0) {
             const song_project_section_t *section =
                 &song_project_work.sections[section_index];
             if (song_editor_structural_op == 0u) {
