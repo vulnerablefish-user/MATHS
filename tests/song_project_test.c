@@ -1,4 +1,4 @@
-/* Host tests for the MSP1 v4 Song Project container and v3 compatibility. */
+/* Host tests for the MSP1 v5 Song Project container and v3/v4 compatibility. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -117,6 +117,7 @@ int main(void)
     assert(b.muted_families == a.muted_families);
     assert(b.mute_all == a.mute_all);
     assert(b.activity_level == a.activity_level);
+    assert(b.playback_mode == a.playback_mode);
     assert(b.sample_config.lane[0].slot == a.sample_config.lane[0].slot);
     assert(b.sample_config.lane[0].level == a.sample_config.lane[0].level);
     assert(b.sample_config.lane[0].pitch_cents == a.sample_config.lane[0].pitch_cents);
@@ -128,7 +129,7 @@ int main(void)
     assert(b.events[0].duration == a.events[0].duration);
     assert(b.events[1].flags == a.events[1].flags);
 
-    /* v3 projects remain readable and receive disabled sample-lane defaults. */
+    /* v3 projects remain readable, default to Once, and receive disabled sample-lane defaults. */
     {
         uint8_t legacy[SONG_PROJECT_STORAGE_MAX];
         size_t legacy_length = written - (SONG_PROJECT_HEADER_SIZE - SONG_PROJECT_HEADER_SIZE_V3);
@@ -145,6 +146,7 @@ int main(void)
         assert(b.sample_config.lane[0].level == 0u);
         assert(b.sample_config.lane[0].start == 0u);
         assert(b.sample_config.lane[0].end == 0xFFFFu);
+        assert(b.playback_mode == SONG_PROJECT_PLAYBACK_ONCE);
     }
 
     /* Settings-only persistence must leave the stored Blueprint untouched,
@@ -226,7 +228,7 @@ int main(void)
     bytes[100] ^= 1u;
     assert(!song_project_wire_valid(bytes, written));
     assert(song_project_encode(&a, bytes, sizeof bytes, &written));
-    bytes[4] = 5u;
+    bytes[4] = 6u; /* v6 is not supported. */
     assert(!song_project_wire_valid(bytes, written));
     assert(song_project_encode(&a, bytes, sizeof bytes, &written));
     bytes[4] = 2u; /* v2 is intentionally not accepted by this v4 format. */
@@ -236,7 +238,7 @@ int main(void)
     fix_crc(bytes, written);
     assert(!song_project_wire_valid(bytes, written));
     assert(song_project_encode(&a, bytes, sizeof bytes, &written));
-    bytes[59] = 1u;
+    bytes[59] = 2u; /* Only Once and Loop are valid in v5. */
     fix_crc(bytes, written);
     assert(!song_project_wire_valid(bytes, written));
     assert(song_project_encode(&a, bytes, sizeof bytes, &written));
@@ -300,6 +302,6 @@ int main(void)
         assert(song_director_candidate_muted(&a, 90u) == 0);
         assert(song_director_candidate_muted(&a, 91u) == 1);
     }
-    puts("MSP1 v4 Song Project / v3 compatibility tests: PASS");
+    puts("MSP1 v5 Song Project / v3-v4 compatibility tests: PASS");
     return 0;
 }
