@@ -1,5 +1,5 @@
 
-name: MANIFOLD FM-1 Firmware Build
+name: MATHS FM-1 Firmware Build
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Check out MANIFOLD
+      - name: Check out MATHS
         uses: actions/checkout@v6
 
       - name: Set up Python
@@ -36,7 +36,7 @@ jobs:
 
           python -c "from PIL import features; print('RAQM:', features.check('raqm')); assert features.check('raqm')"
 
-      - name: Fetch fm1-base and apply MANIFOLD patches
+      - name: Fetch fm1-base and apply MATHS patches
         run: |
           git clone https://github.com/charlesvestal/fm1-base.git fm1-base
           git -C fm1-base checkout 2d8ed74
@@ -81,7 +81,7 @@ jobs:
           print("Animated MATHS splash installed (five 100 ms stages per letter).")
           PYBUILD
 
-      - name: Run MANIFOLD storage-pool host regression test
+      - name: Run MATHS storage-pool host regression test
         working-directory: fm1-base
         run: |
           cc -O2 -std=c99 -Wall -Wextra -Werror -Wno-unused-function \
@@ -154,7 +154,7 @@ jobs:
         if: github.ref == 'refs/heads/fx-preread-port'
         working-directory: fm1-base
         run: |
-          python tools/build.py .. --web --release 1.0.8-pitch1
+          python tools/build.py .. --web --release 0.19.11
 
       - name: Verify WebAssembly build
         if: github.ref == 'refs/heads/fx-preread-port'
@@ -168,7 +168,7 @@ jobs:
           sha256sum build/emu/app.wasm
 
           printf 'Source commit: %s\n' "$GITHUB_SHA" > build/emu/BUILD_INFO.txt
-          printf 'Firmware version: 1.0.8-pitch1\n' >> build/emu/BUILD_INFO.txt
+          printf 'Firmware version: 0.19.11\n' >> build/emu/BUILD_INFO.txt
           printf 'Built: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> build/emu/BUILD_INFO.txt
 
       - name: Download and verify JieLi toolchain
@@ -290,44 +290,44 @@ jobs:
         working-directory: fm1-base
         run: |
           python tools/build.py .. \
-            --release 1.0.8-pitch1 \
+            --release 0.19.11 \
             --sdk "$AC79_SDK"
 
       - name: Verify firmware package
         run: |
-          test -s build/manifold-1.0.8-pitch1.fwsc
+          test -s build/maths-0.19.11.fwsc
 
-          sha256sum build/manifold-1.0.8-pitch1.fwsc \
+          sha256sum build/maths-0.19.11.fwsc \
             > build/SHA256SUMS
 
-          ls -lh build/manifold-1.0.8-pitch1.fwsc
+          ls -lh build/maths-0.19.11.fwsc
           cat build/SHA256SUMS
 
       - name: Build complete website and offline ZIP
         if: github.ref == 'refs/heads/fx-preread-port'
         run: |
-          python tools/site.py fm1-base build/manifold-1.0.8-pitch1.fwsc 1.0.8-pitch1 build/site
+          python tools/site.py fm1-base build/maths-0.19.11.fwsc 0.19.11 build/site
 
           test -s build/site/index.html
           test -s build/site/emu/app.wasm
           test -s build/site/backup/index.html
           test -s build/site/install/index.html
           test -s build/site/manual/index.html
-          test -s build/site/firmware/manifold-1.0.8-pitch1.fwsc
+          test -s build/site/firmware/maths-0.19.11.fwsc
           test -s build/site/START-OFFLINE.bat
           test -s build/site/OFFLINE-README.txt
-          test -s build/site/downloads/manifold-offline-toolset.zip
+          test -s build/site/downloads/maths-offline-toolset.zip
 
           echo "Complete site output:"
           du -sh build/site
-          ls -lh build/site/downloads/manifold-offline-toolset.zip
+          ls -lh build/site/downloads/maths-offline-toolset.zip
 
       - name: Upload FM-1 firmware
         uses: actions/upload-artifact@v6
         with:
-          name: manifold-pitch-vocabulary-fwsc
+          name: maths-0.19.11-fwsc
           path: |
-            build/manifold-1.0.8-pitch1.fwsc
+            build/maths-0.19.11.fwsc
             build/SHA256SUMS
             build/manifold.ram.dis
           if-no-files-found: error

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""MANIFOLD's site (GitHub Pages), from this repository and a release package:
+"""MATHS's site (GitHub Pages), from this repository and a release package:
 
-  index.html, fonts/, img/        the front page (site/), {{VERSION}}, {{PKG}} and {{REPO}} filled in
+  index.html, fonts/, img/        the front page (site/), {{VERSION}} and {{PKG}} filled in
   manual/index.html, manual/img/  the user guide (docs/MANUAL.md, rendered by fm1-base's tools/manual_html.py)
   emu/                            the freshly built browser emulator (build/emu), restyled
   install/index.html              fm1-base's web installer (web/installer.html), as tools/make_site.py makes it
   firmware/                       the package, m-bootloader (MIT) and the licence texts that ship with the firmware
 
-  python3 tools/site.py FM1_BASE build/manifold-X.Y.fwsc X.Y OUT_DIR
+  python3 tools/site.py FM1_BASE build/maths-X.Y.fwsc X.Y OUT_DIR
 
 fm1-base's own tools/make_site.py does much the same with Emscripten's emulator build; this one takes the emulator
-built into emu/ (by tools/emcc-zig, no Emscripten needed) and keeps MANIFOLD's own front page."""
+built into emu/ (by tools/emcc-zig, no Emscripten needed) and keeps MATHS's own front page."""
 import hashlib
 import json
 import re
@@ -42,7 +42,7 @@ a { color: var(--hot-ink); }
 <script>
 try { const T = {Glacier:["64,168,232","168,226,255"],Ember:["232,128,32","255,196,96"],Moss:["88,196,108","176,248,184"],
   Rose:["228,88,132","255,168,196"],Violet:["148,112,240","208,184,255"],Sunset:["240,100,64","255,208,128"],
-  Lagoon:["40,168,168","128,236,220"],Gold:["204,164,40","255,228,128"],Mono:["184,184,192","244,244,248"]}[localStorage.getItem("manifold-theme")];
+  Lagoon:["40,168,168","128,236,220"],Gold:["204,164,40","255,228,128"],Mono:["184,184,192","244,244,248"]}[(localStorage.getItem("manifold-theme") || "Sunset")];
   if (T) { const r = document.documentElement.style; r.setProperty("--hot", `rgb(${T[0]})`); r.setProperty("--cool", `rgb(${T[0]})`);
     r.setProperty("--hot-ink", `rgb(${T[1]})`); } } catch (e) {}
 </script>
@@ -60,7 +60,7 @@ button { border-radius: 2px; font-weight: 700; }
 </style>
 <script>
 try { const T = {Glacier:"64,168,232",Ember:"232,128,32",Moss:"88,196,108",Rose:"228,88,132",Violet:"148,112,240",
-  Sunset:"240,100,64",Lagoon:"40,168,168",Gold:"204,164,40",Mono:"184,184,192"}[localStorage.getItem("manifold-theme")];
+  Sunset:"240,100,64",Lagoon:"40,168,168",Gold:"204,164,40",Mono:"184,184,192"}[(localStorage.getItem("manifold-theme") || "Sunset")];
   if (T) document.documentElement.style.setProperty("--accent", `rgb(${T})`); } catch (e) {}
 </script>
 """
@@ -79,14 +79,32 @@ body { font-family: "Barlow SC", "Barlow Semi Condensed", system-ui, sans-serif;
 <script>
 try { const T = {Glacier:["64,168,232","168,226,255"],Ember:["232,128,32","255,196,96"],Moss:["88,196,108","176,248,184"],
   Rose:["228,88,132","255,168,196"],Violet:["148,112,240","208,184,255"],Sunset:["240,100,64","255,208,128"],
-  Lagoon:["40,168,168","128,236,220"],Gold:["204,164,40","255,228,128"],Mono:["184,184,192","244,244,248"]}[localStorage.getItem("manifold-theme")];
+  Lagoon:["40,168,168","128,236,220"],Gold:["204,164,40","255,228,128"],Mono:["184,184,192","244,244,248"]}[(localStorage.getItem("manifold-theme") || "Sunset")];
   if (T) { const r = document.documentElement.style; r.setProperty("--accent", `rgb(${T[0]})`); r.setProperty("--teal", `rgb(${T[1]})`); } } catch (e) {}
 </script>
 """
 
 
+
+def remove_external_information_links(html):
+    # Unwrap external informational links; retain the installer's stock-firmware link.
+    pattern = re.compile(r"(?is)(<a\b[^>]*>)(.*?)(</a\s*>)")
+
+    def keep_or_unwrap(match):
+        opening = match.group(1)
+        if re.search(r"\bid\s*=\s*[\"']stocklink[\"']", opening, re.I):
+            return match.group(0)
+        href = re.search(r"\bhref\s*=\s*[\"']https?://[^\"']*[\"']", opening, re.I)
+        if href:
+            return match.group(2)
+        return match.group(0)
+
+    return pattern.sub(keep_or_unwrap, html)
+
+
 def restyle(path, css=DARK):
     html = path.read_text(encoding="utf-8")
+    html = remove_external_information_links(html)
     # The upstream emulator and backup pages include Google Fonts links.
     # These pages already receive the locally bundled Barlow SC faces below,
     # so remove the remote links (including preconnect hints) for true offline use.
@@ -186,7 +204,7 @@ launcher again.
 
     downloads = out / "downloads"
     downloads.mkdir(parents=True, exist_ok=True)
-    archive = downloads / "manifold-offline-toolset.zip"
+    archive = downloads / "maths-offline-toolset.zip"
     with zipfile.ZipFile(str(archive), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in sorted(out.rglob("*")):
             if path.is_file() and path.resolve() != archive.resolve():

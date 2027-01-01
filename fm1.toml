@@ -1,5 +1,5 @@
-# MANIFOLD: a generative resonator-bank instrument for the M-VAVE FM-1, on fm1-base (tools/build.py)
-name = "MANIFOLD"
+# MATHS: a generative resonator-bank instrument for the M-VAVE FM-1, on fm1-base (tools/build.py)
+name = "MATHS"
 id_prefix = "FM-1_63"          # package identity: dev FM-1_6300, releases FM-1_63XXYYZZ
 usb_manufacturer = "M-Vave"
 usb_product = "MATHS"
@@ -16,6 +16,6 @@ backup = true                  # USB backup/restore of the 64 MATHS patches
 usb_host = true             # USB MIDI host mode, selected from Setup > USB
 bt_log = true                  # the audio set-up step by step on the radio's log (the installer's "Read the crash report")
 tagline = "a manifold of just-intonation resonators, struck, bowed and breathed by a generative rhythm section"
-repo = "https://github.com/stets43/Manifold"
+repo = ""
 licence = "MPL-2.0"
 credits = "Built on fm1-base by Charles Vestal (MPL-2.0)."

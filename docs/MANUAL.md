@@ -1,10 +1,10 @@
-# MANIFOLD — User Guide
+# MATHS — User Guide
 
 **Generative just-intonation firmware for the M-VAVE FM-1**
 
 ![The Perform page](img/manual/perform.png)
 
-MANIFOLD turns the FM-1 into a self-playing instrument. Two **layers** of moving points wander over a map of a
+MATHS turns the FM-1 into a self-playing instrument. Two **layers** of moving points wander over a map of a
 scale, and every note they pass near sounds, as loud as the points near it. Nothing is sequenced: there are no steps,
 no patterns and no note triggers. The motion is continuous, the loudness is continuous, and the rhythm is a
 continuous landscape the motion is shaded by. You steer it with four performance knobs, play into it with the keys,
@@ -22,7 +22,7 @@ This guide covers installing the firmware, playing it, and every page and settin
 
 1. Quick start
 2. Install
-3. How MANIFOLD thinks
+3. How MATHS thinks
 4. The screen
 5. Controls at a glance
 6. The Perform page
@@ -87,7 +87,7 @@ mutes, undo and panic.
 
 ### Play it as a synth
 
-The keys always play, with or without PLAY. **Stopped**, nothing moves and nothing plays by itself: MANIFOLD is a
+The keys always play, with or without PLAY. **Stopped**, nothing moves and nothing plays by itself: MATHS is a
 polyphonic synth, every key a note of the scale (key 1 low, each key up the next note), always in tune with the
 patch. OCT − and OCT + shift by a scale period. Each layer's **Contour** (EDIT and ARP, *Envelope* tab, K3) shapes its
 notes: high is struck (a fast rise and fall), low is bowed (a slow rise, long hold and slow release). The voices (ENV
@@ -97,7 +97,7 @@ jack) play the scale note nearest their pitch, with velocity. Press PLAY to let 
 
 ### Tuning: just or equal
 
-MANIFOLD tunes in **just intonation**: every note is a whole-number ratio of the scale's root (3/2, 5/4, 7/4…), and
+MATHS tunes in **just intonation**: every note is a whole-number ratio of the scale's root (3/2, 5/4, 7/4…), and
 every partial of every note a whole-number multiple of it, so chords fuse instead of beating, and intervals outside
 the piano's, such as the natural seventh (7/4), are notes of their own. Most other instruments use **12-tone equal temperament**, where every semitone is the
 same size and every interval but the octave is slightly out of tune. **Temper** (SEL, the *Temper & surface* tab, K1)
@@ -115,22 +115,22 @@ the 11th by half) and lose their character; a mode or the Chromatic scale gives 
 
 ## Install
 
-MANIFOLD is a single firmware file, `manifold-VERSION.fwsc`. Installing it replaces the FM-1's current firmware;
+MATHS is a single firmware file, `maths-VERSION.fwsc`. Installing it replaces the FM-1's current firmware;
 you can go back to the stock firmware or any other FM-1 firmware the same way.
 
 **From the web installer** (Chrome or Edge, desktop):
 
 1. Connect the FM-1 to the computer with a USB data cable and switch it on.
-2. Open the installer page on the MANIFOLD site and press **Connect**. Pick the FM-1 when the browser asks.
-3. Press **Install** and wait for it to finish. The FM-1 restarts into MANIFOLD.
+2. Open the installer page on the MATHS site and press **Connect**. Pick the FM-1 when the browser asks.
+3. Press **Install** and wait for it to finish. The FM-1 restarts into MATHS.
 
-**From the command line** (with [fm1-base](https://github.com/charlesvestal/fm1-base) checked out):
+**From the command line** (with fm1-base checked out):
 
 ```
-python3 tools/fm1_install.py manifold-VERSION.fwsc
+python3 tools/fm1_install.py maths-VERSION.fwsc
 ```
 
-**Try it first in the browser.** The MANIFOLD site has the whole firmware running in WebAssembly on a drawn FM-1
+**Try it first in the browser.** The MATHS site has the whole firmware running in WebAssembly on a drawn FM-1
 (the *emu* page): click the buttons, drag the knobs, play the keys with the mouse or the computer keyboard. It
 sounds the same as the FM-1, and patches you store there are kept in the browser.
 
@@ -139,7 +139,7 @@ its root on A1. It is silent until you press PLAY (the keys play at once).
 
 ---
 
-## How MANIFOLD thinks
+## How MATHS thinks
 
 ### The scale is a map
 
@@ -634,7 +634,7 @@ motion follow it.
 
 ### Patterns
 
-Each drum can either take part in the choice above (**Linear**: one drum per event, MANIFOLD's own drumming) or
+Each drum can either take part in the choice above (**Linear**: one drum per event, MATHS's own drumming) or
 play a **pattern**: a line from a library trained on 678 house, techno, breakbeat, drum'n'bass, hip-hop, funk, Latin
 and indie patterns (108 kick lines, 77 snare, 25 hat, 62 percussion, each one or two bars of 16ths). The two live side by side,
 a drum at a time: a patterned kick and snare with a linear hat and tom is the stream's own drumming over a genre
@@ -650,7 +650,7 @@ skeleton.
 - **Density** thins a pattern from its weakest steps: a step sounds only if the stream without swing is strong enough
   at its place in the bar (the 16ths go first, then the off-beats; the downbeat last). Ghost notes need more.
 - **Fills**: on the second half of every fourth bar, a drum may play a busier relative of its line instead.
-- **Ghosts**: the patterned drums also take part in the linear choice, quietly: MANIFOLD's own fills between the
+- **Ghosts**: the patterned drums also take part in the linear choice, quietly: MATHS's own fills between the
   pattern's hits.
 - **Rotate** delays a line by 16ths (the hats moved by two are off-beat hats); **Length** loops it over its first
   2–32 steps against the bar (a 12-step percussion line over a 16-step bar drifts round it: polymeter).
@@ -874,14 +874,14 @@ it, **Drums + FX**, and the **Total**. **Peak** is the worst block, **Platform**
 **Xruns** the blocks that ran out of time, **over 90 %** the blocks close to it, and **voices** the current voice
 cap.
 
-If the audio ever runs out of time, MANIFOLD drops a voice at once (a thinner chord, never a click) and gives voices
+If the audio ever runs out of time, MATHS drops a voice at once (a thinner chord, never a click) and gives voices
 back one every 4 s while it keeps up. "OVER n" in the Perform page's header counts these moments.
 
 ---
 
 ## MIDI
 
-MANIFOLD is a USB MIDI device, and a Bluetooth MIDI device.
+MATHS is a USB MIDI device, and a Bluetooth MIDI device.
 
 **In** (on the MIDI channel set in Setup, or any channel at Omni):
 
@@ -892,14 +892,14 @@ MANIFOLD is a USB MIDI device, and a Bluetooth MIDI device.
 | CC 21, 22, 23, 24 | the Timbre, Groove, Space and Motion knobs |
 | CC 120, CC 123 | everything off |
 
-MANIFOLD does not follow incoming MIDI clock.
+MATHS does not follow incoming MIDI clock.
 
 ### MIDI out
 
-What MANIFOLD plays can go out over USB and Bluetooth MIDI: the layers' notes, the keys, the drums, the knobs and the
+What MATHS plays can go out over USB and Bluetooth MIDI: the layers' notes, the keys, the drums, the knobs and the
 clock. **It sends only while something listens**: a computer (or another USB host) that has set up USB MIDI, or a
 Bluetooth MIDI link. A USB charger or power bank does not count. With nothing listening, MIDI out is idle. When a
-link arrives it is given the MPE set-up (in MPE), the knobs' CCs, a Start at the next bar (if MANIFOLD is playing)
+link arrives it is given the MPE set-up (in MPE), the knobs' CCs, a Start at the next bar (if MATHS is playing)
 and then the notes as they sound; when it goes, it is forgotten. (The TRS jack is MIDI in only: the FM-1 has no
 output on it. For 5-pin DIN out, go through a USB host MIDI box.)
 
@@ -926,18 +926,18 @@ thinned rather than as a flood. Stopped (PLAY), the layers send nothing; the key
 
 **MPE.** One zone: channel 1 is its master, channels 2–15 its 14 notes (shared by the layers, the keys and pitched
 drums). Each note's pitch bend, sent just before its note-on, is set for a bend range of ±48 semitones, MPE's
-standard (0.6 cents a step). MANIFOLD sends the MPE configuration message when a link arrives and when you choose MPE,
+standard (0.6 cents a step). MATHS sends the MPE configuration message when a link arrives and when you choose MPE,
 and most MPE instruments set themselves up from it; on one that does not, set its pitch-bend range to 48. With 14
 notes sounding, a key, or a layer note louder than the quietest one, takes the quietest one's channel. The kit goes
 on channel 16, outside the zone.
 
 **The drums** go out when the hit sounds (timed to the audio within a millisecond), each as a 20 ms note.
 
-**The knobs** you turn go out as CC 21–24 (Timbre, Groove, Space, Motion: the numbers MANIFOLD takes in), on the MIDI
+**The knobs** you turn go out as CC 21–24 (Timbre, Groove, Space, Motion: the numbers MATHS takes in), on the MIDI
 channel (channel 1 at Omni, and in MPE), 30 times a second at most. A knob moved by a scene, a roll or incoming MIDI
-is not sent, so a DAW playing back what it recorded does not fight itself. Nothing MANIFOLD receives is sent back.
+is not sent, so a DAW playing back what it recorded does not fight itself. Nothing MATHS receives is sent back.
 
-**The clock:** 24 pulses a quarter note at MANIFOLD's tempo, Start when it starts (at the beginning of a bar) and
+**The clock:** 24 pulses a quarter note at MATHS's tempo, Start when it starts (at the beginning of a bar) and
 Stop when it stops. Swing is not in the clock. Over Bluetooth a computer receives MIDI in steps of about 7.5 ms, so
 for tight sync use USB.
 
@@ -950,7 +950,7 @@ settings lets the notes go first.
 
 ## Bluetooth audio
 
-MANIFOLD can **send** its audio to Bluetooth headphones and speakers. It cannot receive audio.
+MATHS can **send** its audio to Bluetooth headphones and speakers. It cannot receive audio.
 
 ![Bluetooth audio](img/manual/setup-2.png)
 
@@ -980,17 +980,17 @@ of a device's audio inputs in turn for SBC, so a device that offers AAC or its o
 ## USB audio
 
 The USB cable carries audio both ways as well as MIDI, with no driver to install: the FM-1 is a class-compliant USB
-audio device (UAC1) named **MANIFOLD FM-1**, for macOS, Windows and Linux, and most tablets and phones that take USB
+audio device (UAC1) named **MATHS FM-1**, for macOS, Windows and Linux, and most tablets and phones that take USB
 audio.
 
-**Record the FM-1 on a computer.** Connect it with a USB data cable and choose **MANIFOLD FM-1** as the input in your
+**Record the FM-1 on a computer.** Connect it with a USB data cable and choose **MATHS FM-1** as the input in your
 recording software (or in the system's sound settings). It sends the FM-1's stereo output, 16-bit, at 44.1 kHz (the only
 rate it offers: a session at 48 kHz is converted by the computer). What is recorded is
 exactly what the speaker plays, after the effects and the limiter, at the **MASTER** knob's level. Turn MASTER most of
 the way up while recording: with 16 bits, a quiet setting records a quiet, noisier signal. The recording never
 contains the computer's own audio (below), so a computer playing back what it records makes no loop.
 
-**Play the computer through the FM-1.** Choose **MANIFOLD FM-1** as the output too: the computer's audio is mixed
+**Play the computer through the FM-1.** Choose **MATHS FM-1** as the output too: the computer's audio is mixed
 into the FM-1's speaker and headphones (44.1 kHz too), also at MASTER's level, and goes out over Bluetooth audio if that is
 streaming. Use it to play along with a track, or to monitor a recording through the FM-1's headphones.
 
@@ -1022,7 +1022,7 @@ busier on one side and sparser on the other.
 swells now open the reverb and delay. Lock the matrix with SAVE + LFO.
 
 **A house groove from scratch.** PRESET → House. Drums → Patterns: if the kick is not four on the floor, turn K1
-to a neighbour that is. Pattern feel: Ghosts 0 for a clean groove, 30 % for MANIFOLD's own fills between. Mutes: the
+to a neighbour that is. Pattern feel: Ghosts 0 for a clean groove, 30 % for MATHS's own fills between. Mutes: the
 tom (an open hat) mutes the hat.
 
 **A boom-bap loop you can play over.** PRESET → Hip-hop. Layer 1 → Keys: Keys pull the points Off, so the keys play
@@ -1036,7 +1036,7 @@ exactly their notes over the beat. Turn Groove to move the patterns to busier or
 
 ## Troubleshooting
 
-**Nothing records over USB.** Choose MANIFOLD FM-1 as the recording input, check the cable carries data (charging-only
+**Nothing records over USB.** Choose MATHS FM-1 as the recording input, check the cable carries data (charging-only
 cables do not), and turn MASTER up: the recording follows it.
 
 **No sound.** Press PLAY (the generators start stopped). Check Master (FX → Output) and the layer levels. Check the
@@ -1058,7 +1058,7 @@ refused speakers that set up the stream themselves). Then see [Bluetooth audio](
 set-up's log.
 
 **Saved patches or settings are gone after power-off.** FM-1s sold since autumn 2026 carry a different flash chip
-(UC25HQ80). MANIFOLD before 1.0.3 did not recognise it and kept everything in memory only. Install 1.0.3 or later.
+(UC25HQ80). MATHS before 1.0.3 did not recognise it and kept everything in memory only. Install 1.0.3 or later.
 
 **The battery gauge.** It reads the battery once at power-on and then every 10 s (in a slot of the key scan that no
 key uses, so playing is never affected), averaged over about 40 s. On USB power it shows USB.
@@ -1067,33 +1067,33 @@ key uses, so playing is never affected), averaged over about 40 s. On USB power 
 
 ## For developers
 
-MANIFOLD is open source (MPL-2.0) and builds on [fm1-base](https://github.com/charlesvestal/fm1-base). This part
+MATHS is open source (MPL-2.0) and builds on fm1-base. This part
 describes the engine's mathematics and the code's organisation.
 
 ### Building
 
 ```
-git clone https://github.com/stets43/Manifold
+# Prerequisite: check out MATHS beside fm1-base before running these commands.
 git clone --recursive https://github.com/charlesvestal/fm1-base
 cd fm1-base
 git checkout 2d8ed74 && (cd bsp && git checkout 773b0b9)
-git apply ../Manifold/patches/fm1-base.patch
-(cd bsp && git apply ../../Manifold/patches/felucca-bsp.patch)
-python3 tools/build.py ../Manifold --host        # the host simulator: any Linux or macOS
-../Manifold/build/host/manifold_host ../Manifold/tests/basic.txt ../Manifold/build/host
+git apply ../MATHS/patches/fm1-base.patch
+(cd bsp && git apply ../../MATHS/patches/felucca-bsp.patch)
+python3 tools/build.py ../MATHS --host        # the host simulator: any Linux or macOS
+../MATHS/build/host/manifold_host ../MATHS/tests/basic.txt ../MATHS/build/host
 tools/get_toolchain.sh                           # JieLi's clang for pi32v2
 export JIELI_TOOLCHAIN=~/.jieli/toolchain AC79_SDK=/path/to/fw-AC79_AIoT_SDK
-python3 tools/build.py ../Manifold --release 1.0.8 # -> build/manifold-1.0.8.fwsc
+python3 tools/build.py ../MATHS --release 0.19.11 # -> build/maths-0.19.11.fwsc
 ```
 
-MANIFOLD needs a few changes to fm1-base (a larger RAM code window for its control tick, the battery read in the key
+MATHS needs a few changes to fm1-base (a larger RAM code window for its control tick, the battery read in the key
 scan's pot slot, Bluetooth audio's acceptor role, both flash chips, and the store's `APP_STORE_POOL_FOREIGN`); they are
 in `patches/`, against the fm1-base and felucca-bsp commits above.
 
 **The store.** The 64 patch slots and the Bluetooth record share fm1-base's pool (`APP_STORE_POOL`, app.h): 69
 sectors from 0x97000, one copy per sector, the newest valid copy of an object winning, so a power cut during a save
 leaves the previous copy. 1.0's 16 slot pairs sat at the pool's first 32 sectors and are read as pool copies as they
-are; the Bluetooth record's pair at 0xDE000 moves in at the first boot. A slot's current copy that is not a MANIFOLD
+are; the Bluetooth record's pair at 0xDE000 moves in at the first boot. A slot's current copy that is not a MATHS
 patch (another firmware's record of the same format) is erased at boot. A patch is 3052 bytes.
 
 The device build needs three files from JieLi's AC79 SDK (`cpu/wl82/tools/uboot.boot`, `cfg_tool.bin`,
@@ -1430,7 +1430,6 @@ ahead, a 16-sample attack and ~280 ms release, ceiling −0.5 dBFS; then a soft 
 
 ### Licence and credits
 
-MANIFOLD is MPL-2.0. It is built on fm1-base by Charles Vestal (MPL-2.0), which includes code by Leo Kuroshita
-(Felucca), Chris Farrell and others; see fm1-base's LICENSING.md. A firmware built with fm1-base's own Bluetooth stack
+MATHS is MPL-2.0. It is built on Manifold (versions 1.0.8–1.0.14) by Colin Stets (`stets43`), which in turn is built on fm1-base by Charles Vestal (MPL-2.0). fm1-base includes code by Leo Kuroshita (Felucca), Chris Farrell and others; see fm1-base's LICENSING.md. A firmware built with fm1-base's own Bluetooth stack
 also contains Apache-2.0 and BSD-2-Clause code (an SBC encoder, micro-ecc, JieLi radio tables): their licence texts
 ship with the firmware.

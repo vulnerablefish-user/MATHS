@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MANIFOLD · generative just intonation for the M-VAVE FM-1</title>
-<meta name="description" content="MANIFOLD: open-source generative firmware for the M-VAVE FM-1. Moving points on a just-intonation Tonnetz, a continuous rhythm, drums that ride the synth.">
+<title>MATHS · generative just intonation for the M-VAVE FM-1</title>
+<meta name="description" content="MATHS: open-source generative firmware for the M-VAVE FM-1. Moving points on a just-intonation Tonnetz, a continuous rhythm, drums that ride the synth.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23000'/%3E%3Cpath d='M3 8h10M8 3v10' stroke='%2340a8e8' stroke-width='2'/%3E%3C/svg%3E">
 <style>
 @font-face { font-family: "Barlow SC"; src: url(fonts/BarlowSemiCondensed-Medium.ttf); font-weight: 500; font-display: swap; }
@@ -91,8 +91,8 @@ p + p { margin-top: 10px; }
 <body>
 
 <header class="bar">
-  <span class="name">MANIFOLD</span><span class="sub">for the M-VAVE FM-1</span>
-  <span class="right"><a class="src" href="{{REPO}}">Source</a> v{{VERSION}} <span class="tri"></span></span>
+  <span class="name">MATHS</span><span class="sub">for the M-VAVE FM-1</span>
+  <span class="right">v{{VERSION}} <span class="tri"></span></span>
 </header>
 
 <section class="hero">
@@ -100,7 +100,7 @@ p + p { margin-top: 10px; }
     <canvas class="map" id="map" width="300" height="300" aria-label="Points moving over a just-intonation lattice"></canvas>
   </div>
   <div>
-    <h1>MANIFOLD</h1>
+    <h1>MATHS</h1>
     <p class="tag">Generative just intonation. Nothing is sequenced.</p>
     <p class="lede">Firmware that turns the FM-1 into a self-playing instrument. Two layers of moving points wander over
     a map of a just-intonation scale, and every note they pass near sounds. The rhythm is a continuous landscape, the
@@ -112,7 +112,7 @@ p + p { margin-top: 10px; }
       <a class="row" href="firmware/{{PKG}}"><span class="k">K3</span><span>Download the firmware</span><span class="v">{{PKG}}</span><span class="b"><i style="--w:55%"></i></span></a>
       <a class="row" href="backup/"><span class="k">K4</span><span>Back up and restore patches</span><span class="v">64 saved slots</span><span class="b"><i style="--w:72%"></i></span></a>
       <a class="row" href="manual/"><span class="k">K5</span><span>User guide</span><span class="v">every page</span><span class="b"><i style="--w:86%"></i></span></a>
-      <a class="row" href="downloads/manifold-offline-toolset.zip"><span class="k">K6</span><span>Download the offline toolset</span><span class="v">ZIP · no internet needed</span><span class="b"><i style="--w:92%"></i></span></a>
+      <a class="row" href="downloads/maths-offline-toolset.zip"><span class="k">K6</span><span>Download the offline toolset</span><span class="v">ZIP · no internet needed</span><span class="b"><i style="--w:92%"></i></span></a>
       <a class="row" href="samples/"><span class="k">K7</span><span>Manage sample bank</span><span class="v">USB-MIDI · SysEx</span><span class="b"><i style="--w:80%"></i></span></a>
     </nav>
   </div>
@@ -169,8 +169,8 @@ move, add to or gate the other. The <a href="manual/#for-developers">developer n
 </div>
 
 <nav class="tabs" id="themes" aria-label="Color theme"></nav>
-<p class="hint">The nine color themes of Setup → General. MANIFOLD is MPL-2.0, built on
-<a href="https://github.com/charlesvestal/fm1-base">fm1-base</a> by Charles Vestal. Not affiliated with M-VAVE.</p>
+<p class="hint">The nine color themes of Setup → General. MATHS is MPL-2.0, built on
+fm1-base by Charles Vestal. Not affiliated with M-VAVE.</p>
 
 <script>
 /* the themes, as in the firmware (app.c THEMES) */
@@ -178,8 +178,8 @@ const T = [["Glacier","64,168,232","168,226,255"],["Ember","232,128,32","255,196
   ["Rose","228,88,132","255,168,196"],["Violet","148,112,240","208,184,255"],["Sunset","240,100,64","255,208,128"],
   ["Lagoon","40,168,168","128,236,220"],["Gold","204,164,40","255,228,128"],["Mono","184,184,192","244,244,248"]];
 const nav = document.getElementById("themes"), root = document.documentElement.style;
-let cur = 0;
-try { cur = Math.max(0, T.findIndex(t => t[0] === localStorage.getItem("manifold-theme"))); } catch (e) {}
+let cur = 5; // Sunset is the first-visit default.
+try { const saved = T.findIndex(t => t[0] === localStorage.getItem("manifold-theme")); if (saved >= 0) cur = saved; } catch (e) {}
 function apply(i) {
   cur = i; root.setProperty("--amb", `rgb(${T[i][1]})`); root.setProperty("--hi", `rgb(${T[i][2]})`);
   [...nav.children].forEach((b, j) => b.classList.toggle("on", j === i));
