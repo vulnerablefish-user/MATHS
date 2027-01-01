@@ -8123,6 +8123,67 @@ static void scenes_from(const patch_t *p)
     scene_cur = 0xFF;
 }
 
+#define STARTUP_SAMPLE_TEMPLATE_MAGIC 0x3154534Du /* "MST1" */
+#define STARTUP_SAMPLE_TEMPLATE_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint8_t version;
+    uint8_t reserved[3];
+    maths_sample_config_t config;
+} startup_sample_template_t;
+
+static void startup_sample_template_apply(void)
+{
+    startup_sample_template_t stored;
+    maths_sample_entry_t entry;
+    int got = plat_store_load(OBJ_SAMPLE_TEMPLATE, &stored, (uint32_t)sizeof stored);
+    unsigned i;
+
+    if (got != (int)sizeof stored || stored.magic != STARTUP_SAMPLE_TEMPLATE_MAGIC ||
+        stored.version != STARTUP_SAMPLE_TEMPLATE_VERSION ||
+        stored.reserved[0] || stored.reserved[1] || stored.reserved[2] ||
+        !maths_sample_config_valid(&stored.config)) {
+        memset(&stored, 0, sizeof stored);
+        stored.magic = STARTUP_SAMPLE_TEMPLATE_MAGIC;
+        stored.version = STARTUP_SAMPLE_TEMPLATE_VERSION;
+        maths_sample_config_defaults(&stored.config);
+        stored.config.lane[0].slot = 0u; /* kick */
+        stored.config.lane[0].level = 32u; /* about 25% */
+        stored.config.lane[1].slot = 1u; /* snare */
+        stored.config.lane[1].level = 19u; /* about 15% */
+        stored.config.lane[2].slot = 2u; /* closed hat; slot 3 is its open pair */
+        stored.config.lane[2].level = 19u; /* about 15% */
+        (void)plat_store_save(OBJ_SAMPLE_TEMPLATE, &stored, (uint32_t)sizeof stored);
+    }
+
+    /* Keep the persistent template intact; disable only unavailable lanes in this boot's live copy. */
+    sample_config_ui = stored.config;
+    if (!maths_sample_bank_ready()) {
+        for (i = 0; i < MATHS_SAMPLE_EVENT_LANE; ++i)
+            sample_config_ui.lane[i].slot = MATHS_SAMPLE_SLOT_NONE;
+    } else {
+        for (i = 0; i < 2u; ++i) {
+            if (!DSP_FAR(maths_sample_bank_get)(sample_config_ui.lane[i].slot, &entry) ||
+                !entry.sample_count || !entry.sample_rate)
+                sample_config_ui.lane[i].slot = MATHS_SAMPLE_SLOT_NONE;
+        }
+        /* A hat is a closed/open pair: leave the whole lane empty unless both slots exist. */
+        if (sample_config_ui.lane[2].slot == MATHS_SAMPLE_SLOT_NONE ||
+            sample_config_ui.lane[2].slot + 1u >= MATHS_SAMPLE_BANK_SLOTS ||
+            !DSP_FAR(maths_sample_bank_get)(sample_config_ui.lane[2].slot, &entry) ||
+            !entry.sample_count || !entry.sample_rate ||
+            !DSP_FAR(maths_sample_bank_get)((uint8_t)(sample_config_ui.lane[2].slot + 1u), &entry) ||
+            !entry.sample_count || !entry.sample_rate)
+            sample_config_ui.lane[2].slot = MATHS_SAMPLE_SLOT_NONE;
+    }
+    sample_config_ui.lane[MATHS_SAMPLE_EVENT_LANE].slot = MATHS_SAMPLE_SLOT_NONE;
+    S.sample_config = sample_config_ui;
+    for (i = 0; i < MATHS_SAMPLE_LANE_COUNT; ++i)
+        DSP_FAR(maths_sample_playback_set_filter)(&S.sample_playback[i],
+            S.sample_config.lane[i].low_cut, S.sample_config.lane[i].high_cut);
+}
+
 void app_init(void)
 {
     int k;
@@ -8261,6 +8322,7 @@ void app_init(void)
     S.rebuild_pending = 0;
     S.duck = S.duck_tgt = 1.0f;
     (void)maths_sample_bank_init(); /* validate an optional sample bank before audio starts */
+    startup_sample_template_apply(); /* global defaults apply only to the fresh cold-boot patch */
     builds++;
 }
 

@@ -34,11 +34,10 @@ enum { OBJ_SETTINGS, OBJ_PANEL,
        OBJ_P8, OBJ_P9, OBJ_P10, OBJ_P11, OBJ_P12, OBJ_P13, OBJ_P14, OBJ_P15,
        OBJ_BLE,                          /* Bluetooth: the radio's address and the audio devices' keys */
        OBJ_P16,                          /* slots 17..64 (banks B..D): OBJ_P16 + slot - 16 */
-       OBJ_NOBJ = OBJ_P16 + N_PATCH - 16 };
-/* The pool (fm1-base storage.c): the 64 slots and Bluetooth's share the 69 sectors 0x97000..0xDBFFF (the panel's pair
- * at 0xDC000 after it), one copy per sector, instead of a sector pair each (34 pairs would not fit). 1.0's 16 slot
- * pairs, at the pool's first 32 sectors, are pool copies as they are; Bluetooth's pair at 0xDE000 (sectors 71..72 from
- * the base: "OLD" 73) moves in at the first boot. 65 objects in 69 sectors: four to spare, a save always finds one. */
+       OBJ_SAMPLE_TEMPLATE = OBJ_P16 + N_PATCH - 16,
+       OBJ_NOBJ = OBJ_SAMPLE_TEMPLATE + 1 };
+/* The pool (fm1-base storage.c): the 64 slots, Bluetooth and the global sample template share the 69 sectors
+ * 0x97000..0xDBFFF (the panel's pair at 0xDC000 after it). 66 objects in 69 sectors: three spare. */
 #define APP_STORE_POOL
 #define APP_STORE_POOL_BASE 0x97000u
 #define APP_STORE_POOL_N 69u
@@ -48,7 +47,7 @@ enum { OBJ_SETTINGS, OBJ_PANEL,
 /* a pooled copy that is not MANIFOLD's: a patch slot's current copy whose payload is neither a recognised
  * MANIFOLD patch nor a valid Song Project is erased at boot, so it cannot stand in front of a valid older copy
  * (storage.c st_pool_boot) */
-#define APP_STORE_POOL_FOREIGN(obj, p, n) ((obj) != OBJ_BLE && !manifold_patch_magic((const unsigned char *)(p), (n)) && !song_project_wire_valid((const uint8_t *)(p), (size_t)(n)))
+#define APP_STORE_POOL_FOREIGN(obj, p, n) ((obj) != OBJ_BLE && (obj) != OBJ_SAMPLE_TEMPLATE && !manifold_patch_magic((const unsigned char *)(p), (n)) && !song_project_wire_valid((const uint8_t *)(p), (size_t)(n)))
 static inline int manifold_patch_magic(const unsigned char *p, unsigned n)
 {
     return n >= 4u && p[1] == 0x50u && p[2] == 0x4Eu && p[3] == 0x4Du && (p[0] == 0x32u || p[0] == 0x38u || p[0] == 0x39u || p[0] == 0x41u || p[0] == 0x42u || p[0] == 0x43u || p[0] == 0x44u || p[0] == 0x45u || p[0] == 0x46u || p[0] == 0x47u || p[0] == 0x48u || p[0] == 0x49u);
