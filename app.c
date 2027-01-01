@@ -11327,7 +11327,7 @@ static int fx_filter_release(void)
 static void fx_filter_set(uint8_t mode)
 {
     float morph = mode == 1u ? 0.0f : 1.0f;
-    float cutoff = mode == 1u ? 0.28217f : 0.83441f;
+    float cutoff = mode == 1u ? 0.28217f : 0.77542f;
     if (!ui.fx_filter_active) {
         ui.fx_filter_saved_morph = S.target[P_FLT_MORPH];
         ui.fx_filter_saved_cut = S.target[P_FLT_CUT];
@@ -14138,8 +14138,8 @@ static void draw_home(void)
  * y=0..95; the information stripe at y=101 and chips at y=120 remain untouched. */
 static int draw_home_anim(void)
 {
-    if (ui.perf_mode == 3u || ui.perf_mode == 4u)
-        return 0;                       /* meter and LFO overlay use their full renderers */
+    if (ui.perf_mode == 3u || ui.perf_mode == 4u || ui.perf_mode == 5u)
+        return 0;                       /* meter, LFO overlay and FX Performance use their full renderers */
 
     if (ui.perf_mode == 1u || ui.perf_mode == 2u) {
         cv_begin_local_band(0u, 72u, C_BLACK);
