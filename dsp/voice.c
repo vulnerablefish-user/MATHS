@@ -702,10 +702,17 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     if (cap < 3) cap = 3; if (cap > MAX_VOICES) cap = MAX_VOICES;
     uint8_t in[MAX_NODES]; NOUNROLL for (int i = 0; i < MAX_NODES; i++) in[i] = 0;   /* (no memset: this runs from RAM and calls nothing in the flash) */
     int cand = 0;                                                    /* (the usual case: no more are sounding than the cap: all of them) */
+    int rising = 0;                                                  /* cheap early warning of new node activity */
     float hl[MAX_NODES]; NOUNROLL for (int i = 0; i < MAX_NODES; i++) hl[i] = 0.f;   /* a voice's hits: it comes first */
     for (int h = 0; h < nh; h++) if (hs[h]->node < N) hl[hs[h]->node] += 4.f * (hs[h]->h0 > hs[h]->h1 ? hs[h]->h0 : hs[h]->h1);
     float lvs[MAX_NODES];
-    for (int i = 0; i < N; i++) { float lv = (g->a[i] > L->vs[i].a ? g->a[i] : L->vs[i].a) + hl[i]; lvs[i] = lv; if (lv > 1e-4f) { in[i] = 1; cand++; } }
+    for (int i = 0; i < N; i++) {
+        float a = g->a[i], prev = L->vs[i].a;
+        float lv = (a > prev ? a : prev) + hl[i];
+        lvs[i] = lv;
+        if (lv > 1e-4f) { in[i] = 1; cand++; }
+        if (a > prev + .02f) rising++;
+    }
     if (cand > cap) {   /* (more than the cap: the loudest cap of them, in one pass; a tie to the lower node, as before) */
         int top[MAX_VOICES], nt = 0;
         for (int i = 0; i < N; i++) {
@@ -732,6 +739,14 @@ DSP_RAM void layer_render(Synth *s, int l, float *Lo, float *Ro, int n) {
     int nv = 0, nosc = 0, nf = 0;
     const int capo = OSC_CAP, hard = capo + capo / 8;   /* (every oscillator counts against it: copies and tails too) */
     float thr = g_thr[l];
+    /* Conservative same-block forecast: previous measured oscillator demand
+       plus a fixed allowance for each strongly rising node. This is a cheap
+       warning signal, not a second partial-rendering pass. */
+    int forecast = L->n_osc + rising * 8;
+    if (forecast > capo - capo / 8) {
+        thr *= 1.3f;
+        if (thr > .1f) thr = .1f;
+    }
     float kw = thr > 2.f * OSC_FLOOR ? 1.f : (thr - OSC_FLOOR) * (1.f / OSC_FLOOR);   /* (the knee deepens as the floor rises) */
     float fc = 250.f * fexp2(6.f * tone), ifc2 = 1.f / (fc * fc);   /* (Tone's corner: the layer's, worked out once) */
     /* (test12) a struck body (Percussion, gen.c rh_tick): each note's strike restarts its partials together (one
