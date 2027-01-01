@@ -14182,6 +14182,78 @@ static void draw_home_chips(void)
     }
 }
 
+/* Static navigation guide shown only on the initial Home Perform screen. */
+static void draw_home_nav_guide(int32_t top, int32_t height)
+{
+    static const char *const KEY[6] = { "FX", "ENV", "ARP", "LFO", "SEQ", "EDIT" };
+    static const char *const DEST[6] = {
+        "Performance FX", "Envelopes", "Vocabulary",
+        "Modulation", "Drum patterns", "Song Editor"
+    };
+    int i;
+    for (i = 0; i < 6; i++) {
+        int32_t x = (i % 3) * 80;
+        int32_t y = (i / 3) * 46 + 3;
+        int32_t ix = x + 49;
+        int32_t iy = y + 5;
+        if (y + 44 <= top || y >= top + height)
+            continue;
+        cv_rect(x, y, 78, 44, C_HI);
+        cv_text(x + 4, y + 3, &FONT_B, KEY[i], C_BLACK);
+        clip_text(x + 4, y + 29, 70, &FONT_T, DEST[i], C_BLACK);
+
+        /* Compact black line-art icons, kept consistent across all six tiles. */
+        if (i == 0) {                 /* FX: three performance sliders */
+            int k;
+            for (k = 0; k < 3; k++) {
+                int32_t sy = iy + k * 6;
+                cv_line(ix, sy, ix + 22, sy, C_BLACK);
+                cv_rect(ix + (k == 0 ? 5 : k == 1 ? 14 : 9), sy - 2, 3, 5, C_BLACK);
+            }
+        } else if (i == 1) {          /* ENV: ADSR envelope */
+            cv_line(ix, iy + 17, ix + 3, iy + 17, C_BLACK);
+            cv_line(ix + 3, iy + 17, ix + 8, iy + 1, C_BLACK);
+            cv_line(ix + 8, iy + 1, ix + 14, iy + 7, C_BLACK);
+            cv_line(ix + 14, iy + 7, ix + 19, iy + 7, C_BLACK);
+            cv_line(ix + 19, iy + 7, ix + 23, iy + 17, C_BLACK);
+            cv_line(ix, iy + 18, ix + 23, iy + 18, C_BLACK);
+        } else if (i == 2) {          /* ARP: ascending/descending ladder */
+            cv_rect(ix, iy + 12, 4, 6, C_BLACK);
+            cv_rect(ix + 5, iy + 8, 4, 10, C_BLACK);
+            cv_rect(ix + 10, iy + 4, 4, 14, C_BLACK);
+            cv_rect(ix + 15, iy + 8, 4, 10, C_BLACK);
+            cv_rect(ix + 20, iy + 12, 4, 6, C_BLACK);
+        } else if (i == 3) {          /* LFO: sine wave and left-to-right arrow */
+            cv_line(ix, iy + 9, ix + 3, iy + 5, C_BLACK);
+            cv_line(ix + 3, iy + 5, ix + 6, iy + 3, C_BLACK);
+            cv_line(ix + 6, iy + 3, ix + 9, iy + 5, C_BLACK);
+            cv_line(ix + 9, iy + 5, ix + 12, iy + 9, C_BLACK);
+            cv_line(ix + 12, iy + 9, ix + 15, iy + 13, C_BLACK);
+            cv_line(ix + 15, iy + 13, ix + 18, iy + 15, C_BLACK);
+            cv_line(ix + 18, iy + 15, ix + 21, iy + 13, C_BLACK);
+            cv_line(ix + 2, iy + 20, ix + 22, iy + 20, C_BLACK);
+            cv_line(ix + 18, iy + 17, ix + 22, iy + 20, C_BLACK);
+            cv_line(ix + 18, iy + 23, ix + 22, iy + 20, C_BLACK);
+        } else if (i == 4) {          /* SEQ: 3 x 4 step grid */
+            int r, c;
+            static const uint8_t HIT[3][4] = {
+                { 1, 0, 1, 0 }, { 0, 1, 0, 1 }, { 1, 0, 0, 1 }
+            };
+            for (r = 0; r < 3; r++)
+                for (c = 0; c < 4; c++)
+                    cv_rect(ix + c * 6, iy + r * 6, 4, 4,
+                            HIT[r][c] ? C_BLACK : C_HI);
+        } else {                      /* EDIT: page with pencil */
+            cv_rect(ix + 2, iy + 1, 14, 18, C_BLACK);
+            cv_rect(ix + 4, iy + 3, 10, 14, C_HI);
+            cv_line(ix + 5, iy + 7, ix + 12, iy + 7, C_BLACK);
+            cv_line(ix + 5, iy + 11, ix + 10, iy + 11, C_BLACK);
+            cv_line(ix + 14, iy + 16, ix + 23, iy + 7, C_BLACK);
+            cv_line(ix + 22, iy + 6, ix + 24, iy + 8, C_BLACK);
+        }
+    }
+}
+
 static void draw_home(void)
 {
     char t[48];
@@ -14196,6 +14268,8 @@ static void draw_home(void)
             draw_home_envelope_traces(band_, SMALL_BAND);
         else if (ui.perf_mode == 2u)
             draw_home_sequences(band_, SMALL_BAND);
+        else if (ui.perf_mode == 0u)
+            draw_home_nav_guide(band_, SMALL_BAND);
 
         /* Rotating information stripe, centred above the performance-key chips. */
         if (home_info_index == 0) {
