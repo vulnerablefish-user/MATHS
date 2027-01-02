@@ -12957,7 +12957,7 @@ static void map3d_project(float x, float y, int32_t *sx, int32_t *sy, float *dep
     if (depth) *depth = dp;
 }
 
-static void map3d_line(float x0, float y0, float x1, float y1, int steps, int32_t band_y, uint16_t colour)
+static void map3d_line(float x0, float y0, float x1, float y1, int steps, int32_t band_y, uint16_t colour, int thickness)
 {
     int i;
     int32_t px = 0, py = 0, lx = 0, ly = 0;
@@ -12966,8 +12966,11 @@ static void map3d_line(float x0, float y0, float x1, float y1, int steps, int32_
         float x = x0 + (x1 - x0) * t;
         float y = y0 + (y1 - y0) * t;
         map3d_project(x, y, &px, &py, 0);
-        if (i && !((py < band_y && ly < band_y) || (py >= band_y + 80 && ly >= band_y + 80)))
+        if (i && !((py < band_y && ly < band_y) || (py >= band_y + 80 && ly >= band_y + 80))) {
             cv_line(lx, ly - band_y, px, py - band_y, colour);
+            if (thickness > 1)
+                cv_line(lx + 1, ly - band_y, px + 1, py - band_y, colour);
+        }
         lx = px; ly = py;
     }
 }
@@ -12978,20 +12981,20 @@ static void map3d_wire(int32_t band_y)
     if (S.eng.surface == SURF_PLANE) {
         for (i = 0; i <= 8; i++) {
             float q = (float)i / 8.0f;
-            map3d_line(q, 0.0f, q, 1.0f, 12, band_y, C_GRAY);
-            map3d_line(0.0f, q, 1.0f, q, 12, band_y, C_GRAY);
+            map3d_line(q, 0.0f, q, 1.0f, 12, band_y, C_GRAY, 1);
+            map3d_line(0.0f, q, 1.0f, q, 12, band_y, C_GRAY, 1);
         }
     } else if (S.eng.surface == SURF_TORUS) {
         for (i = 0; i < 12; i++) {
             float q = (float)i / 12.0f;
-            map3d_line(0.0f, q, 1.0f, q, 48, band_y, C_GRAY);
-            map3d_line(q, 0.0f, q, 1.0f, 20, band_y, C_GRAY);
+            map3d_line(0.0f, q, 1.0f, q, 48, band_y, C_GRAY, 1);
+            map3d_line(q, 0.0f, q, 1.0f, 20, band_y, C_GRAY, 1);
         }
     } else {
         for (i = 1; i < 6; i++)
-            map3d_line(0.0f, (float)i / 6.0f, 1.0f, (float)i / 6.0f, 40, band_y, C_GRAY);
+            map3d_line(0.0f, (float)i / 6.0f, 1.0f, (float)i / 6.0f, 40, band_y, C_GRAY, 1);
         for (i = 0; i < 8; i++)
-            map3d_line((float)i / 8.0f, 0.0f, (float)i / 8.0f, 1.0f, 24, band_y, C_GRAY);
+            map3d_line((float)i / 8.0f, 0.0f, (float)i / 8.0f, 1.0f, 24, band_y, C_GRAY, 1);
     }
 }
 
@@ -14562,7 +14565,7 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                     }
                 }
                 bx = a->x + dx; by = a->y + dy;
-                map3d_line(a->x, a->y, bx, by, 8, y0, C_WHITE);
+                map3d_line(a->x, a->y, bx, by, 8, y0, C_WHITE, 2);
             }
         }
 
@@ -14596,12 +14599,12 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             float lv = nd->active ? fm_sqrtf(nd->level) * 40.0f : 0.0f;
             uint16_t c = S.held[i] ? C_WHITE : lv > 0.5f ? C_HI :
                          lv > 0.12f ? C_AMB : lv > 0.02f ? C_GRAY : C_DIM;
-            cv_rect(x - 2, y - 2, 4, 4, c);
+            cv_rect(x - 2, y - 2, 5, 5, c);
             if (i == S.eng.root) {
-                cv_line(x - 4, y - 4, x + 3, y - 4, C_WHITE);
-                cv_line(x - 4, y + 3, x + 3, y + 3, C_WHITE);
-                cv_line(x - 4, y - 3, x - 4, y + 2, C_WHITE);
-                cv_line(x + 3, y - 3, x + 3, y + 2, C_WHITE);
+                cv_line(x - 4, y - 4, x + 4, y - 4, C_WHITE);
+                cv_line(x - 4, y + 4, x + 4, y + 4, C_WHITE);
+                cv_line(x - 4, y - 3, x - 4, y + 3, C_WHITE);
+                cv_line(x + 4, y - 3, x + 4, y + 3, C_WHITE);
             }
         }
 
