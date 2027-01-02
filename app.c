@@ -11604,13 +11604,15 @@ static int page_of_button(uint32_t b)
 }
 
 /* LFO uses PLAY's direct held-button/timestamp test; no separate pending or debounce state. */
+static uint8_t map3d_gesture; /* LFO + map-camera knob turn */
+
 static int lfo_overlay_shown(void)
 {
     if (song_editor_active || ui.page != PG_HOME)
         return 0;
     if (!ui.map_view)
         return ui.perf_mode == 4u;
-    return (ui.btn >> B_LFO & 1u) && ui.lfo_t &&
+    return !map3d_gesture && (ui.btn >> B_LFO & 1u) && ui.lfo_t &&
            (uint32_t)(plat_ms() - ui.lfo_t) >= 450u;
 }
 
@@ -12191,12 +12193,14 @@ static void buttons_in(uint32_t btn)
     }
     /* Map retains its original held-LFO route overlay. */
     if (ui.map_view && ui.lfo_t && (down & ~(1u << B_LFO))) {
+        map3d_gesture = 0u;
         ui.lfo_t = 0;
         ui.redraw = 1;
     }
     if (ui.map_view && (up & (1u << B_LFO))) {
-        if (ui.lfo_t && now - ui.lfo_t < 450u)
+        if (ui.lfo_t && now - ui.lfo_t < 450u && !map3d_gesture)
             go_page(PG_LFO);
+        map3d_gesture = 0u;
         ui.lfo_t = 0;
         ui.redraw = 1;
     }
@@ -12888,12 +12892,133 @@ static void song_editor_split_step(int delta);
 static void song_editor_split_scene_step(int delta);
 static void song_editor_split_role_step(int delta);
 
+/* MATHS_FULL_MAP_3D_V1: lightweight screen-only surface projection.
+ * It deliberately keeps the existing 120-sample trail history in draw_full_map().
+ * The root node (Engine.root) is the camera's world-space origin, so transposition
+ * recentres the view without changing any engine coordinates. */
+static float map3d_yaw, map3d_pitch = 0.13f;
+/* Per-frame cached root and camera transform. Reused by all three screen strips. */
+static float map3d_root_x, map3d_root_y, map3d_root_z;
+static float map3d_yaw_s, map3d_yaw_c, map3d_pitch_s, map3d_pitch_c;
+
+static void map3d_surface_point(int surf, float x, float y, float *p0, float *p1, float *p2);
+
+static void map3d_prepare(void)
+{
+    float root[3];
+    if (S.eng.n_nodes > 0) {
+        uint32_t ri = S.eng.root < S.eng.n_nodes ? S.eng.root : 0u;
+        const Node *rn = &S.eng.node[ri];
+        map3d_surface_point(S.eng.surface, rn->x, rn->y,
+                            &root[0], &root[1], &root[2]);
+    } else {
+        root[0] = root[1] = root[2] = 0.0f;
+    }
+    map3d_root_x = root[0];
+    map3d_root_y = root[1];
+    map3d_root_z = root[2];
+    map3d_yaw_s = fsin(map3d_yaw);
+    map3d_yaw_c = fsin(map3d_yaw + 0.25f);
+    map3d_pitch_s = fsin(map3d_pitch);
+    map3d_pitch_c = fsin(map3d_pitch + 0.25f);
+}
+
+static void map3d_surface_point(int surf, float x, float y, float *p0, float *p1, float *p2)
+{
+    float ca = fsin(x + 0.25f), sa = fsin(x);
+    float b = surf == SURF_SPHERE ? (y - 0.5f) * 0.5f : y;
+    float cb = fsin(b + 0.25f), sb = fsin(b);
+    if (surf == SURF_SPHERE) {
+        *p0 = cb * ca; *p1 = cb * sa; *p2 = sb;
+    } else if (surf == SURF_TORUS) {
+        float r = 0.66f + 0.32f * cb;
+        *p0 = r * ca; *p1 = r * sa; *p2 = 0.32f * sb;
+    } else {
+        *p0 = (fm_clampf(x, 0.0f, 1.0f) - 0.5f) * 1.60f;
+        *p1 = (0.5f - fm_clampf(y, 0.0f, 1.0f)) * 1.60f;
+        *p2 = 0.0f;
+    }
+}
+
+static void map3d_project(float x, float y, int32_t *sx, int32_t *sy, float *depth)
+{
+    float p[3], dx, dy, dz, xx, yy, up, dp, k;
+    map3d_surface_point(S.eng.surface, x, y, &p[0], &p[1], &p[2]);
+    dx = p[0] - map3d_root_x;
+    dy = p[1] - map3d_root_y;
+    dz = p[2] - map3d_root_z;
+    xx = dx * map3d_yaw_c - dy * map3d_yaw_s;
+    yy = dx * map3d_yaw_s + dy * map3d_yaw_c;
+    up = dz * map3d_pitch_c + yy * map3d_pitch_s;
+    dp = yy * map3d_pitch_c - dz * map3d_pitch_s;
+    k = 1.0f / (1.0f + 0.18f * dp);
+    *sx = (int32_t)(120.0f + xx * k * 91.0f + 0.5f);
+    *sy = (int32_t)(112.0f - up * k * 91.0f + 0.5f);
+    if (depth) *depth = dp;
+}
+
+static void map3d_line(float x0, float y0, float x1, float y1, int steps, int32_t band_y, uint16_t colour)
+{
+    int i;
+    int32_t px = 0, py = 0, lx = 0, ly = 0;
+    for (i = 0; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        float x = x0 + (x1 - x0) * t;
+        float y = y0 + (y1 - y0) * t;
+        map3d_project(x, y, &px, &py, 0);
+        if (i && !((py < band_y && ly < band_y) || (py >= band_y + 80 && ly >= band_y + 80)))
+            cv_line(lx, ly - band_y, px, py - band_y, colour);
+        lx = px; ly = py;
+    }
+}
+
+static void map3d_wire(int32_t band_y)
+{
+    int i;
+    if (S.eng.surface == SURF_PLANE) {
+        for (i = 0; i <= 8; i++) {
+            float q = (float)i / 8.0f;
+            map3d_line(q, 0.0f, q, 1.0f, 12, band_y, C_GRAY);
+            map3d_line(0.0f, q, 1.0f, q, 12, band_y, C_GRAY);
+        }
+    } else if (S.eng.surface == SURF_TORUS) {
+        for (i = 0; i < 12; i++) {
+            float q = (float)i / 12.0f;
+            map3d_line(0.0f, q, 1.0f, q, 48, band_y, C_GRAY);
+            map3d_line(q, 0.0f, q, 1.0f, 20, band_y, C_GRAY);
+        }
+    } else {
+        for (i = 1; i < 6; i++)
+            map3d_line(0.0f, (float)i / 6.0f, 1.0f, (float)i / 6.0f, 40, band_y, C_GRAY);
+        for (i = 0; i < 8; i++)
+            map3d_line((float)i / 8.0f, 0.0f, (float)i / 8.0f, 1.0f, 24, band_y, C_GRAY);
+    }
+}
+
 static void encoders_in(void)
 {
     int32_t e[NE];
     uint32_t k;
     for (k = 0; k < NE; k++)
         e[k] = plat_enc((int)k);
+
+    /* MATHS_FULL_MAP_3D_V1: hold LFO and turn K1/K2 to rotate the map camera. */
+    if (ui.map_view && ui.lfo_t && (ui.btn & (1u << B_LFO))) {
+        if (e[EN_K1]) {
+            map3d_yaw += (float)e[EN_K1] * 0.018f;
+            map3d_yaw -= fm_floorf(map3d_yaw);
+            map3d_gesture = 1u;
+            e[EN_K1] = 0;
+            ui.redraw = 1;
+        }
+        if (e[EN_K2]) {
+            map3d_pitch += (float)e[EN_K2] * 0.018f;
+            map3d_pitch = fm_clampf(map3d_pitch, -0.42f, 0.42f);
+            map3d_gesture = 1u;
+            e[EN_K2] = 0;
+            ui.redraw = 1;
+        }
+    }
     if (song_editor_active) {
         int next;
         if (song_director_settings_active) {
@@ -14402,51 +14527,35 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
         trail_last_ms = trail_now;
     }
 
+    /* MATHS_FULL_MAP_3D_PERF_V1: cache invariant projection data once per frame.
+     * The three 80px strips still draw one shared map; they reuse this transform. */
+    map3d_prepare();
+
     for (band = 0; band < 3; band++) {
         int32_t y0 = band * 80;
 
         /* cv_begin clears only this 240 x 80 strip; cv_rect clips to it. */
         cv_begin(240, 80, C_BLACK);
 
-        /* Octave paths: consecutive notes in pitch order, behind the nodes. */
-        if (!S.scale.series &&
-            (S.eng.surface == SURF_PLANE || S.eng.surface == SURF_TORUS)) {
-            int torus = S.eng.surface == SURF_TORUS;
-            int p;
+        /* MATHS_FULL_MAP_3D_V1: stationary gray surface wireframe. */
+        map3d_wire(y0);
 
+        /* Octave path: project consecutive root-octave nodes onto the same surface. */
+        if (!S.scale.series) {
+            int p;
             for (p = 0; p + 1 < S.eng.n_nodes && p + 1 < MAX_NODES; p++) {
                 const Node *a = &S.eng.node[p];
                 const Node *b = &S.eng.node[p + 1];
-                /* Show pitch-order connections only within the root octave. */
-                if (a->oct != 0 || b->oct != 0)
-                    continue;
-                float ax = a->x, ay = a->y;
-                float dx = b->x - ax, dy = b->y - ay;
-                float bx, by;
-                int wx0 = torus ? -1 : 0, wx1 = torus ? 1 : 0;
-                int wy0 = torus ? -1 : 0, wy1 = torus ? 1 : 0;
-                int wx, wy;
-
-                if (torus) {
-                    if (dx > 0.5f)       dx -= 1.0f;
-                    else if (dx < -0.5f) dx += 1.0f;
-
-                    if (dy > 0.5f)       dy -= 1.0f;
-                    else if (dy < -0.5f) dy += 1.0f;
-                }
-                bx = ax + dx;
-                by = ay + dy;
-
-                for (wy = wy0; wy <= wy1; wy++)
-                    for (wx = wx0; wx <= wx1; wx++) {
-                        int32_t sx = wx * (W - 5);
-                        int32_t sy = wy * (H - 5);
-                        cv_line(X0 + (int32_t)(ax * (float)(W - 5)) + 1 + sx,
-                                Y0 + (int32_t)(ay * (float)(H - 5)) + 1 + sy - y0,
-                                X0 + (int32_t)(bx * (float)(W - 5)) + 1 + sx,
-                                Y0 + (int32_t)(by * (float)(H - 5)) + 1 + sy - y0,
-                                C_WHITE);
+                float bx = b->x, by = b->y, dx = bx - a->x, dy = by - a->y;
+                if (a->oct != 0 || b->oct != 0) continue;
+                if (S.eng.surface != SURF_PLANE) {
+                    if (dx > 0.5f) dx -= 1.0f; else if (dx < -0.5f) dx += 1.0f;
+                    if (S.eng.surface == SURF_TORUS) {
+                        if (dy > 0.5f) dy -= 1.0f; else if (dy < -0.5f) dy += 1.0f;
                     }
+                }
+                bx = a->x + dx; by = a->y + dy;
+                map3d_line(a->x, a->y, bx, by, 8, y0, C_WHITE);
             }
         }
 
@@ -14460,10 +14569,12 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
                     uint16_t colour = l == 0 ? C_HI : C_AMB;
                     for (k = 0; k < count; k++) {
                         int index = (first + k) % 120;
-                        int32_t px = trail_x[l][j][index];
-                        int32_t py = (int32_t)trail_y[l][j][index] - y0;
-                        if (py >= 0 && py < 80)
-                            cv_rect(px, py, 1, 1, colour);
+                        int32_t px, py;
+                        float nx = ((float)trail_x[l][j][index] - (float)X0) / (float)(W - 1);
+                        float ny = ((float)trail_y[l][j][index] - (float)Y0) / (float)(H - 1);
+                        map3d_project(nx, ny, &px, &py, 0);
+                        if (py >= y0 && py < y0 + 80)
+                            cv_rect(px, py - y0, 1, 1, colour);
                     }
                 }
             }
@@ -14472,13 +14583,19 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
         /* Nodes retain their existing level- and held-note brightness. */
         for (i = 0; i < S.eng.n_nodes && i < MAX_NODES; i++) {
             const Node *nd = &S.eng.node[i];
-            int32_t x = X0 + (int32_t)(nd->x * (float)(W - 5)) + 1;
-            int32_t y = Y0 + (int32_t)(nd->y * (float)(H - 5)) + 1 - y0;
+            int32_t x, y;
+            map3d_project(nd->x, nd->y, &x, &y, 0);
+            y -= y0;
             float lv = nd->active ? fm_sqrtf(nd->level) * 40.0f : 0.0f;
             uint16_t c = S.held[i] ? C_WHITE : lv > 0.5f ? C_HI :
                          lv > 0.12f ? C_AMB : lv > 0.02f ? C_GRAY : C_DIM;
-            int32_t sz = lv > 0.5f || S.held[i] ? 5 : 3;
-            cv_rect(x - (sz - 3) / 2, y - (sz - 3) / 2, sz, sz, c);
+            cv_rect(x - 2, y - 2, 4, 4, c);
+            if (i == S.eng.root) {
+                cv_line(x - 4, y - 4, x + 3, y - 4, C_WHITE);
+                cv_line(x - 4, y + 3, x + 3, y + 3, C_WHITE);
+                cv_line(x - 4, y - 3, x - 4, y + 2, C_WHITE);
+                cv_line(x + 3, y - 3, x + 3, y + 2, C_WHITE);
+            }
         }
 
         /* Generator points retain their existing envelope-driven brightness. */
@@ -14487,8 +14604,10 @@ static void draw_full_map(void)          /* full-screen map, rendered in three R
             for (l = 0; l < NUM_LAYERS; l++)
                 for (j = 0; j < S.layer[l].g.npts && j < MAX_PTS; j++) {
                     const GenSt *g = &S.layer[l].g;
-                    int32_t x = X0 + (int32_t)(fm_clampf(g->qx[j], 0.0f, 1.0f) * (float)(W - 1));
-                    int32_t y = Y0 + (int32_t)(fm_clampf(g->qy[j], 0.0f, 1.0f) * (float)(H - 1)) - y0;
+                    int32_t x, y;
+                    map3d_project(fm_clampf(g->qx[j], 0.0f, 1.0f),
+                                  fm_clampf(g->qy[j], 0.0f, 1.0f), &x, &y, 0);
+                    y -= y0;
                     uint16_t c = g->e[j] > 0.3f ? C_WHITE : g->e[j] > 0.05f ? C_HI : C_GRAY;
 
                     if (l == 0) {
