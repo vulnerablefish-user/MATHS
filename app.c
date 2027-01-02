@@ -11610,10 +11610,9 @@ static int lfo_overlay_shown(void)
 {
     if (song_editor_active || ui.page != PG_HOME)
         return 0;
-    if (!ui.map_view)
-        return ui.perf_mode == 4u;
-    return !map3d_gesture && (ui.btn >> B_LFO & 1u) && ui.lfo_t &&
-           (uint32_t)(plat_ms() - ui.lfo_t) >= 450u;
+    /* The map no longer has a held-LFO route overlay; LFO routes are
+     * available from the Home Perform LFO screen. */
+    return !ui.map_view && ui.perf_mode == 4u;
 }
 
 static const uint8_t song_director_family_bits[7] = {
