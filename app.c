@@ -12896,6 +12896,7 @@ static void song_editor_split_role_step(int delta);
  * The root node (Engine.root) is the camera's world-space origin, so transposition
  * recentres the view without changing any engine coordinates. */
 static float map3d_yaw, map3d_pitch = 0.13f;
+static float map3d_zoom = 1.0f;
 /* Per-frame cached root and camera transform. Reused by all three screen strips. */
 static float map3d_root_x, map3d_root_y, map3d_root_z;
 static float map3d_yaw_s, map3d_yaw_c, map3d_pitch_s, map3d_pitch_c;
@@ -12951,8 +12952,8 @@ static void map3d_project(float x, float y, int32_t *sx, int32_t *sy, float *dep
     up = dz * map3d_pitch_c + yy * map3d_pitch_s;
     dp = yy * map3d_pitch_c - dz * map3d_pitch_s;
     k = 1.0f / (1.0f + 0.18f * dp);
-    *sx = (int32_t)(120.0f + xx * k * 91.0f + 0.5f);
-    *sy = (int32_t)(112.0f - up * k * 91.0f + 0.5f);
+    *sx = (int32_t)(120.0f + xx * k * 91.0f * map3d_zoom + 0.5f);
+    *sy = (int32_t)(112.0f - up * k * 91.0f * map3d_zoom + 0.5f);
     if (depth) *depth = dp;
 }
 
@@ -13015,6 +13016,13 @@ static void encoders_in(void)
             map3d_pitch = fm_clampf(map3d_pitch, -0.42f, 0.42f);
             map3d_gesture = 1u;
             e[EN_K2] = 0;
+            ui.redraw = 1;
+        }
+        if (e[EN_K3]) {
+            map3d_zoom += (float)e[EN_K3] * 0.035f;
+            map3d_zoom = fm_clampf(map3d_zoom, 0.55f, 2.40f);
+            map3d_gesture = 1u;
+            e[EN_K3] = 0;
             ui.redraw = 1;
         }
     }
